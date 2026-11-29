@@ -401,8 +401,8 @@ class NewsCardGenerator:
 
     @staticmethod
     def _rtl_kwargs() -> dict[str, str]:
-        """Only pass direction='rtl' when libraqm is active so Windows tests never raise KeyError."""
-        return {"direction": "rtl"} if _HAS_RAQM else {}
+        """Pass direction='rtl' and language='ckb' when libraqm is active for native Sorani shaping."""
+        return {"direction": "rtl", "language": "ckb"} if _HAS_RAQM else {}
 
     @staticmethod
     def _prepare_rtl_text(text: str) -> str:
@@ -414,6 +414,47 @@ class NewsCardGenerator:
         if not text or _HAS_RAQM:
             return text
         return get_display(_RTL_RESHAPER.reshape(text))
+
+    @staticmethod
+    def _draw_rtl_text(
+        draw: ImageDraw.ImageDraw,
+        xy: tuple[int | float, int | float],
+        text: str,
+        font: ImageFont.FreeTypeFont | ImageFont.ImageFont,
+        fill: tuple[int, int, int, int],
+        rtl_kw: dict[str, str],
+    ) -> None:
+        """
+        Draw RTL text, anchoring the small-V mark (\u065A) tightly above short Yeh forms
+        (\uFBFE, \uFBFF, \uFBFD) when libraqm is unavailable so ێ never shows a floating mark.
+        """
+        if _HAS_RAQM or "\u065A" not in text:
+            draw.text(xy, text, font=font, fill=fill, **rtl_kw)
+            return
+
+        short_yehs = ("\uFBFE", "\uFBFF", "\uFBFD")
+        clean_chars: list[str] = []
+        mark_indices: list[int] = []
+        i = 0
+        while i < len(text):
+            if text[i] == "\u065A" and i + 1 < len(text) and text[i + 1] in short_yehs:
+                mark_indices.append(len(clean_chars))
+                i += 1
+                continue
+            clean_chars.append(text[i])
+            i += 1
+
+        if not mark_indices:
+            draw.text(xy, text, font=font, fill=fill, **rtl_kw)
+            return
+
+        clean_text = "".join(clean_chars)
+        draw.text(xy, clean_text, font=font, fill=fill, **rtl_kw)
+        y_shift = max(1, round(float(getattr(font, "size", 44)) * 0.30))
+        x0, y0 = xy
+        for idx in mark_indices:
+            mx = x0 + draw.textlength(clean_text[:idx], font=font)
+            draw.text((mx, y0 + y_shift), "\u065A", font=font, fill=fill)
 
     def _measure_text(
         self,
@@ -746,12 +787,13 @@ class NewsCardGenerator:
             radius=12,
             fill=(*pill_color, 245),
         )
-        draw.text(
+        self._draw_rtl_text(
+            draw,
             (right_edge - pill_pad_x - cat_w, pill_y + (pill_h - cat_h) // 2 - 4),
             rendered_cat,
             font=pill_font,
             fill=(255, 255, 255, 255),
-            **rtl_kw,
+            rtl_kw=rtl_kw,
         )
 
         if effective_breaking:
@@ -767,12 +809,13 @@ class NewsCardGenerator:
                     radius=12,
                     fill=(220, 38, 38, 255),
                 )
-                draw.text(
+                self._draw_rtl_text(
+                    draw,
                     (brk_x1 - brk_pad_x - brk_w, pill_y + (pill_h - brk_h) // 2 - 4),
                     rendered_breaking,
                     font=pill_font,
                     fill=(255, 255, 255, 255),
-                    **rtl_kw,
+                    rtl_kw=rtl_kw,
                 )
 
         # 2. Bold wrapped Sorani headline (right-aligned, max 3 lines)
@@ -785,19 +828,21 @@ class NewsCardGenerator:
             line_w, _ = self._measure_text(draw, rendered_line, headline_font)
             line_x = max(MARGIN_X, right_edge - line_w)
             # Subtle drop shadow
-            draw.text(
+            self._draw_rtl_text(
+                draw,
                 (line_x + 2, cur_y + 2),
                 rendered_line,
                 font=headline_font,
                 fill=(0, 0, 0, 185),
-                **rtl_kw,
+                rtl_kw=rtl_kw,
             )
-            draw.text(
+            self._draw_rtl_text(
+                draw,
                 (line_x, cur_y),
                 rendered_line,
                 font=headline_font,
                 fill=(255, 255, 255, 255),
-                **rtl_kw,
+                rtl_kw=rtl_kw,
             )
             cur_y += line_height
 

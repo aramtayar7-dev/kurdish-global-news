@@ -218,9 +218,9 @@ class TestNewsCardGenerator:
         with Image.open(io.BytesIO(digest_bytes)) as dimg:
             assert dimg.size == (1280, 720)
 
-        # 2. Simulate raqm=True (Linux / GitHub Actions): logical text untouched and direction='rtl' enabled
+        # 2. Simulate raqm=True (Linux / GitHub Actions): logical text untouched and direction='rtl', language='ckb' enabled
         monkeypatch.setattr(card_gen_mod, "_HAS_RAQM", True)
-        assert generator._rtl_kwargs() == {"direction": "rtl"}
+        assert generator._rtl_kwargs() == {"direction": "rtl", "language": "ckb"}
         assert orig_prepare("کوردستان") == "کوردستان"
 
     def test_sorani_kurdish_letters_reshape_joined_without_raqm(self, monkeypatch):
@@ -503,4 +503,43 @@ class TestNewsCardGenerator:
             source_name="Kurdistan24",
         )
         assert generator._resolve_article_flag_path(unmapped_art) is None
+
+    @pytest.mark.asyncio
+    async def test_kurdish_e_diacritic_sits_tightly_without_floating_when_raqm_unavailable(self, monkeypatch):
+        """
+        Verify ێ (U+06CE) in گوێرەی / گوتەبێژی / کاتژمێری anchors its small-V mark
+        tightly above the base glyph instead of floating high when raqm is unavailable.
+        """
+        from PIL import ImageDraw
+
+        monkeypatch.setattr(card_gen_mod, "_HAS_RAQM", False)
+        generator = NewsCardGenerator()
+        font = generator._load_font(50)
+
+        # Compare pixel top-y of isolated native ێ (U+06CE) vs rendered medial بێ
+        canvas = Image.new("RGBA", (500, 140), (0, 0, 0, 0))
+        draw = ImageDraw.Draw(canvas)
+        draw.text((40, 20), "\u06CE", font=font, fill=(255, 255, 255, 255))
+        native_bbox = canvas.getbbox()
+        assert native_bbox is not None
+
+        canvas2 = Image.new("RGBA", (500, 140), (0, 0, 0, 0))
+        draw2 = ImageDraw.Draw(canvas2)
+        shaped = generator._prepare_rtl_text("بێ")
+        generator._draw_rtl_text(draw2, (40, 20), shaped, font=font, fill=(255, 255, 255, 255), rtl_kw={})
+        joined_bbox = canvas2.getbbox()
+        assert joined_bbox is not None
+        # Top of lowered ˇ mark should match native U+06CE within 4px (not ~18px higher)
+        assert abs(joined_bbox[1] - native_bbox[1]) <= 4
+
+        # Full test card render with user's exact headline
+        art = Article(
+            translated_title="بە گوێرەی گوتەی یەحیا سەریع، گوتەبێژی گرووپەکە لە ماوەی ٢٤ کاتژمێری ڕابردوودا",
+            category="military_conflict",
+            source_name="Reuters",
+        )
+        card_bytes = await generator.generate_card_bytes(art)
+        with Image.open(io.BytesIO(card_bytes)) as img:
+            assert img.size == (1280, 720)
+            assert img.format == "JPEG"
 
