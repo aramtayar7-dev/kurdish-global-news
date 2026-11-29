@@ -71,7 +71,7 @@ X_BATCH_SIZE: int = max(1, min(16, _int(os.getenv("X_BATCH_SIZE"), 5)))
 X_JITTER_MIN: float = max(0.0, min(10.0, _float(os.getenv("X_JITTER_MIN"), 1.5)))
 X_JITTER_MAX: float = max(X_JITTER_MIN, min(30.0, _float(os.getenv("X_JITTER_MAX"), 2.5)))
 X_SYNDICATION_COOLDOWN_S: int = max(1, min(86400, _int(os.getenv("X_SYNDICATION_COOLDOWN_S"), 600)))
-X_REQUEST_TIMEOUT_S: int = max(3, min(120, _int(os.getenv("X_REQUEST_TIMEOUT_S"), 15)))
+X_REQUEST_TIMEOUT_S: int = max(3, min(120, _int(os.getenv("X_REQUEST_TIMEOUT_S"), 8)))
 X_MAX_RSS_ITEMS_PER_ACCOUNT: int = max(1, min(50, _int(os.getenv("X_MAX_RSS_ITEMS_PER_ACCOUNT"), 5)))
 X_MAX_FALLBACK_RESULTS_PER_CYCLE: int = max(
     1, min(100, _int(os.getenv("X_MAX_FALLBACK_RESULTS_PER_CYCLE"), 20))
@@ -141,8 +141,11 @@ AUTO_PUBLISH: bool = _bool(os.getenv("AUTO_PUBLISH"), True)
 # ═══════════════════════════════════════════════════
 # Concurrency
 # ═══════════════════════════════════════════════════
-MAX_CONCURRENT_SOURCES: int = _int(os.getenv("MAX_CONCURRENT_SOURCES"), 5)
+MAX_CONCURRENT_SOURCES: int = max(5, _int(os.getenv("MAX_CONCURRENT_SOURCES"), 10))
 MAX_CONCURRENT_ARTICLES: int = _int(os.getenv("MAX_CONCURRENT_ARTICLES"), 3)
+SOURCE_FETCH_TIMEOUT_SECONDS: float = max(
+    3.0, _float(os.getenv("SOURCE_FETCH_TIMEOUT_SECONDS"), 10.0)
+)
 
 # ═══════════════════════════════════════════════════
 # Importance & Quality
@@ -382,7 +385,7 @@ VALID_GEOGRAPHIC_REGIONS: tuple[str, ...] = (
 # ═══════════════════════════════════════════════════
 # Network
 # ═══════════════════════════════════════════════════
-REQUEST_TIMEOUT: int = _int(os.getenv("REQUEST_TIMEOUT"), 30)
+REQUEST_TIMEOUT: int = _int(os.getenv("REQUEST_TIMEOUT"), 8)
 MAX_RETRIES: int = _int(os.getenv("MAX_RETRIES"), 3)
 MAX_IMAGE_SIZE_MB: int = _int(os.getenv("MAX_IMAGE_SIZE_MB"), 5)
 MAX_IMAGE_SIZE_BYTES: int = MAX_IMAGE_SIZE_MB * 1024 * 1024
@@ -644,23 +647,23 @@ RSS_FEEDS: list[dict[str, object]] = [
     {"name": "Rudaw Sorani", "url": "https://www.rudaw.net/sorani/rss", "category": "kurdistan", "enabled": True},
     {"name": "Kurdistan24 Sorani", "url": "https://www.kurdistan24.net/ckb/rss.xml", "category": "kurdistan", "enabled": True},
     {"name": "Shafaq News", "url": "https://shafaq.com/en/rss", "category": "politics_world", "enabled": True},
-    {"name": "Reuters World", "url": "https://feeds.reuters.com/Reuters/worldNews", "category": "politics_world", "enabled": True},
+    {"name": "Reuters World", "url": "https://feeds.reuters.com/Reuters/worldNews", "category": "politics_world", "enabled": False},
     {"name": "BBC World", "url": "https://feeds.bbci.co.uk/news/world/rss.xml", "category": "politics_world", "enabled": False},
     {"name": "AP News", "url": "https://rsshub.app/apnews/topics/apf-topnews", "category": "politics_world", "enabled": False},
     {"name": "NPR News", "url": "https://feeds.npr.org/1001/rss.xml", "category": "politics_world", "enabled": False},
     {"name": "UN News", "url": "https://news.un.org/feed/subscribe/en/news/all/rss.xml", "category": "politics_world", "enabled": False},
     {"name": "Defense News Global", "url": "https://www.defensenews.com/arc/outboundfeeds/rss/category/global/", "category": "military_conflict", "enabled": False},
     {"name": "Military Times", "url": "https://www.militarytimes.com/arc/outboundfeeds/rss/category/news/", "category": "military_conflict", "enabled": False},
-    {"name": "GDELT Events", "url": "http://data.gdeltproject.org/gdeltv2/lastupdate.txt", "category": "military_conflict", "enabled": True},
+    {"name": "GDELT Events", "url": "http://data.gdeltproject.org/gdeltv2/lastupdate.txt", "category": "military_conflict", "enabled": False},
 
     # ── Secondary Focus Feeds (~40%): Reuters-only external secondary; all US/EU domestic feeds disabled ──
-    {"name": "Reuters Technology", "url": "https://feeds.reuters.com/reuters/technologyNews", "category": "ai_tech", "enabled": True},
+    {"name": "Reuters Technology", "url": "https://feeds.reuters.com/reuters/technologyNews", "category": "ai_tech", "enabled": False},
     {"name": "BBC Technology", "url": "https://feeds.bbci.co.uk/news/technology/rss.xml", "category": "ai_tech", "enabled": False},
     {"name": "The Hacker News", "url": "https://feeds.feedburner.com/TheHackersNews", "category": "cybersecurity", "enabled": False},
     {"name": "BleepingComputer", "url": "https://www.bleepingcomputer.com/feed/", "category": "cybersecurity", "enabled": False},
-    {"name": "Reuters Business", "url": "https://feeds.reuters.com/reuters/businessNews", "category": "economy_markets", "enabled": True},
+    {"name": "Reuters Business", "url": "https://feeds.reuters.com/reuters/businessNews", "category": "economy_markets", "enabled": False},
     {"name": "CNBC World", "url": "https://search.cnbc.com/rs/search/combinedcms/view.xml?partnerId=wrss01&id=100727362", "category": "economy_markets", "enabled": False},
-    {"name": "Reuters Science", "url": "https://feeds.reuters.com/reuters/scienceNews", "category": "science_space", "enabled": True},
+    {"name": "Reuters Science", "url": "https://feeds.reuters.com/reuters/scienceNews", "category": "science_space", "enabled": False},
     {"name": "Space.com", "url": "https://www.space.com/feeds/all", "category": "science_space", "enabled": False},
 ]
 

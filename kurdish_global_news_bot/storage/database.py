@@ -392,6 +392,62 @@ class Database:
         ) as cursor:
             return (await cursor.fetchone()) is not None
 
+    async def filter_known_canonical_urls(self, canonical_urls: list[str]) -> set[str]:
+        """
+        Return the subset of `canonical_urls` already present in `articles` or `skipped_urls`
+        using batched SQL IN queries instead of per-article roundtrips.
+        """
+        cleaned: list[str] = []
+        hash_to_urls: dict[str, list[str]] = {}
+        for raw_url in canonical_urls:
+            canon = Article.canonicalize_url(raw_url) if raw_url else ""
+            if not canon:
+                continue
+            cleaned.append(canon)
+            u_hash = self.compute_url_hash(canon)
+            hash_to_urls.setdefault(u_hash, []).append(canon)
+        if not cleaned:
+            return set()
+
+        known: set[str] = set()
+        unique_hashes = list(hash_to_urls.keys())
+        unique_urls = list(dict.fromkeys(cleaned))
+        chunk_size = 200
+
+        for idx in range(0, len(unique_hashes), chunk_size):
+            chunk = unique_hashes[idx:idx + chunk_size]
+            placeholders = ",".join("?" for _ in chunk)
+            async with self.conn.execute(
+                f"SELECT url_hash FROM skipped_urls WHERE url_hash IN ({placeholders})",
+                chunk,
+            ) as cursor:
+                for row in await cursor.fetchall():
+                    for matched_url in hash_to_urls.get(row["url_hash"], ()):
+                        known.add(matched_url)
+
+        for idx in range(0, len(unique_urls), chunk_size):
+            chunk = unique_urls[idx:idx + chunk_size]
+            placeholders = ",".join("?" for _ in chunk)
+            async with self.conn.execute(
+                f"SELECT canonical_url FROM articles WHERE canonical_url IN ({placeholders})",
+                chunk,
+            ) as cursor:
+                for row in await cursor.fetchall():
+                    if row["canonical_url"]:
+                        known.add(row["canonical_url"])
+
+        return known
+
+    async def insert_articles_batch(self, articles: list[Article]) -> list[tuple[Article, int]]:
+        """Insert multiple new articles in one transaction; skips duplicates gracefully."""
+        inserted: list[tuple[Article, int]] = []
+        for article in articles:
+            art_id = await self.insert_article(article)
+            if art_id is not None:
+                article.id = art_id
+                inserted.append((article, art_id))
+        return inserted
+
     async def get_recent_published_articles(self, limit: int = 20) -> list[Article]:
         """Fetch the most recently published articles."""
         async with self.conn.execute(

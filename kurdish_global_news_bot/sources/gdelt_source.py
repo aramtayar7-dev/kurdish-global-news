@@ -27,11 +27,12 @@ GDELT_DOC_API = "https://api.gdeltproject.org/api/v2/doc/doc"
 class GDELTSource(BaseSource):
     """Fetches news articles from the GDELT DOC API."""
 
-    def __init__(self, request_delay: float = 1.5) -> None:
+    def __init__(self, request_delay: float = 0.0) -> None:
         super().__init__(name="GDELT", source_type="gdelt", enabled=True)
         self._session: Optional[aiohttp.ClientSession] = None
         self._query_index = 0
         self._request_delay = request_delay
+        self._rate_limited_this_cycle = False
         # 60/40 weighted queries covering Kurdistan + Global Primary (60%) & Secondary (40%)
         self._queries = [
             # Primary Focus (~60%: Kurdistan 4 parts, Wars, Defense, World Leaders)
@@ -49,8 +50,8 @@ class GDELTSource(BaseSource):
         ]
 
     async def initialize(self) -> None:
-        """Create aiohttp session."""
-        timeout = aiohttp.ClientTimeout(total=REQUEST_TIMEOUT)
+        """Create aiohttp session with a strict short timeout."""
+        timeout = aiohttp.ClientTimeout(total=min(REQUEST_TIMEOUT, 7))
         self._session = aiohttp.ClientSession(
             timeout=timeout,
             headers={"User-Agent": USER_AGENT},
@@ -62,10 +63,11 @@ class GDELTSource(BaseSource):
             await self._session.close()
 
     async def fetch_articles(self) -> list[RawArticle]:
-        """Fetch articles from GDELT DOC API using rotating queries."""
+        """Fetch articles from GDELT DOC API using rotating queries, aborting cleanly on 429/timeout."""
         if not self._session:
             await self.initialize()
 
+        self._rate_limited_this_cycle = False
         articles: list[RawArticle] = []
 
         # Use 2 queries per cycle
@@ -77,6 +79,8 @@ class GDELTSource(BaseSource):
             queries = self._queries[:batch_size]
 
         for i, query in enumerate(queries):
+            if self._rate_limited_this_cycle:
+                break
             if i > 0 and self._request_delay > 0:
                 await asyncio.sleep(self._request_delay)
             try:
@@ -89,7 +93,7 @@ class GDELTSource(BaseSource):
         return articles
 
     async def _search_gdelt(self, query: str) -> list[RawArticle]:
-        """Search GDELT DOC API."""
+        """Search GDELT DOC API with immediate abort on HTTP 429 or timeout."""
         assert self._session is not None
 
         params = {
@@ -103,11 +107,16 @@ class GDELTSource(BaseSource):
 
         try:
             async with self._session.get(GDELT_DOC_API, params=params) as response:
+                if response.status == 429:
+                    self._rate_limited_this_cycle = True
+                    logger.warning("GDELT API rate-limited (HTTP 429); aborting remaining queries this cycle.")
+                    return []
                 if response.status != 200:
                     logger.warning("GDELT API returned status %d", response.status)
                     return []
                 data = await response.json(content_type=None)
         except asyncio.TimeoutError:
+            self._rate_limited_this_cycle = True
             logger.warning("GDELT API timed out for query '%s'", query)
             return []
         except Exception as e:

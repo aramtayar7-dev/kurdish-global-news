@@ -531,7 +531,8 @@ def test_source_prioritization_and_noisy_western_feed_demotion():
     }
     enabled_names = {f["name"] for f in RSS_FEEDS if f.get("enabled", True)}
     assert noisy.isdisjoint(enabled_names)
-    assert {"Al Jazeera", "Rudaw Sorani", "Kurdistan24 Sorani", "Shafaq News", "Reuters World"}.issubset(enabled_names)
+    assert {"Reuters World", "GDELT Events"}.isdisjoint(enabled_names)
+    assert {"Al Jazeera", "Rudaw Sorani", "Kurdistan24 Sorani", "Shafaq News"}.issubset(enabled_names)
 
     for hi in ("Al Jazeera", "Rudaw", "Kurdistan24", "NRT", "Shafaq News"):
         assert SOURCE_CREDIBILITY[hi.lower()] >= 0.90

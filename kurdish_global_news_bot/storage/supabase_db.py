@@ -527,6 +527,161 @@ class SupabaseDatabase:
         )
         return bool(art_resp.content and art_resp.json())
 
+    async def filter_known_canonical_urls(self, canonical_urls: list[str]) -> set[str]:
+        """
+        Return the subset of `canonical_urls` already present in `articles` or `skipped_urls`
+        using batched PostgREST `in.(...)` queries (~4–8 calls for ~200 articles vs ~600).
+        """
+        hash_to_urls: dict[str, list[str]] = {}
+        unique_urls: list[str] = []
+        seen: set[str] = set()
+        for raw_url in canonical_urls:
+            canon = Article.canonicalize_url(raw_url) if raw_url else ""
+            if not canon or canon in seen:
+                continue
+            seen.add(canon)
+            unique_urls.append(canon)
+            u_hash = self.compute_url_hash(canon)
+            hash_to_urls.setdefault(u_hash, []).append(canon)
+        if not unique_urls:
+            return set()
+
+        known: set[str] = set()
+        unique_hashes = list(hash_to_urls.keys())
+        chunk_size = 45
+
+        for idx in range(0, len(unique_hashes), chunk_size):
+            chunk = unique_hashes[idx:idx + chunk_size]
+            in_expr = f"({','.join(chunk)})"
+            resp = await self._request(
+                "GET",
+                "skipped_urls",
+                params={"select": "url_hash", "url_hash": f"in.{in_expr}"},
+            )
+            for row in (resp.json() if resp.content else []):
+                for matched_url in hash_to_urls.get(row.get("url_hash", ""), ()):
+                    known.add(matched_url)
+
+        for idx in range(0, len(unique_hashes), chunk_size):
+            chunk_hashes = unique_hashes[idx:idx + chunk_size]
+            chunk_urls = unique_urls[idx:idx + chunk_size]
+            in_hash_expr = f"({','.join(chunk_hashes)})"
+            try:
+                resp = await self._request(
+                    "GET",
+                    "articles",
+                    params={"select": "canonical_url,url_hash", "url_hash": f"in.{in_hash_expr}"},
+                )
+                for row in (resp.json() if resp.content else []):
+                    canon_val = row.get("canonical_url")
+                    if canon_val:
+                        known.add(canon_val)
+                    for matched_url in hash_to_urls.get(row.get("url_hash", ""), ()):
+                        known.add(matched_url)
+            except SupabaseAPIError:
+                quoted_urls = ",".join('"' + u.replace('"', '\\"') + '"' for u in chunk_urls)
+                resp = await self._request(
+                    "GET",
+                    "articles",
+                    params={"select": "canonical_url", "canonical_url": f"in.({quoted_urls})"},
+                )
+                for row in (resp.json() if resp.content else []):
+                    if row.get("canonical_url"):
+                        known.add(row["canonical_url"])
+
+        return known
+
+    async def insert_articles_batch(self, articles: list[Article]) -> list[tuple[Article, int]]:
+        """
+        Insert multiple new articles in one bulk PostgREST call (`ignore-duplicates,return=representation`),
+        falling back cleanly to per-article inserts if schema adaptation is needed.
+        """
+        if not articles:
+            return []
+
+        payloads: list[dict[str, Any]] = []
+        canon_to_article: dict[str, Article] = {}
+        for article in articles:
+            canonical = Article.canonicalize_url(article.canonical_url or article.original_url)
+            if canonical:
+                article.canonical_url = canonical
+            if not article.canonical_url or article.canonical_url in canon_to_article:
+                continue
+            canon_to_article[article.canonical_url] = article
+
+            url_hash = self.compute_url_hash(article.canonical_url)
+            ev_key = normalize_event_key(getattr(article, "event_key", ""))
+            ev_entities_list = normalize_event_entities(getattr(article, "event_entities", []))
+            named_entities_val = article.named_entities or pack_event_metadata(ev_key, ev_entities_list)
+
+            item: dict[str, Any] = {
+                "canonical_url": article.canonical_url,
+                "url_hash": url_hash,
+                "original_url": article.original_url,
+                "original_title": article.original_title,
+                "normalized_title": article.normalized_title,
+                "translated_title": article.translated_title,
+                "original_summary": article.original_summary,
+                "translated_summary": article.translated_summary,
+                "source_name": article.source_name,
+                "category": article.category,
+                "priority": article.priority,
+                "importance_score": float(article.importance_score or 0.0),
+                "publication_date": article.publication_date,
+                "discovered_at": article.discovered_at,
+                "processed_at": article.processed_at,
+                "published_at": article.published_at,
+                "status": article.status,
+                "content_hash": article.content_hash,
+                "event_fingerprint": article.event_fingerprint,
+                "retry_count": int(article.retry_count or 0),
+                "error_message": article.error_message,
+                "image_url": article.image_url,
+                "country": article.country,
+                "region": article.region,
+                "named_entities": named_entities_val,
+                "is_breaking": bool(getattr(article, "is_breaking", False)),
+            }
+            if self._supports_thread_columns is not False:
+                item["telegram_message_id"] = article.telegram_message_id
+                if getattr(article, "thread_root_message_id", None) is not None:
+                    item["thread_root_message_id"] = int(article.thread_root_message_id)
+            if self._supports_event_columns is not False:
+                item["event_key"] = ev_key
+                item["event_entities"] = json.dumps(ev_entities_list, ensure_ascii=True) if ev_entities_list else ""
+            payloads.append(item)
+
+        if not payloads:
+            return []
+
+        try:
+            resp = await self._request(
+                "POST",
+                "articles",
+                params={"on_conflict": "canonical_url"},
+                json_body=payloads,
+                extra_headers={"Prefer": "resolution=ignore-duplicates,return=representation"},
+                allow_conflict=True,
+            )
+            rows = resp.json() if resp.content else []
+            inserted: list[tuple[Article, int]] = []
+            for row in rows:
+                canon = row.get("canonical_url")
+                row_id = row.get("id")
+                art_obj = canon_to_article.get(canon)
+                if art_obj is not None and row_id is not None:
+                    art_obj.id = int(row_id)
+                    inserted.append((art_obj, art_obj.id))
+            return inserted
+        except SupabaseAPIError:
+            inserted_fallback: list[tuple[Article, int]] = []
+            for art in canon_to_article.values():
+                art_id = await self.insert_article(art)
+                if art_id is not None:
+                    art.id = art_id
+                    inserted_fallback.append((art, art_id))
+            return inserted_fallback
+
     async def get_recent_published_articles(self, limit: int = 20) -> list[Article]:
         """Fetch the most recently published articles."""
         resp = await self._request(

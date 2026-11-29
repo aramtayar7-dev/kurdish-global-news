@@ -13,6 +13,7 @@ immediately publish a branded 1280x720 news card to TELEGRAM_CHANNEL_ID.
 
 from __future__ import annotations
 
+from datetime import datetime, timezone
 import logging
 import re
 from pathlib import Path
@@ -276,6 +277,83 @@ async def _reply_admin(bot: Bot, message: Message, text: str) -> None:
         logger.warning("Failed to reply to admin chat_id=%s: %s", chat_id, exc)
 
 
+async def record_admin_post_in_db(
+    article: Article,
+    *,
+    message_id: Optional[int],
+    channel_id: Any = None,
+    channel_handle: Optional[str] = None,
+    db: Any = None,
+) -> Optional[int]:
+    """
+    Persist a manually published admin post with status='PUBLISHED' so the automated
+    pipeline's 72h deduplicator sees it and avoids re-publishing the same story.
+    """
+    target_db = db
+    owns_db = False
+    if target_db is None:
+        if not (getattr(config, "SUPABASE_URL", "") and getattr(config, "SUPABASE_KEY", "")):
+            return None
+        from storage import create_database
+        target_db = create_database()
+        owns_db = True
+
+    try:
+        if owns_db:
+            await target_db.connect()
+
+        now_iso = datetime.now(timezone.utc).isoformat()
+        raw_url = (article.canonical_url or article.original_url or "").strip()
+        if not raw_url:
+            msg_link = _build_channel_message_link(
+                channel_id, message_id, channel_handle or ""
+            )
+            if msg_link:
+                raw_url = msg_link
+            else:
+                ts_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
+                raw_url = f"https://t.me/admin_manual/{message_id or ts_ms}"
+
+        canon_url = Article.canonicalize_url(raw_url) or raw_url
+        article.original_url = raw_url
+        article.canonical_url = canon_url
+        article.source_name = article.source_name or "Admin Manual"
+        article.status = config.ArticleStatus.PUBLISHED
+        article.published_at = now_iso
+        article.processed_at = now_iso
+        article.telegram_message_id = message_id
+        article.normalized_title = Article.normalize_title(
+            article.translated_title or article.original_title
+        )
+        article.compute_content_hash()
+        article.compute_event_fingerprint()
+
+        inserted_id = await target_db.insert_article(article)
+        if inserted_id is None:
+            existing = await target_db.get_article_by_canonical_url(canon_url)
+            if existing is not None and existing.id is not None:
+                await target_db.update_article_status(
+                    existing.id,
+                    config.ArticleStatus.PUBLISHED,
+                    translated_title=article.translated_title,
+                    translated_summary=article.translated_summary,
+                    published_at=now_iso,
+                    telegram_message_id=message_id,
+                    source_name=article.source_name,
+                )
+                return existing.id
+        return inserted_id
+    except Exception as exc:
+        logger.warning("Failed to record admin manual post in DB: %s", exc)
+        return None
+    finally:
+        if owns_db:
+            try:
+                await target_db.close()
+            except Exception:
+                pass
+
+
 async def publish_admin_manual_post(
     bot: Bot,
     message: Optional[Message],
@@ -287,6 +365,7 @@ async def publish_admin_manual_post(
     channel_handle: Optional[str] = None,
     video_file_id: Optional[str] = None,
     caption_override: Optional[str] = None,
+    db: Any = None,
 ) -> dict[str, Any]:
     """
     Validate admin authority, render the branded news card (or pass through video file_id),
@@ -369,6 +448,13 @@ async def publish_admin_manual_post(
             used_video = False
 
         msg_id = getattr(sent_msg, "message_id", None)
+        await record_admin_post_in_db(
+            article,
+            message_id=msg_id,
+            channel_id=target_channel,
+            channel_handle=handle,
+            db=db,
+        )
         link = _build_channel_message_link(target_channel, msg_id, handle)
         confirm = f"✅ بڵاوکرایەوە\n🆔 {msg_id}" if msg_id else "✅ بڵاوکرایەوە"
         if link:

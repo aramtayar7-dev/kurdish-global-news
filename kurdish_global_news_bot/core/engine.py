@@ -17,8 +17,10 @@ from pathlib import Path
 from typing import Optional
 
 from storage import create_database, get_kurdistan_date_str
+from storage.database import Database
 from storage.migrations import run_migrations
 from storage.models import Article
+from storage.supabase_db import SupabaseDatabase
 from storage.utils import (
     normalize_event_entities,
     normalize_event_key,
@@ -479,39 +481,39 @@ class NewsEngine:
     # ───────────────────────────────────────────────
 
     async def _init_sources(self) -> None:
-        """Initialize all enabled news source adapters."""
-        if ENABLE_DDG:
-            ddg = DuckDuckGoSource()
-            await ddg.initialize()
-            self._sources.append(ddg)
+        """Initialize all enabled news source adapters (fast breaking channels & RSS first)."""
+        if ENABLE_TELEGRAM:
+            telegram_src = TelegramSource()
+            await telegram_src.initialize()
+            self._sources.append(telegram_src)
 
         if ENABLE_RSS:
             rss = RSSSource()
             await rss.initialize()
             self._sources.append(rss)
 
-        if ENABLE_GDELT:
-            gdelt = GDELTSource()
-            await gdelt.initialize()
-            self._sources.append(gdelt)
-
-        official = OfficialSourcesAdapter()
-        await official.initialize()
-        self._sources.append(official)
-
         kurdistan = KurdistanNewsSource()
         await kurdistan.initialize()
         self._sources.append(kurdistan)
-
-        if ENABLE_TELEGRAM:
-            telegram_src = TelegramSource()
-            await telegram_src.initialize()
-            self._sources.append(telegram_src)
 
         if getattr(config, "ENABLE_X_VIDEO_SOURCE", True):
             x_video_src = XVideoSource()
             await x_video_src.initialize()
             self._sources.append(x_video_src)
+
+        official = OfficialSourcesAdapter()
+        await official.initialize()
+        self._sources.append(official)
+
+        if ENABLE_GDELT:
+            gdelt = GDELTSource()
+            await gdelt.initialize()
+            self._sources.append(gdelt)
+
+        if ENABLE_DDG:
+            ddg = DuckDuckGoSource()
+            await ddg.initialize()
+            self._sources.append(ddg)
 
         # Register sources in database
         for source in self._sources:
@@ -1568,35 +1570,80 @@ class NewsEngine:
             await self._pipeline._publish_immediately(held)
 
     async def _fetch_from_source(self, source: BaseSource) -> list[RawArticle]:
-        """Fetch articles from a single source with bounded concurrency."""
+        """Fetch articles from a single source with bounded concurrency and strict timeout."""
+        timeout_sec = float(getattr(config, "SOURCE_FETCH_TIMEOUT_SECONDS", 10.0) or 0.0)
         async with self._source_semaphore:
             try:
-                articles = await source.fetch_articles()
+                coro = source.fetch_articles()
+                articles = (
+                    await asyncio.wait_for(coro, timeout=timeout_sec)
+                    if timeout_sec > 0
+                    else await coro
+                )
                 await self._db.update_source_status(source.name, success=True)
                 return articles
+            except asyncio.TimeoutError:
+                err_msg = f"Timed out after {timeout_sec:.1f}s"
+                logger.warning("Source '%s' %s; skipping remaining wait.", source.name, err_msg)
+                await self._db.update_source_status(source.name, success=False, error=err_msg)
+                return []
             except Exception as e:
                 await self._db.update_source_status(source.name, success=False, error=str(e))
                 raise
 
     async def _extract_and_insert(self, raw_articles: list[RawArticle]) -> list:
-        """Extract article metadata and insert into database. Returns list of new articles."""
-        from storage.models import Article as ArticleModel
+        """Extract article metadata and insert into database (batched when using real DB)."""
         new_articles = []
+        extracted: list[Article] = []
+        seen_canonical: set[str] = set()
 
         for raw in raw_articles:
             try:
                 article = self._extractor.extract(raw)
-
-                # Quick pre-filter: skip obviously bad articles
                 if not article.canonical_url or not article.original_title:
                     continue
+                if article.canonical_url in seen_canonical:
+                    continue
+                seen_canonical.add(article.canonical_url)
+                extracted.append(article)
+            except Exception as e:
+                logger.debug("Article extraction error: %s", str(e)[:200])
 
-                # Skip URLs already rejected for low global relevance in previous runs
+        if not extracted:
+            return []
+
+        if isinstance(self._db, (Database, SupabaseDatabase)):
+            try:
+                known_urls = await self._db.filter_known_canonical_urls(
+                    [art.canonical_url for art in extracted]
+                )
+            except Exception as exc:
+                logger.debug("Batch URL precheck fallback triggered: %s", exc)
+                known_urls = set()
+
+            pending = [art for art in extracted if art.canonical_url not in known_urls]
+            if not pending:
+                return []
+
+            inserted_pairs = await self._db.insert_articles_batch(pending)
+            for article, article_id in inserted_pairs:
+                article.id = article_id
+                new_articles.append(article)
+                logger.info(
+                    "[DISCOVERED] Article %d from %s: '%s' (pub_date: %s)",
+                    article.id, article.source_name, article.original_title[:80],
+                    article.publication_date or "N/A",
+                )
+                self._metrics.increment("new_articles_inserted")
+            return new_articles
+
+        # Compatibility fallback for mocked DB objects in unit tests
+        for article in extracted:
+            try:
                 if await self._db.is_url_skipped(article.canonical_url):
                     logger.debug("Skipping previously rejected URL: %s", article.canonical_url[:80])
                     continue
 
-                # Try inserting (will fail silently for duplicates due to UNIQUE constraint)
                 article_id = await self._db.insert_article(article)
                 if article_id is not None:
                     article.id = article_id
@@ -1607,9 +1654,8 @@ class NewsEngine:
                         article.publication_date or "N/A",
                     )
                     self._metrics.increment("new_articles_inserted")
-
             except Exception as e:
-                logger.debug("Article extraction error: %s", str(e)[:200])
+                logger.debug("Article insert error: %s", str(e)[:200])
 
         return new_articles
 

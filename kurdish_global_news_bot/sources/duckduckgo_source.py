@@ -18,15 +18,17 @@ logger = logging.getLogger("sources.duckduckgo")
 
 
 class DuckDuckGoSource(BaseSource):
-    """Fetches news articles using duckduckgo-search library."""
+    """Fetches news articles using duckduckgo-search library with fast ratelimit abort."""
 
-    def __init__(self, request_delay: float = 1.5) -> None:
+    def __init__(self, request_delay: float = 0.0) -> None:
         super().__init__(name="DuckDuckGo", source_type="ddg", enabled=True)
         self._keyword_index = 0
         self._request_delay = request_delay
+        self._rate_limited_this_cycle = False
 
     async def fetch_articles(self) -> list[RawArticle]:
-        """Fetch news from DuckDuckGo using rotating keywords."""
+        """Fetch news from DuckDuckGo using rotating keywords with strict cycle timeout."""
+        self._rate_limited_this_cycle = False
         articles: list[RawArticle] = []
 
         # Use a subset of keywords per cycle to avoid rate limits
@@ -39,14 +41,23 @@ class DuckDuckGoSource(BaseSource):
             keywords = SEARCH_KEYWORDS[:batch_size]
 
         for i, keyword in enumerate(keywords):
+            if self._rate_limited_this_cycle:
+                break
             if i > 0 and self._request_delay > 0:
                 await asyncio.sleep(self._request_delay)
             try:
-                results = await self._search_news(keyword)
+                results = await asyncio.wait_for(
+                    self._search_news(keyword),
+                    timeout=min(float(REQUEST_TIMEOUT), 7.0),
+                )
                 for result in results:
                     raw = self._parse_result(result)
                     if raw:
                         articles.append(raw)
+            except asyncio.TimeoutError:
+                self._rate_limited_this_cycle = True
+                logger.warning("DDG search timed out on '%s'; aborting remaining keywords.", keyword)
+                break
             except Exception as e:
                 logger.warning("DDG search failed for '%s': %s", keyword, str(e)[:200])
                 continue
@@ -56,10 +67,12 @@ class DuckDuckGoSource(BaseSource):
 
     async def _search_news(self, keyword: str) -> list[dict]:
         """Run a DuckDuckGo news search in a thread to avoid blocking."""
+        short_timeout = min(int(REQUEST_TIMEOUT), 6)
+
         def _do_search() -> list[dict]:
             try:
                 from duckduckgo_search import DDGS
-                with DDGS(timeout=REQUEST_TIMEOUT) as ddgs:
+                with DDGS(timeout=short_timeout) as ddgs:
                     results = list(ddgs.news(
                         keywords=keyword,
                         region="wt-wt",  # Worldwide
@@ -68,7 +81,12 @@ class DuckDuckGoSource(BaseSource):
                     ))
                     return results
             except Exception as e:
-                logger.warning("DDG search error for '%s': %s", keyword, str(e)[:200])
+                err_s = str(e).lower()
+                if "ratelimit" in err_s or "202" in err_s or "429" in err_s:
+                    self._rate_limited_this_cycle = True
+                    logger.warning("DDG ratelimited (202/429) on '%s'; stopping remaining queries.", keyword)
+                else:
+                    logger.warning("DDG search error for '%s': %s", keyword, str(e)[:200])
                 return []
 
         return await asyncio.to_thread(_do_search)

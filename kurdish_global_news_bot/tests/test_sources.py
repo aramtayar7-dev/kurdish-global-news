@@ -162,7 +162,8 @@ class TestOfficialSources:
             "BleepingComputer", "NPR News", "UN News",
         ):
             assert blocked not in enabled_rss
-        assert "Reuters World" in enabled_rss
+        assert "Reuters World" not in enabled_rss
+        assert "GDELT Events" not in enabled_rss
         assert "Rudaw Sorani" in enabled_rss
         assert "Kurdistan24 Sorani" in enabled_rss
         assert "Al Jazeera" in enabled_rss

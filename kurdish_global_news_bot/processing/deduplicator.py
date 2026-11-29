@@ -1309,6 +1309,18 @@ class SemanticDeduplicator:
 
         if best_item is not None:
             matched_title = _reference_display_title(best_item)
+            if str(best_item.get("source_name") or "").strip().lower() == "admin manual":
+                return DedupResult(
+                    is_duplicate=True,
+                    matched_id=int(best_item["id"]) if best_item.get("id") is not None else None,
+                    reason=(
+                        f"Duplicate story blocked: already manually published by admin "
+                        f"('{matched_title[:80]}'; {best_detail})"
+                    ),
+                    stage="post_translation_admin_dedup",
+                    matched_title=matched_title,
+                    classification=OUTCOME_DUPLICATE,
+                )
             return self._classify_matched_event(
                 article,
                 best_item,
