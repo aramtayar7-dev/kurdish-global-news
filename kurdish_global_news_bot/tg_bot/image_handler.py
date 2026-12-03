@@ -15,8 +15,14 @@ from urllib.parse import urlparse
 import aiohttp
 
 from config import MAX_IMAGE_SIZE_BYTES, REQUEST_TIMEOUT, USER_AGENT
+from core.url_security import (
+    is_redirect_status,
+    is_safe_public_url,
+    resolve_safe_redirect_url,
+)
 
 logger = logging.getLogger("tg_bot.image")
+_MAX_IMAGE_REDIRECTS = 5
 
 # Allowed image content types
 ALLOWED_CONTENT_TYPES = {"image/jpeg", "image/png", "image/gif", "image/webp"}
@@ -62,48 +68,69 @@ class ImageHandler:
 
         try:
             assert self._session is not None
-            async with self._session.get(image_url) as response:
-                if response.status != 200:
-                    logger.debug("Image download failed with status %d: %s",
-                                 response.status, image_url[:100])
+            current_url = image_url.strip()
+            for hop in range(_MAX_IMAGE_REDIRECTS + 1):
+                if not self._is_safe_url(current_url):
+                    logger.debug("Unsafe image URL rejected on hop %d: %s", hop, current_url[:100])
                     return None
 
-                # Validate content type
-                content_type = response.headers.get("Content-Type", "").lower().split(";")[0]
-                if content_type not in ALLOWED_CONTENT_TYPES:
-                    logger.debug("Invalid image content type '%s': %s",
-                                 content_type, image_url[:100])
-                    return None
+                async with self._session.get(current_url, allow_redirects=False) as response:
+                    if is_redirect_status(response.status):
+                        if hop >= _MAX_IMAGE_REDIRECTS:
+                            logger.debug("Too many image redirects: %s", image_url[:100])
+                            return None
+                        next_url = resolve_safe_redirect_url(
+                            current_url, response.headers.get("Location")
+                        )
+                        if not next_url:
+                            logger.debug("Unsafe image redirect target rejected: %s", current_url[:100])
+                            return None
+                        current_url = next_url
+                        continue
 
-                # Check content length
-                content_length = response.headers.get("Content-Length")
-                if content_length and int(content_length) > MAX_IMAGE_SIZE_BYTES:
-                    logger.debug("Image too large (%s bytes): %s",
-                                 content_length, image_url[:100])
-                    return None
-
-                # Download with size limit
-                image_data = bytearray()
-                async for chunk in response.content.iter_chunked(8192):
-                    image_data.extend(chunk)
-                    if len(image_data) > MAX_IMAGE_SIZE_BYTES:
-                        logger.debug("Image exceeds size limit during download: %s",
-                                     image_url[:100])
+                    if response.status != 200:
+                        logger.debug("Image download failed with status %d: %s",
+                                     response.status, current_url[:100])
                         return None
 
-                if len(image_data) < 1024:  # Too small to be a real image
-                    logger.debug("Image too small (%d bytes): %s",
-                                 len(image_data), image_url[:100])
-                    return None
+                    # Validate content type
+                    content_type = response.headers.get("Content-Type", "").lower().split(";")[0].strip()
+                    if content_type not in ALLOWED_CONTENT_TYPES:
+                        logger.debug("Invalid image content type '%s': %s",
+                                     content_type, current_url[:100])
+                        return None
 
-                # Validate it's actually an image
-                if self._validate_image_bytes(bytes(image_data)):
-                    logger.debug("Image downloaded: %d bytes from %s",
-                                 len(image_data), image_url[:100])
-                    return bytes(image_data)
-                else:
-                    logger.debug("Image validation failed: %s", image_url[:100])
-                    return None
+                    # Check content length safely
+                    content_length = response.headers.get("Content-Length")
+                    if content_length and content_length.strip().isdigit():
+                        if int(content_length.strip()) > MAX_IMAGE_SIZE_BYTES:
+                            logger.debug("Image too large (%s bytes): %s",
+                                         content_length, current_url[:100])
+                            return None
+
+                    # Download with size limit
+                    image_data = bytearray()
+                    async for chunk in response.content.iter_chunked(8192):
+                        image_data.extend(chunk)
+                        if len(image_data) > MAX_IMAGE_SIZE_BYTES:
+                            logger.debug("Image exceeds size limit during download: %s",
+                                         current_url[:100])
+                            return None
+
+                    if len(image_data) < 1024:  # Too small to be a real image
+                        logger.debug("Image too small (%d bytes): %s",
+                                     len(image_data), current_url[:100])
+                        return None
+
+                    # Validate it's actually an image
+                    if self._validate_image_bytes(bytes(image_data)):
+                        logger.debug("Image downloaded: %d bytes from %s",
+                                     len(image_data), current_url[:100])
+                        return bytes(image_data)
+                    else:
+                        logger.debug("Image validation failed: %s", current_url[:100])
+                        return None
+            return None
 
         except asyncio.TimeoutError:
             logger.debug("Image download timed out: %s", image_url[:100])
@@ -113,19 +140,8 @@ class ImageHandler:
             return None
 
     def _is_safe_url(self, url: str) -> bool:
-        """Check if an image URL is safe to download."""
-        try:
-            parsed = urlparse(url)
-            if parsed.scheme not in ("http", "https"):
-                return False
-            if not parsed.netloc:
-                return False
-            hostname = parsed.netloc.lower().split(":")[0]
-            if hostname in ("localhost", "127.0.0.1", "0.0.0.0"):
-                return False
-            return True
-        except Exception:
-            return False
+        """Check if an image URL is a safe public HTTP(S) URL (SSRF-hardened)."""
+        return is_safe_public_url(url)
 
     @staticmethod
     def _validate_image_bytes(data: bytes) -> bool:

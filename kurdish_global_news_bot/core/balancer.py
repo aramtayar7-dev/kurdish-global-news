@@ -162,7 +162,7 @@ def get_source_bucket(article: Article) -> str:
         if is_x_source_url(u):
             return "x"
         try:
-            host = (urlparse(u.strip()).hostname or "").lower().lstrip("www.")
+            host = (urlparse(u.strip()).hostname or "").lower().removeprefix("www.")
         except Exception:
             host = ""
         if host:

@@ -16,6 +16,7 @@ from storage.models import Article
 import config
 from config import ENABLE_TELEGRAM, MAX_ARTICLE_AGE_HOURS, MAX_ARTICLE_AGE_MINUTES, TELEGRAM_SOURCE_CHANNELS
 from core.importance_ranker import is_strictly_military_or_political
+from core.url_security import is_safe_public_url
 
 __all__ = ["ArticleValidator", "is_strictly_military_or_political"]
 
@@ -121,21 +122,36 @@ class ArticleValidator:
         return True, ""
 
     def _validate_url(self, url: str) -> tuple[bool, str]:
-        """Validate a URL for safety and format."""
+        """Validate a URL for safety, SSRF protection, and format."""
         try:
             parsed = urlparse(url)
         except Exception:
             return False, "URL parse error"
 
-        if parsed.scheme not in ("http", "https"):
+        if parsed.scheme.lower() not in ("http", "https"):
             return False, f"Invalid scheme: {parsed.scheme}"
 
         if not parsed.netloc:
             return False, "Missing domain"
 
-        domain = parsed.netloc.lower()
-        # Remove port for comparison
-        domain_no_port = domain.split(":")[0]
+        if parsed.username is not None or parsed.password is not None:
+            return False, "URL credentials not allowed"
+
+        domain_no_port = (parsed.hostname or "").strip().lower().rstrip(".")
+        if not domain_no_port:
+            return False, "Missing domain"
+
+        # Check for overly long URLs
+        if len(url) > 2048:
+            return False, "URL too long"
+
+        # Reject private/loopback/link-local/IPv6/obfuscated IP literals and internal hosts
+        if not is_safe_public_url(url, allow_ip_literals=False):
+            if domain_no_port in ("localhost", "127.0.0.1", "0.0.0.0", "::1"):
+                return False, "Localhost not allowed"
+            if re.match(r"^\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}$", domain_no_port):
+                return False, "IP address not allowed"
+            return False, "Unsafe or non-public host not allowed"
 
         # Allow canonical public-channel post URLs configured for Telegram or X discovery
         if not self._is_configured_telegram_post_url(domain_no_port, parsed.path) and not self._is_configured_x_status_url(
@@ -144,16 +160,6 @@ class ArticleValidator:
             for blocked in BLOCKED_DOMAINS:
                 if domain_no_port == blocked or domain_no_port.endswith(f".{blocked}"):
                     return False, f"Blocked domain: {blocked}"
-
-        # Reject IPs and localhost
-        if re.match(r"^\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}", domain_no_port):
-            return False, "IP address not allowed"
-        if domain_no_port in ("localhost", "127.0.0.1", "0.0.0.0"):
-            return False, "Localhost not allowed"
-
-        # Check for overly long URLs
-        if len(url) > 2048:
-            return False, "URL too long"
 
         return True, ""
 

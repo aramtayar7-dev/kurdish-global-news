@@ -38,6 +38,16 @@ from processing.openrouter_client import (
 
 logger = logging.getLogger("processing.gemini")
 
+
+def _redact_error(text: str) -> str:
+    """Scrub secrets lazily without introducing a circular import with monitoring.watchdog."""
+    try:
+        from monitoring.watchdog import redact_secrets
+
+        return redact_secrets(text)
+    except Exception:
+        return text
+
 GEMINI_API_BASE_URL = "https://generativelanguage.googleapis.com/v1beta/models"
 
 
@@ -289,7 +299,7 @@ class GeminiClient:
                     self._openrouter_rescued_cycle += 1
                     return res
                 except Exception as exc:
-                    logger.warning("OpenRouter fallback failed: %s", exc)
+                    logger.warning("OpenRouter fallback failed: %s", _redact_error(str(exc))[:180])
             raise GeminiAPIError("GEMINI_API_KEY is not configured.")
 
         now = time.monotonic()
@@ -314,7 +324,7 @@ class GeminiClient:
                     self._openrouter_rescued_cycle += 1
                     return res
                 except Exception as exc:
-                    logger.warning("OpenRouter fallback failed after Gemini 429 cooldown: %s", exc)
+                    logger.warning("OpenRouter fallback failed after Gemini 429 cooldown: %s", _redact_error(str(exc))[:180])
             raise GeminiQuotaExhaustedError("All Gemini API keys are cooling down after HTTP 429.")
 
         generation_config: dict[str, Any] = {
@@ -341,7 +351,7 @@ class GeminiClient:
             if openrouter := self._get_openrouter_client():
                 logger.info(
                     "Gemini execution failed (%s); failing over to OpenRouter free models...",
-                    gemini_err,
+                    _redact_error(str(gemini_err))[:180],
                 )
                 try:
                     res = await openrouter.generate_json(
@@ -350,7 +360,10 @@ class GeminiClient:
                     self._openrouter_rescued_cycle += 1
                     return res
                 except Exception as fallback_err:
-                    logger.warning("OpenRouter fallback failed after Gemini error: %s", fallback_err)
+                    logger.warning(
+                        "OpenRouter fallback failed after Gemini error: %s",
+                        _redact_error(str(fallback_err))[:180],
+                    )
             raise
 
     async def _execute_with_retries(
@@ -410,7 +423,7 @@ class GeminiClient:
                             raise GeminiAPIError("Gemini JSON output was not an object.")
                         return parsed
 
-                    err_text = await response.text()
+                    err_text = _redact_error(await response.text())
                     err_lower = err_text.lower()
                     last_error = f"HTTP {response.status}: {err_text[:180]}"
                     is_auth_err = response.status in (401, 403)
@@ -483,7 +496,7 @@ class GeminiClient:
                     continue
                 raise GeminiAPIError(last_error) from e
             except Exception as e:
-                last_error = str(e)[:180]
+                last_error = _redact_error(str(e))[:180]
                 if attempt < max_attempts - 1:
                     self._current_key_index = (self._current_key_index + 1) % total_keys
                     continue

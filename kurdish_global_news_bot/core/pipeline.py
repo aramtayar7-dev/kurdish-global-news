@@ -258,19 +258,27 @@ class ArticlePipeline:
         await self._translator.cleanup()
 
     def consume_gemini_cycle_stats(self) -> dict[str, int]:
-        """Aggregate and reset per-cycle Gemini HTTP 429 and quota exhaustion counters."""
+        """Aggregate and reset per-cycle Gemini HTTP 429, quota exhaustion, and OpenRouter rescue counters."""
         r_stats = self._ranker.consume_gemini_cycle_stats()
-        t_primary = getattr(self._translator, "_primary", None)
+        t_primary = (
+            getattr(self._translator, "gemini_provider", None)
+            or getattr(self._translator, "_gemini_provider", None)
+            or getattr(self._translator, "_primary", None)
+        )
         t_stats = (
             t_primary.consume_gemini_cycle_stats()
             if t_primary is not None and hasattr(t_primary, "consume_gemini_cycle_stats")
-            else {"http_429_hits": 0, "quota_exhausted_events": 0}
+            else {"http_429_hits": 0, "quota_exhausted_events": 0, "openrouter_rescued": 0}
         )
         return {
             "http_429_hits": int(r_stats.get("http_429_hits", 0)) + int(t_stats.get("http_429_hits", 0)),
             "quota_exhausted_events": (
                 int(r_stats.get("quota_exhausted_events", 0))
                 + int(t_stats.get("quota_exhausted_events", 0))
+            ),
+            "openrouter_rescued": (
+                int(r_stats.get("openrouter_rescued", 0))
+                + int(t_stats.get("openrouter_rescued", 0))
             ),
         }
 
@@ -580,7 +588,6 @@ class ArticlePipeline:
         Returns True if the article is ready to publish/queue cleanly.
         """
         article_id = article.id
-        priority = article.priority
 
         # ── Step 5: Extract full article text & og:image, verify depth ──
         full_text, og_image = await self._extractor.fetch_article_content_and_image(article.original_url)
@@ -616,7 +623,7 @@ class ArticlePipeline:
                 await self._db.update_article_status(
                     article_id, ArticleStatus.FAILED,
                     error_message=f"SKIPPED: insufficient article detail ({reason})",
-                    importance_score=article.importance_score, priority=priority,
+                    importance_score=article.importance_score, priority=article.priority,
                 )
                 logger.info(
                     "[FILTERED] SKIPPED: insufficient article detail for article %s ('%s'): %s",
@@ -786,7 +793,7 @@ class ArticlePipeline:
             "category": article.category,
             "image_url": article.image_url,
             "importance_score": article.importance_score,
-            "priority": priority,
+            "priority": article.priority,
             "is_breaking": bool(getattr(article, "is_breaking", False)),
             "region": article.region,
             "named_entities": article.named_entities,

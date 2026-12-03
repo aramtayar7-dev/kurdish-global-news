@@ -33,6 +33,11 @@ from config import (
 )
 from core.importance_ranker import classify_geographic_region, is_strict_breaking
 from core.source_verifier import is_official_media_source, is_x_source_url
+from core.url_security import (
+    is_redirect_status,
+    is_safe_public_url,
+    resolve_safe_redirect_url,
+)
 from processing.card_generator import NewsCardGenerator
 from processing.content_formatter import (
     ContentFormatter,
@@ -76,22 +81,27 @@ _HTML_ERROR_SIGNATURES: tuple[bytes, ...] = (
 )
 
 
+_TELEGRAM_CDN_DOMAINS: tuple[str, ...] = (
+    "t.me",
+    "telegram-cdn.org",
+    "cdn-telegram.org",
+    "telesco.pe",
+    "telegram.org",
+)
+_MAX_TELEGRAM_CDN_REDIRECTS = 5
+
+
 def is_telegram_cdn_url(url: str) -> bool:
     """Return True if URL targets Telegram public web or CDN hosts requiring Referer headers."""
     if not url or not isinstance(url, str):
         return False
     try:
-        host = (urlparse(url.strip()).hostname or "").lower()
+        host = (urlparse(url.strip()).hostname or "").strip().lower().rstrip(".")
     except Exception:
         return False
-    return bool(
-        host == "t.me"
-        or host.endswith(".t.me")
-        or "telegram-cdn.org" in host
-        or "cdn-telegram.org" in host
-        or "telesco.pe" in host
-        or host.endswith(".telegram.org")
-    )
+    if not host:
+        return False
+    return any(host == dom or host.endswith(f".{dom}") for dom in _TELEGRAM_CDN_DOMAINS)
 
 
 class TelegramPublisher:
@@ -442,21 +452,60 @@ class TelegramPublisher:
         if not image_url or not isinstance(image_url, str):
             return None
         clean_url = image_url.strip()
-        parsed = urlparse(clean_url)
-        host = (parsed.hostname or "").lower()
-        if parsed.scheme.lower() not in ("http", "https") or not host or host in ("localhost", "127.0.0.1", "0.0.0.0"):
+        if not is_safe_public_url(clean_url):
             logger.debug("Telegram media download failure category=unsafe_url url=%s", clean_url[:100])
             return None
 
         owns_client = client is None
         http_client = client or httpx.AsyncClient(
             timeout=httpx.Timeout(REQUEST_TIMEOUT),
-            follow_redirects=True,
+            follow_redirects=False,
             headers=TELEGRAM_CDN_DOWNLOAD_HEADERS,
         )
         tmp_path: Optional[Path] = None
         try:
-            resp = await http_client.get(clean_url, headers=TELEGRAM_CDN_DOWNLOAD_HEADERS)
+            current_url = clean_url
+            resp = None
+            for hop in range(_MAX_TELEGRAM_CDN_REDIRECTS + 1):
+                if not is_safe_public_url(current_url):
+                    logger.warning(
+                        "Telegram media download failure category=unsafe_redirect url=%s",
+                        current_url[:100],
+                    )
+                    return None
+                resp = await http_client.get(current_url, headers=TELEGRAM_CDN_DOWNLOAD_HEADERS)
+                if is_redirect_status(resp.status_code):
+                    if hop >= _MAX_TELEGRAM_CDN_REDIRECTS:
+                        logger.warning(
+                            "Telegram media download failure category=too_many_redirects url=%s",
+                            clean_url[:100],
+                        )
+                        return None
+                    next_url = resolve_safe_redirect_url(
+                        current_url, resp.headers.get("location") or resp.headers.get("Location")
+                    )
+                    if not next_url:
+                        logger.warning(
+                            "Telegram media download failure category=unsafe_redirect url=%s",
+                            current_url[:100],
+                        )
+                        return None
+                    current_url = next_url
+                    continue
+                break
+
+            if resp is None:
+                return None
+
+            final_resp_url = str(getattr(resp, "url", "") or "").strip()
+            if final_resp_url and final_resp_url.startswith(("http://", "https://")):
+                if not is_safe_public_url(final_resp_url):
+                    logger.warning(
+                        "Telegram media download failure category=unsafe_final_url url=%s",
+                        final_resp_url[:100],
+                    )
+                    return None
+
             if resp.status_code != 200:
                 logger.warning(
                     "Telegram media download failure category=http_status status=%d url=%s",

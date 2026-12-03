@@ -213,7 +213,7 @@ def extract_x_handle_from_url(url: str) -> str:
         return ""
     try:
         parsed = urlparse(url.strip())
-        host = (parsed.hostname or "").lower().lstrip("www.")
+        host = (parsed.hostname or "").lower().removeprefix("www.")
         if host not in _X_HOSTS:
             return ""
         m = _X_STATUS_HANDLE_RE.match(parsed.path or "")
@@ -226,7 +226,7 @@ def is_x_source_url(url: str) -> bool:
     """Return True if URL belongs to X / Twitter or an X bridge."""
     return bool(extract_x_handle_from_url(url)) or (
         urlparse((url or "").strip()).hostname or ""
-    ).lower().lstrip("www.") in _X_HOSTS
+    ).lower().removeprefix("www.") in _X_HOSTS
 
 
 def get_x_account_meta(handle_or_source: str, url: str = "") -> Optional[dict[str, object]]:

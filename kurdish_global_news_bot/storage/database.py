@@ -45,6 +45,39 @@ from storage.utils import (
 logger = logging.getLogger("database")
 KURDISTAN_TZ = timezone(timedelta(hours=3))
 
+_ALLOWED_ARTICLE_UPDATE_COLUMNS: frozenset[str] = frozenset({
+    "canonical_url",
+    "original_url",
+    "original_title",
+    "normalized_title",
+    "translated_title",
+    "original_summary",
+    "translated_summary",
+    "source_name",
+    "category",
+    "priority",
+    "importance_score",
+    "publication_date",
+    "discovered_at",
+    "processed_at",
+    "published_at",
+    "status",
+    "content_hash",
+    "event_fingerprint",
+    "retry_count",
+    "error_message",
+    "telegram_message_id",
+    "thread_root_message_id",
+    "image_url",
+    "video_url",
+    "country",
+    "region",
+    "named_entities",
+    "event_key",
+    "event_entities",
+    "is_breaking",
+})
+
 
 def get_kurdistan_date_str(dt: Optional[datetime] = None) -> str:
     """Return current local date string YYYY-MM-DD in Kurdistan time (UTC+3)."""
@@ -271,6 +304,8 @@ class Database:
             if "is_breaking" in normalized_extra:
                 normalized_extra["is_breaking"] = int(bool(normalized_extra["is_breaking"]))
             for key, value in normalized_extra.items():
+                if key not in _ALLOWED_ARTICLE_UPDATE_COLUMNS:
+                    raise ValueError(f"Unsupported article update column: {key!r}")
                 sets.append(f"{key} = ?")
                 vals.append(value)
             vals.append(article_id)

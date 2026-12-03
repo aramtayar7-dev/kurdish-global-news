@@ -15,6 +15,11 @@ from urllib.parse import urljoin, urlparse
 from sources.base import RawArticle
 from storage.models import Article
 from config import SOURCE_CREDIBILITY, NEWS_CATEGORIES
+from core.url_security import (
+    is_redirect_status,
+    is_safe_public_url,
+    resolve_safe_redirect_url,
+)
 from processing.content_formatter import strip_rss_boilerplate
 
 import aiohttp
@@ -22,6 +27,8 @@ from bs4 import BeautifulSoup
 from rapidfuzz import fuzz
 
 logger = logging.getLogger("processing.extractor")
+MAX_ARTICLE_HTML_BYTES = 2 * 1024 * 1024  # 2 MiB upper bound against memory DoS
+_MAX_SCRAPE_REDIRECTS = 5
 
 SCRAPING_HEADERS = {
     "User-Agent": (
@@ -160,31 +167,81 @@ class ArticleExtractor:
 
     async def fetch_article_content_and_image(self, url: str) -> tuple[Optional[str], Optional[str]]:
         """
-        Asynchronously fetch the webpage HTML from url and extract BOTH:
+        Asynchronously fetch the webpage HTML from url (with SSRF/redirect protection
+        and a strict 2 MiB response size bound) and extract BOTH:
         1. Main article body text (up to ~3,000 chars)
         2. Representative article image URL (og:image / twitter:image)
         """
-        if not url or not url.startswith(("http://", "https://")):
+        if not is_safe_public_url(url):
+            logger.debug("Skipping unsafe or non-public scrape URL: %s", str(url)[:80])
             return None, None
 
         timeout = aiohttp.ClientTimeout(total=10.0)
-        final_url = url
+        current_url = url.strip()
+        final_url = current_url
+        html: Optional[str] = None
         try:
             async with aiohttp.ClientSession(timeout=timeout, headers=SCRAPING_HEADERS) as session:
-                async with session.get(url, allow_redirects=True) as response:
-                    if response.status != 200:
-                        logger.warning("Scraping %s returned HTTP %d", url[:80], response.status)
+                for hop in range(_MAX_SCRAPE_REDIRECTS + 1):
+                    if not is_safe_public_url(current_url):
+                        logger.warning("Blocked unsafe redirect target during scrape: %s", current_url[:80])
                         return None, None
 
-                    final_url = str(response.url)
-                    content_type = response.headers.get("Content-Type", "").lower()
-                    if content_type and "text/html" not in content_type and "application/xhtml" not in content_type:
-                        logger.warning("Scraping %s non-HTML content type: %s", url[:80], content_type)
-                        return None, None
+                    async with session.get(current_url, allow_redirects=False) as response:
+                        if is_redirect_status(response.status):
+                            if hop >= _MAX_SCRAPE_REDIRECTS:
+                                logger.warning("Scraping %s exceeded redirect limit", url[:80])
+                                return None, None
+                            next_url = resolve_safe_redirect_url(
+                                current_url, response.headers.get("Location")
+                            )
+                            if not next_url:
+                                logger.warning("Blocked unsafe redirect location for %s", current_url[:80])
+                                return None, None
+                            current_url = next_url
+                            continue
 
-                    html = await response.text(errors="replace")
+                        if response.status != 200:
+                            logger.warning("Scraping %s returned HTTP %d", current_url[:80], response.status)
+                            return None, None
+
+                        final_url = str(getattr(response, "url", "") or current_url)
+                        content_type = response.headers.get("Content-Type", "").lower()
+                        if content_type and "text/html" not in content_type and "application/xhtml" not in content_type:
+                            logger.warning("Scraping %s non-HTML content type: %s", current_url[:80], content_type)
+                            return None, None
+
+                        content_length = response.headers.get("Content-Length")
+                        if content_length and content_length.strip().isdigit():
+                            if int(content_length.strip()) > MAX_ARTICLE_HTML_BYTES:
+                                logger.warning(
+                                    "Scraping %s aborted: Content-Length %s exceeds %d byte cap",
+                                    current_url[:80], content_length, MAX_ARTICLE_HTML_BYTES,
+                                )
+                                return None, None
+
+                        content_stream = getattr(response, "content", None)
+                        iter_chunked = getattr(content_stream, "iter_chunked", None)
+                        if callable(iter_chunked):
+                            buf = bytearray()
+                            async for chunk in iter_chunked(32768):
+                                if not chunk:
+                                    continue
+                                buf.extend(chunk)
+                                if len(buf) > MAX_ARTICLE_HTML_BYTES:
+                                    buf = buf[:MAX_ARTICLE_HTML_BYTES]
+                                    break
+                            encoding = getattr(response, "charset", None) or "utf-8"
+                            html = bytes(buf).decode(encoding, errors="replace")
+                        else:
+                            raw_html = await response.text(errors="replace")
+                            html = raw_html[:MAX_ARTICLE_HTML_BYTES]
+                        break
         except Exception as e:
             logger.warning("Scraping failed for %s: %s", url[:80], str(e)[:150])
+            return None, None
+
+        if not html:
             return None, None
 
         body = self.extract_article_body_from_html(html)

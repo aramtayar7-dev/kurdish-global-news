@@ -35,6 +35,16 @@ from storage.models import Article
 
 logger = logging.getLogger(__name__)
 
+
+def _redact_error(text: str) -> str:
+    """Scrub tokens/keys lazily before logging or replying to admin."""
+    try:
+        from monitoring.watchdog import redact_secrets
+
+        return redact_secrets(text)
+    except Exception:
+        return text
+
 _BREAKING_PREFIX_RE = re.compile(
     r"^(?:🔴\s*)?بەپەلە(?:\s*[:|\-–—]\s*|\s+|$)"
 )
@@ -274,7 +284,11 @@ async def _reply_admin(bot: Bot, message: Message, text: str) -> None:
             disable_web_page_preview=True,
         )
     except Exception as exc:
-        logger.warning("Failed to reply to admin chat_id=%s: %s", chat_id, exc)
+        logger.warning(
+            "Failed to reply to admin chat_id=%s: %s",
+            chat_id,
+            _redact_error(str(exc))[:200],
+        )
 
 
 async def record_admin_post_in_db(
@@ -344,7 +358,10 @@ async def record_admin_post_in_db(
                 return existing.id
         return inserted_id
     except Exception as exc:
-        logger.warning("Failed to record admin manual post in DB: %s", exc)
+        logger.warning(
+            "Failed to record admin manual post in DB: %s",
+            _redact_error(str(exc))[:200],
+        )
         return None
     finally:
         if owns_db:
@@ -470,9 +487,10 @@ async def publish_admin_manual_post(
             "used_video": used_video,
         }
     except Exception as exc:
-        logger.exception("Admin manual publish failed: %s", exc)
-        await _reply_admin(bot, message, f"❌ هەڵە لە بڵاوکردنەوە:\n{exc}")
-        return {"status": "error", "error": str(exc)}
+        safe_err = _redact_error(str(exc))[:300]
+        logger.error("Admin manual publish failed (%s): %s", type(exc).__name__, safe_err)
+        await _reply_admin(bot, message, f"❌ هەڵە لە بڵاوکردنەوە:\n{safe_err}")
+        return {"status": "error", "error": safe_err}
     finally:
         if card_path is not None:
             try:

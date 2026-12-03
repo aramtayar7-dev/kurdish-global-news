@@ -18,6 +18,23 @@ from config import LOG_LEVEL
 _INITIALIZED = False
 
 
+class SecretRedactingFilter(logging.Filter):
+    """Logging filter that scrubs tokens, API keys, and JWTs before log emission."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        try:
+            from monitoring.watchdog import redact_secrets
+
+            formatted = record.getMessage()
+            redacted = redact_secrets(formatted)
+            if redacted != formatted:
+                record.msg = redacted
+                record.args = ()
+        except Exception:
+            pass
+        return True
+
+
 def setup_logging(log_dir: str = "logs") -> logging.Logger:
     """Configure structured logging for the application."""
     global _INITIALIZED
@@ -62,6 +79,11 @@ def setup_logging(log_dir: str = "logs") -> logging.Logger:
     )
     error_handler.setLevel(logging.ERROR)
     error_handler.setFormatter(file_format)
+
+    secret_filter = SecretRedactingFilter()
+    console_handler.addFilter(secret_filter)
+    file_handler.addFilter(secret_filter)
+    error_handler.addFilter(secret_filter)
 
     root_logger.addHandler(console_handler)
     root_logger.addHandler(file_handler)

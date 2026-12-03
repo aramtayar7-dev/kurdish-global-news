@@ -10,12 +10,15 @@ TELEGRAM_CHANNEL_ID, and replies '✅ بڵاوکرایەوە' to the admin.
 from __future__ import annotations
 
 import asyncio
+import hmac
 import json
 import os
 import sys
 from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 from typing import Any, Optional
+
+MAX_WEBHOOK_BODY_BYTES = 1 * 1024 * 1024  # 1 MiB ceiling against serverless memory DoS
 
 # Ensure kurdish_global_news_bot root is importable when Vercel invokes api/webhook.py
 _PROJECT_ROOT = Path(__file__).resolve().parent.parent
@@ -87,8 +90,12 @@ def handle_webhook_request(
     )
     if secret:
         hdrs = {k.lower(): v for k, v in (headers or {}).items()}
-        if hdrs.get("x-telegram-bot-api-secret-token", "") != secret:
+        provided = str(hdrs.get("x-telegram-bot-api-secret-token", "") or "")
+        if not hmac.compare_digest(provided, secret):
             return 403, {"ok": False, "error": "forbidden"}
+
+    if len(body_bytes) > MAX_WEBHOOK_BODY_BYTES:
+        return 413, {"ok": False, "error": "payload_too_large"}
 
     try:
         payload = json.loads(body_bytes.decode("utf-8"))
@@ -128,7 +135,18 @@ class handler(BaseHTTPRequestHandler):
         )
 
     def do_POST(self) -> None:
-        content_length = int(self.headers.get("Content-Length", "0") or "0")
+        raw_cl = (self.headers.get("Content-Length", "0") or "0").strip()
+        try:
+            content_length = int(raw_cl)
+        except ValueError:
+            self._send_json(400, {"ok": False, "error": "invalid_content_length"})
+            return
+        if content_length < 0:
+            self._send_json(400, {"ok": False, "error": "invalid_content_length"})
+            return
+        if content_length > MAX_WEBHOOK_BODY_BYTES:
+            self._send_json(413, {"ok": False, "error": "payload_too_large"})
+            return
         raw_body = self.rfile.read(content_length) if content_length > 0 else b""
         hdrs = {k: v for k, v in self.headers.items()}
         status_code, response_body = handle_webhook_request(raw_body, hdrs)

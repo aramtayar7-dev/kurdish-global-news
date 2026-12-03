@@ -43,7 +43,7 @@ def _is_x_mirror_url(url: str) -> bool:
     if not url:
         return False
     try:
-        host = (urlparse(url).hostname or "").lower().lstrip("www.")
+        host = (urlparse(url).hostname or "").lower().removeprefix("www.")
     except Exception:
         return False
     return any(host == d or host.endswith(f".{d}") for d in _X_HOST_SUFFIXES)
@@ -136,7 +136,7 @@ async def _default_ddg_search(query: str, max_results: int = 3) -> list[dict[str
                 for item in text_hits:
                     url = str(item.get("href") or item.get("url") or "").strip()
                     title = str(item.get("title") or "").strip()
-                    source = (urlparse(url).hostname or "Web").lstrip("www.")
+                    source = (urlparse(url).hostname or "Web").removeprefix("www.")
                     if url and title:
                         out.append({"title": title, "url": url, "source": source, "snippet": str(item.get("body") or "")})
         return out[: max_results * 2]
@@ -249,7 +249,7 @@ async def enrich_x_article_context(
                     continue
                 title = str(hit.get("title") or "").strip()
                 snippet = str(hit.get("snippet") or hit.get("body") or "").strip()
-                src = str(hit.get("source") or "").strip() or (urlparse(url).hostname or "Web").lstrip("www.")
+                src = str(hit.get("source") or "").strip() or (urlparse(url).hostname or "Web").removeprefix("www.")
                 if title and _match_text_similarity(cand_text, f"{title} {snippet}"):
                     _add_match(src, title)
 

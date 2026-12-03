@@ -14,9 +14,12 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import hmac
 import logging
 import os
 from typing import Any, Optional
+
+MAX_WEBHOOK_BODY_BYTES = 1 * 1024 * 1024  # 1 MiB ceiling
 
 from aiohttp import web
 from telegram import Bot, Update
@@ -51,12 +54,14 @@ def create_webhook_app(
 
     async def webhook_handler(request: web.Request) -> web.Response:
         if secret:
-            header_secret = request.headers.get("X-Telegram-Bot-Api-Secret-Token", "")
-            if header_secret != secret:
+            header_secret = str(request.headers.get("X-Telegram-Bot-Api-Secret-Token", "") or "")
+            if not hmac.compare_digest(header_secret, secret):
                 return web.json_response({"ok": False, "error": "forbidden"}, status=403)
 
         try:
             payload = await request.json()
+            if not isinstance(payload, dict):
+                return web.json_response({"ok": False, "error": "invalid_json"}, status=400)
         except Exception:
             return web.json_response({"ok": False, "error": "invalid_json"}, status=400)
 
@@ -75,7 +80,7 @@ def create_webhook_app(
         )
         return web.json_response({"ok": True, **result})
 
-    app = web.Application()
+    app = web.Application(client_max_size=MAX_WEBHOOK_BODY_BYTES)
     app.router.add_get("/health", health_handler)
     app.router.add_post("/webhook", webhook_handler)
     app.router.add_post("/telegram-webhook", webhook_handler)

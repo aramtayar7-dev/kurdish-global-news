@@ -21,6 +21,11 @@ import aiohttp
 
 import config
 from config import ASSETS_DIR
+from core.url_security import (
+    is_redirect_status,
+    is_safe_public_url,
+    resolve_safe_redirect_url,
+)
 from processing.video_watermark_detector import (
     choose_kgn_corner,
     detect_video_watermarks,
@@ -28,6 +33,7 @@ from processing.video_watermark_detector import (
 )
 
 logger = logging.getLogger("processing.video_processor")
+_MAX_VIDEO_REDIRECTS = 5
 
 DEFAULT_MAX_DOWNLOAD_MB = 30
 DEFAULT_TIMEOUT_SEC = 90
@@ -162,54 +168,78 @@ async def _download_video_to_temp(
     max_bytes: int,
     timeout_sec: float,
 ) -> Optional[Path]:
-    """Stream-download video to a temp file while strictly enforcing max_bytes."""
+    """Stream-download video to a temp file with SSRF/redirect guards and strict max_bytes cap."""
+    if not is_safe_public_url(video_url):
+        logger.warning("Unsafe video URL rejected: %s", str(video_url)[:90])
+        return None
+
     raw_path: Optional[Path] = None
     try:
         timeout = aiohttp.ClientTimeout(total=timeout_sec)
         async with aiohttp.ClientSession(timeout=timeout, headers=_DOWNLOAD_HEADERS) as session:
-            async with session.get(video_url, allow_redirects=True) as resp:
-                if resp.status != 200:
-                    logger.warning("Video download returned HTTP %d: %s", resp.status, video_url[:90])
+            current_url = video_url.strip()
+            for hop in range(_MAX_VIDEO_REDIRECTS + 1):
+                if not is_safe_public_url(current_url):
+                    logger.warning("Unsafe video redirect URL rejected: %s", current_url[:90])
                     return None
 
-                content_length = resp.headers.get("Content-Length")
-                if content_length and content_length.strip().isdigit():
-                    declared_size = int(content_length.strip())
-                    if declared_size > max_bytes:
-                        logger.warning(
-                            "Video Content-Length (%d bytes) exceeds %d byte cap; aborting download.",
-                            declared_size,
-                            max_bytes,
+                async with session.get(current_url, allow_redirects=False) as resp:
+                    if is_redirect_status(resp.status):
+                        if hop >= _MAX_VIDEO_REDIRECTS:
+                            logger.warning("Video download exceeded max redirects: %s", video_url[:90])
+                            return None
+                        next_url = resolve_safe_redirect_url(
+                            current_url, resp.headers.get("Location")
                         )
+                        if not next_url:
+                            logger.warning("Unsafe video redirect target rejected: %s", current_url[:90])
+                            return None
+                        current_url = next_url
+                        continue
+
+                    if resp.status != 200:
+                        logger.warning("Video download returned HTTP %d: %s", resp.status, current_url[:90])
                         return None
 
-                raw_path = await asyncio.to_thread(
-                    _create_temp_path, "kgn_raw_video_", _guess_video_suffix(video_url)
-                )
-
-                downloaded = 0
-                with open(raw_path, "wb") as out_file:
-                    async for chunk in resp.content.iter_chunked(_DOWNLOAD_CHUNK_BYTES):
-                        if not chunk:
-                            continue
-                        downloaded += len(chunk)
-                        if downloaded > max_bytes:
+                    content_length = resp.headers.get("Content-Length")
+                    if content_length and content_length.strip().isdigit():
+                        declared_size = int(content_length.strip())
+                        if declared_size > max_bytes:
                             logger.warning(
-                                "Streamed video exceeded %d byte limit (%d bytes); aborting.",
+                                "Video Content-Length (%d bytes) exceeds %d byte cap; aborting download.",
+                                declared_size,
                                 max_bytes,
-                                downloaded,
                             )
-                            out_file.close()
-                            cleanup_video_file(raw_path)
                             return None
-                        out_file.write(chunk)
 
-                if downloaded == 0:
-                    logger.warning("Downloaded video is empty (0 bytes): %s", video_url[:90])
-                    cleanup_video_file(raw_path)
-                    return None
+                    raw_path = await asyncio.to_thread(
+                        _create_temp_path, "kgn_raw_video_", _guess_video_suffix(current_url)
+                    )
 
-                return raw_path
+                    downloaded = 0
+                    with open(raw_path, "wb") as out_file:
+                        async for chunk in resp.content.iter_chunked(_DOWNLOAD_CHUNK_BYTES):
+                            if not chunk:
+                                continue
+                            downloaded += len(chunk)
+                            if downloaded > max_bytes:
+                                logger.warning(
+                                    "Streamed video exceeded %d byte limit (%d bytes); aborting.",
+                                    max_bytes,
+                                    downloaded,
+                                )
+                                out_file.close()
+                                cleanup_video_file(raw_path)
+                                return None
+                            out_file.write(chunk)
+
+                    if downloaded == 0:
+                        logger.warning("Downloaded video is empty (0 bytes): %s", current_url[:90])
+                        cleanup_video_file(raw_path)
+                        return None
+
+                    return raw_path
+            return None
 
     except asyncio.TimeoutError:
         logger.warning("Video download timed out after %ss: %s", timeout_sec, video_url[:90])
@@ -236,8 +266,8 @@ async def download_and_brand_video(
     verify the branded output is <= 48 MB, and return the temp file path (or None).
     Raises `WatermarkRejectedError` when an unofficial/reposted video carries a watermark.
     """
-    if not video_url or not video_url.strip().startswith(("http://", "https://")):
-        logger.warning("Invalid video URL skipped: %s", str(video_url)[:80])
+    if not is_safe_public_url(video_url):
+        logger.warning("Invalid or unsafe video URL skipped: %s", str(video_url)[:80])
         return None
 
     ctx = _WATERMARK_POLICY_CTX.get() or {}

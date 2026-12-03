@@ -48,6 +48,16 @@ logger = logging.getLogger("storage.supabase_db")
 _RETRYABLE_STATUS_CODES = {429, 500, 502, 503, 504}
 
 
+def _redact_error(text: str) -> str:
+    """Scrub secrets lazily without creating circular module imports."""
+    try:
+        from monitoring.watchdog import redact_secrets
+
+        return redact_secrets(text)
+    except Exception:
+        return text
+
+
 class SupabaseAPIError(RuntimeError):
     """Raised when Supabase PostgREST returns an unrecoverable error."""
 
@@ -160,28 +170,32 @@ class SupabaseDatabase:
                     return response
 
                 if response.status_code >= 400:
+                    safe_body = _redact_error(response.text[:300])
                     raise SupabaseAPIError(
                         f"Supabase {method} {table_path} failed with HTTP {response.status_code}: "
-                        f"{response.text[:300]}"
+                        f"{safe_body}"
                     )
                 return response
 
             except (httpx.TimeoutException, httpx.TransportError, OSError) as exc:
                 last_exc = exc
+                safe_exc = _redact_error(str(exc))
                 if attempt < self._max_retries:
                     delay = self._base_backoff * (2 ** (attempt - 1))
                     logger.warning(
                         "Supabase transport error on %s %s (attempt %d/%d): %s; retrying in %.2fs",
-                        method, table_path, attempt, self._max_retries, str(exc)[:150], delay,
+                        method, table_path, attempt, self._max_retries, safe_exc[:150], delay,
                     )
                     if delay > 0:
                         await asyncio.sleep(delay)
                     continue
                 raise SupabaseAPIError(
-                    f"Supabase {method} {table_path} transport error after {self._max_retries} attempts: {exc}"
+                    f"Supabase {method} {table_path} transport error after {self._max_retries} attempts: {safe_exc[:200]}"
                 ) from exc
 
-        raise SupabaseAPIError(f"Supabase {method} {table_path} failed: {last_exc}")
+        raise SupabaseAPIError(
+            f"Supabase {method} {table_path} failed: {_redact_error(str(last_exc))[:200]}"
+        )
 
     # ───────────────────────────────────────────────
     # Article CRUD
