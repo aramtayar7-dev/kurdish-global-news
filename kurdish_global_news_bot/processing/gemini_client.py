@@ -102,6 +102,7 @@ class GeminiClient:
         cooldown_seconds: Optional[float] = None,
         quota_cooldown_seconds: Optional[float] = None,
         pacing_delay: Optional[float] = None,
+        timeout_seconds: Optional[float] = None,
     ) -> None:
         raw_key = GEMINI_API_KEY if api_key is None else api_key
         self._api_keys = _parse_api_keys(raw_key)
@@ -109,6 +110,9 @@ class GeminiClient:
         self._model = (GEMINI_MODEL if model is None else model).strip() or "gemini-2.5-flash"
         self._session = session
         self._semaphore = semaphore
+        self._timeout_seconds: Optional[float] = (
+            max(3.0, float(timeout_seconds)) if timeout_seconds is not None else None
+        )
         self._current_key_index: int = 0
         self._base_backoff = max(0.0, base_backoff)
         self._max_rate_limit_retries = max(0, max_rate_limit_retries)
@@ -234,7 +238,12 @@ class GeminiClient:
             and sess_loop != loop
         )
         if sess is None or getattr(sess, "closed", False) or loop_mismatch:
-            timeout = aiohttp.ClientTimeout(total=max(REQUEST_TIMEOUT, 30))
+            total_timeout = (
+                self._timeout_seconds
+                if self._timeout_seconds is not None
+                else max(REQUEST_TIMEOUT, 30)
+            )
+            timeout = aiohttp.ClientTimeout(total=total_timeout)
             self._session = aiohttp.ClientSession(
                 timeout=timeout,
                 headers={"Content-Type": "application/json"},

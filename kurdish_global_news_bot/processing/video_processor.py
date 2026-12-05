@@ -10,9 +10,11 @@ from __future__ import annotations
 
 import asyncio
 import contextvars
+import json
 import logging
 from pathlib import Path
 import shutil
+import subprocess
 import tempfile
 from typing import Optional
 from urllib.parse import urlparse
@@ -31,6 +33,12 @@ from processing.video_watermark_detector import (
     detect_video_watermarks,
     has_third_party_repost_marker,
 )
+from processing.x_video_extractor import (
+    compress_video_for_telegram,
+    extract_x_video,
+    is_x_status_or_short_url,
+    probe_video_file,
+)
 
 logger = logging.getLogger("processing.video_processor")
 _MAX_VIDEO_REDIRECTS = 5
@@ -43,6 +51,14 @@ _DOWNLOAD_CHUNK_BYTES = 64 * 1024
 _WATERMARK_POLICY_CTX: contextvars.ContextVar[Optional[dict[str, object]]] = contextvars.ContextVar(
     "kgn_video_watermark_policy", default=None
 )
+_LAST_VIDEO_FALLBACK_CTX: contextvars.ContextVar[Optional[dict[str, str]]] = contextvars.ContextVar(
+    "kgn_last_video_fallback_info", default=None
+)
+
+
+def get_last_video_fallback_info() -> Optional[dict[str, str]]:
+    """Return fallback metadata (`reason`, `thumbnail_url`, `media_type`) from the last video fetch."""
+    return _LAST_VIDEO_FALLBACK_CTX.get()
 
 
 class WatermarkRejectedError(Exception):
@@ -92,30 +108,140 @@ _OVERLAY_EXPRESSIONS: dict[str, str] = {
 }
 
 
+def compute_square_logo_size(width: int, height: int) -> int:
+    """Compute a strict even 1:1 square watermark size (~11% of the video's shorter side)."""
+    short_side = min(max(1, int(width)), max(1, int(height)))
+    raw_dim = max(48, min(140, int(short_side * 0.11)))
+    return max(48, raw_dim - (raw_dim % 2))
+
+
+def _parse_sar_ratio(raw_sar: Optional[str]) -> float:
+    if not raw_sar or raw_sar in ("0:1", "0/1", "N/A"):
+        return 1.0
+    sep = ":" if ":" in raw_sar else ("/" if "/" in raw_sar else "")
+    if not sep:
+        return 1.0
+    try:
+        num_s, den_s = raw_sar.split(sep, 1)
+        num, den = float(num_s), float(den_s)
+        if num > 0 and den > 0:
+            return num / den
+    except (ValueError, ZeroDivisionError):
+        return 1.0
+    return 1.0
+
+
+def _probe_video_display_dimensions(input_path: Path, timeout_sec: float = 10.0) -> Optional[tuple[int, int]]:
+    """Probe effective square-pixel (width, height) via ffprobe, honoring SAR and rotation."""
+    ffprobe_bin = shutil.which("ffprobe")
+    if not ffprobe_bin or "ffprobe" not in Path(ffprobe_bin).name.lower():
+        return None
+    if not input_path.exists() or input_path.stat().st_size <= 0:
+        return None
+    try:
+        proc = subprocess.run(
+            [
+                ffprobe_bin,
+                "-v",
+                "error",
+                "-select_streams",
+                "v:0",
+                "-show_entries",
+                "stream=width,height,sample_aspect_ratio:stream_tags=rotate:stream_side_data=rotation",
+                "-of",
+                "json",
+                str(input_path),
+            ],
+            capture_output=True,
+            text=True,
+            timeout=timeout_sec,
+            check=False,
+        )
+        if proc.returncode != 0 or not proc.stdout:
+            return None
+        streams = json.loads(proc.stdout).get("streams") or []
+        if not streams:
+            return None
+        stream = streams[0]
+        raw_w = int(stream.get("width") or 0)
+        raw_h = int(stream.get("height") or 0)
+        if raw_w <= 0 or raw_h <= 0:
+            return None
+
+        sar = _parse_sar_ratio(stream.get("sample_aspect_ratio"))
+        disp_w = max(2, (int(raw_w * sar) // 2) * 2)
+        disp_h = max(2, (raw_h // 2) * 2)
+
+        rotation = 0
+        tags = stream.get("tags") or {}
+        if tags.get("rotate") is not None:
+            try:
+                rotation = int(float(tags["rotate"]))
+            except (TypeError, ValueError):
+                rotation = 0
+        else:
+            for sd in stream.get("side_data_list") or []:
+                if sd.get("rotation") is not None:
+                    try:
+                        rotation = int(float(sd["rotation"]))
+                        break
+                    except (TypeError, ValueError):
+                        pass
+
+        if abs(rotation) % 180 == 90:
+            disp_w, disp_h = disp_h, disp_w
+        return (disp_w, disp_h)
+    except Exception:
+        return None
+
+
 def build_ffmpeg_watermark_command(
     input_path: str | Path,
     logo_path: str | Path,
     output_path: str | Path,
     ffmpeg_bin: str = "ffmpeg",
     corner: str = "top_right",
+    logo_size: Optional[int] = None,
 ) -> list[str]:
     """
     Build the FFmpeg argv list that:
-      - Scales the circular KGN logo proportionally to ~11% of video width.
+      - Normalizes the base video to true square pixels (`setsar=1`) and even dimensions so
+        anamorphic SAR never stretches the circular logo.
+      - Fits the logo into a strict 1:1 square (`width == height`, `setsar=1`) preserving its
+        exact aspect ratio (~11% of the video's shorter side) so it never renders as an oval.
       - Overlays the logo in the specified corner (default: top_right) with ~3.5% margin
         to avoid overlapping recognized official news channel bugs.
-      - Ensures even output dimensions for libx264/yuv420p compatibility.
       - Preserves audio if present (`-map 0:a? -c:a aac -b:a 128k`) without failing on muted videos.
     """
     overlay_coords = _OVERLAY_EXPRESSIONS.get(
         (corner or "top_right").strip().lower(),
         _OVERLAY_EXPRESSIONS["top_right"],
     )
-    filter_complex = (
-        "[1:v][0:v]scale2ref=w=trunc(main_w*0.11/2)*2:h=-2[logo][base];"
-        f"[base][logo]overlay=x={overlay_coords}:format=auto,"
-        "scale=trunc(iw/2)*2:trunc(ih/2)*2[vout]"
+    base_norm = "[0:v]scale=trunc(iw*sar/2)*2:trunc(ih/2)*2,setsar=1[base_sq];"
+    logo_square_fit = (
+        "[1:v]format=rgba,setsar=1,"
+        "scale='max(iw,ih)':'max(iw,ih)':force_original_aspect_ratio=decrease,"
+        "pad='max(iw,ih)':'max(iw,ih)':'(ow-iw)/2':'(oh-ih)/2':color=0x00000000,"
+        "setsar=1[logo_sq];"
     )
+    if logo_size is not None and int(logo_size) > 0:
+        sq = max(32, int(logo_size) - (int(logo_size) % 2))
+        filter_complex = (
+            f"{base_norm}"
+            f"{logo_square_fit}"
+            f"[logo_sq]scale={sq}:{sq}:flags=lanczos,setsar=1[logo];"
+            f"[base_sq][logo]overlay=x={overlay_coords}:format=auto,"
+            "scale=trunc(iw/2)*2:trunc(ih/2)*2,setsar=1[vout]"
+        )
+    else:
+        filter_complex = (
+            f"{base_norm}"
+            f"{logo_square_fit}"
+            "[logo_sq][base_sq]scale2ref=w='max(48,trunc(min(main_w,main_h)*0.11/2)*2)':h='ow'[logo_scaled][base];"
+            "[logo_scaled]setsar=1[logo];"
+            f"[base][logo]overlay=x={overlay_coords}:format=auto,"
+            "scale=trunc(iw/2)*2:trunc(ih/2)*2,setsar=1[vout]"
+        )
     return [
         ffmpeg_bin,
         "-y",
@@ -298,11 +424,47 @@ async def download_and_brand_video(
         return None
 
     max_bytes = max(1, int(max_download_mb)) * 1024 * 1024
-    raw_path: Optional[Path] = await _download_video_to_temp(
-        video_url.strip(), max_bytes=max_bytes, timeout_sec=float(timeout_sec)
-    )
-    if raw_path is None:
-        return None
+    _LAST_VIDEO_FALLBACK_CTX.set(None)
+    raw_path: Optional[Path] = None
+
+    if is_x_status_or_short_url(video_url.strip()):
+        x_res = await extract_x_video(
+            video_url.strip(),
+            timeout_sec=min(float(timeout_sec), float(getattr(config, "X_VIDEO_DOWNLOAD_TIMEOUT_S", 30.0))),
+            max_bytes=MAX_TELEGRAM_VIDEO_BYTES,
+        )
+        if not x_res.success or x_res.local_video_path is None:
+            _LAST_VIDEO_FALLBACK_CTX.set(
+                {
+                    "reason": x_res.failure_reason or "x_video_extraction_failed",
+                    "thumbnail_url": x_res.thumbnail_url or "",
+                    "media_type": x_res.media_type or "unknown",
+                    "strategy": x_res.strategy or "",
+                }
+            )
+            logger.info(
+                "X video extraction did not yield a video (%s, media_type=%s, thumbnail=%s); falling back cleanly.",
+                x_res.failure_reason,
+                x_res.media_type,
+                bool(x_res.thumbnail_url),
+            )
+            return None
+        raw_path = x_res.local_video_path
+        if x_res.thumbnail_url:
+            _LAST_VIDEO_FALLBACK_CTX.set(
+                {
+                    "reason": "",
+                    "thumbnail_url": x_res.thumbnail_url,
+                    "media_type": "video",
+                    "strategy": x_res.strategy,
+                }
+            )
+    else:
+        raw_path = await _download_video_to_temp(
+            video_url.strip(), max_bytes=max_bytes, timeout_sec=float(timeout_sec)
+        )
+        if raw_path is None:
+            return None
 
     output_path: Optional[Path] = None
     proc: Optional[asyncio.subprocess.Process] = None
@@ -328,12 +490,15 @@ async def download_and_brand_video(
                     )
 
         output_path = await asyncio.to_thread(_create_temp_path, "kgn_branded_", ".mp4")
+        probed_dims = await asyncio.to_thread(_probe_video_display_dimensions, raw_path)
+        logo_size = compute_square_logo_size(*probed_dims) if probed_dims else None
         cmd = build_ffmpeg_watermark_command(
             input_path=raw_path,
             logo_path=logo_path,
             output_path=output_path,
             ffmpeg_bin=ffmpeg_bin,
             corner=placement_corner,
+            logo_size=logo_size,
         )
         proc = await asyncio.create_subprocess_exec(
             *cmd,
@@ -357,10 +522,29 @@ async def download_and_brand_video(
             return None
 
         out_size = output_path.stat().st_size
-        if out_size <= 0 or out_size > MAX_TELEGRAM_VIDEO_BYTES:
+        if out_size <= 0:
+            logger.warning("Branded video output is empty (0 bytes); falling back.")
+            cleanup_video_file(output_path)
+            return None
+        if out_size > MAX_TELEGRAM_VIDEO_BYTES:
+            # Attempt a clean FFmpeg compression pass if output is a real probed video
+            probe = await probe_video_file(output_path)
+            if probe.valid and probe.duration > 0:
+                compressed = await compress_video_for_telegram(
+                    output_path,
+                    probe.duration,
+                    target_max_bytes=int(MAX_TELEGRAM_VIDEO_BYTES * 0.90),
+                    timeout_sec=float(timeout_sec),
+                )
+                cleanup_video_file(output_path)
+                if compressed is not None and compressed.stat().st_size <= MAX_TELEGRAM_VIDEO_BYTES:
+                    output_path = compressed
+                    return str(output_path)
+                cleanup_video_file(compressed)
             logger.warning(
-                "Branded video size (%d bytes) invalid or exceeds 48 MB Telegram limit; falling back.",
+                "Branded video size (%d bytes) exceeds %d byte Telegram limit; falling back.",
                 out_size,
+                MAX_TELEGRAM_VIDEO_BYTES,
             )
             cleanup_video_file(output_path)
             return None

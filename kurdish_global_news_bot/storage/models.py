@@ -147,6 +147,21 @@ class Event:
 
 
 @dataclass
+class PublishedEvent:
+    """Tracks a published Telegram event for Breaking News promotion and Live Post Updating."""
+    event_fingerprint: str = ""
+    telegram_chat_id: str = ""
+    telegram_message_id: int = 0
+    has_media: bool = True
+    is_breaking: bool = False
+    source_domains: list[str] = field(default_factory=list)
+    update_count: int = 0
+    rendered_text: str = ""
+    published_at: str = field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
+    last_updated_at: str = field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
+
+
+@dataclass
 class SystemLog:
     """A system log entry."""
     id: Optional[int] = None

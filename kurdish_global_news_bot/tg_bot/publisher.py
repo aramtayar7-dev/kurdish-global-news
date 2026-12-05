@@ -50,6 +50,7 @@ from processing.video_processor import (
     _WATERMARK_POLICY_CTX,
     cleanup_video_file,
     download_and_brand_video,
+    get_last_video_fallback_info,
 )
 from processing.video_watermark_detector import has_image_corner_watermark
 from storage.models import Article
@@ -385,6 +386,17 @@ class TelegramPublisher:
             finally:
                 _WATERMARK_POLICY_CTX.reset(ctx_token)
             if not branded_video_path:
+                fb_info = get_last_video_fallback_info() or {}
+                fb_thumb = str(fb_info.get("thumbnail_url") or "").strip()
+                fb_reason = str(fb_info.get("reason") or "").strip()
+                if fb_thumb and not (getattr(article, "image_url", "") or "").strip():
+                    article.image_url = fb_thumb
+                if fb_reason:
+                    logger.info(
+                        "Video unavailable (%s); degrading gracefully to image/card + source link for '%s'.",
+                        fb_reason,
+                        (article.original_title or "")[:60],
+                    )
                 return None
 
         reply_markup = build_source_button_markup(article=article)
@@ -410,6 +422,8 @@ class TelegramPublisher:
                 )
             if message:
                 article._telegram_outcome = "published"  # type: ignore[attr-defined]
+                article._last_published_has_media = True  # type: ignore[attr-defined]
+                article._last_published_text = caption  # type: ignore[attr-defined]
                 logger.info(
                     "Published branded video: msg_id=%d, reply_to=%s, breaking=%s, silent=%s, source=%s, category=%s, title='%s'",
                     message.message_id,
@@ -718,6 +732,8 @@ class TelegramPublisher:
                     )
             if message:
                 article._telegram_outcome = "published"  # type: ignore[attr-defined]
+                article._last_published_has_media = True  # type: ignore[attr-defined]
+                article._last_published_text = caption  # type: ignore[attr-defined]
                 logger.info(
                     "Published branded card: msg_id=%d, reply_to=%s, breaking=%s, silent=%s, category=%s, title='%s'",
                     message.message_id,
@@ -776,6 +792,8 @@ class TelegramPublisher:
             )
             if message:
                 article._telegram_outcome = "published"  # type: ignore[attr-defined]
+                article._last_published_has_media = False  # type: ignore[attr-defined]
+                article._last_published_text = text  # type: ignore[attr-defined]
                 logger.info(
                     "Published text-only: msg_id=%d, reply_to=%s, breaking=%s, silent=%s, title='%s'",
                     message.message_id,
@@ -797,6 +815,112 @@ class TelegramPublisher:
             logger.error("Text publish error: %s", str(e)[:200])
 
         return None
+
+    async def edit_live_post(
+        self,
+        chat_id: str,
+        message_id: int,
+        new_text: str,
+        *,
+        has_media: bool = True,
+        reply_markup: Optional[object] = None,
+    ) -> tuple[bool, str]:
+        """
+        Edit an existing Telegram channel post in place for a Live Update:
+          - Uses `edit_message_caption` when `has_media=True` (enforcing <= 1024 chars).
+          - Uses `edit_message_text` when `has_media=False` (enforcing <= 4096 chars).
+          - Gracefully ignores `MessageNotModified` and handles deleted/uneditable messages.
+        Returns `(ok, status_code)`.
+        """
+        if not self._bot:
+            return False, "bot_not_initialized"
+        target_chat = chat_id or self._channel_id
+        if not target_chat or not message_id:
+            return False, "missing_chat_or_message_id"
+
+        extra: dict[str, object] = {}
+        if reply_markup is not None:
+            extra["reply_markup"] = reply_markup
+
+        try:
+            if has_media:
+                await self._bot.edit_message_caption(
+                    chat_id=target_chat,
+                    message_id=int(message_id),
+                    caption=new_text[:1024],
+                    parse_mode=ParseMode.HTML,
+                    **extra,
+                )
+            else:
+                await self._bot.edit_message_text(
+                    chat_id=target_chat,
+                    message_id=int(message_id),
+                    text=new_text[:4096],
+                    parse_mode=ParseMode.HTML,
+                    link_preview_options=LinkPreviewOptions(is_disabled=True),
+                    **extra,
+                )
+            return True, "edited"
+        except BadRequest as exc:
+            err_lower = str(exc).lower()
+            if "message is not modified" in err_lower:
+                logger.debug("Live edit skipped (MessageNotModified) for msg_id=%d", message_id)
+                return True, "not_modified"
+            if any(
+                token in err_lower
+                for token in (
+                    "message to edit not found",
+                    "message can't be edited",
+                    "message_id_invalid",
+                    "chat not found",
+                )
+            ):
+                logger.warning("Live edit unavailable for msg_id=%d: %s", message_id, str(exc)[:160])
+                return False, "message_uneditable_or_deleted"
+            logger.warning("Live edit BadRequest for msg_id=%d: %s", message_id, str(exc)[:160])
+            return False, f"bad_request:{str(exc)[:100]}"
+        except Forbidden as exc:
+            logger.warning("Live edit Forbidden for msg_id=%d: %s", message_id, str(exc)[:160])
+            return False, "forbidden"
+        except (TimedOut, NetworkError, RetryAfter, TelegramError) as exc:
+            logger.warning("Live edit Telegram error for msg_id=%d: %s", message_id, str(exc)[:160])
+            return False, f"telegram_error:{str(exc)[:100]}"
+        except Exception as exc:
+            logger.warning("Live edit unexpected error for msg_id=%d: %s", message_id, str(exc)[:160])
+            return False, f"error:{str(exc)[:100]}"
+
+    async def send_live_update_reply(
+        self,
+        chat_id: str,
+        reply_to_message_id: int,
+        text: str,
+        *,
+        is_breaking: bool = False,
+    ) -> Optional[int]:
+        """Post a live update as a threaded reply when editing in place would exceed Telegram limits."""
+        if not self._bot:
+            return None
+        target_chat = chat_id or self._channel_id
+        if not target_chat or not reply_to_message_id:
+            return None
+        try:
+            msg = await self._send_with_optional_reply(
+                self._bot.send_message,
+                reply_to_message_id=int(reply_to_message_id),
+                chat_id=target_chat,
+                text=text[:4096],
+                parse_mode=ParseMode.HTML,
+                link_preview_options=LinkPreviewOptions(is_disabled=True),
+                disable_notification=not is_breaking,
+            )
+            return msg.message_id if msg else None
+        except Exception as exc:
+            logger.warning(
+                "Live update overflow reply failed for root msg_id=%d: %s",
+                reply_to_message_id,
+                str(exc)[:160],
+            )
+            return None
 
     async def publish_daily_digest(
         self,

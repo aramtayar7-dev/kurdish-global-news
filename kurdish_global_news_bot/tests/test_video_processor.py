@@ -19,6 +19,7 @@ from processing.video_processor import (
     MAX_TELEGRAM_VIDEO_BYTES,
     build_ffmpeg_watermark_command,
     cleanup_video_file,
+    compute_square_logo_size,
     download_and_brand_video,
     resolve_logo_path,
 )
@@ -87,7 +88,10 @@ class TestVideoProcessor:
 
         fc_idx = cmd.index("-filter_complex")
         filter_str = cmd[fc_idx + 1]
-        assert "scale2ref=w=trunc(main_w*0.11/2)*2:h=-2" in filter_str
+        assert "setsar=1" in filter_str
+        assert "scale=trunc(iw*sar/2)*2:trunc(ih/2)*2,setsar=1" in filter_str
+        assert "h=-2" not in filter_str
+        assert "h='ow'" in filter_str
         assert "overlay=x=W-w-W*0.035:y=W*0.035" in filter_str
         assert "libx264" in cmd
         assert "veryfast" in cmd
@@ -95,6 +99,98 @@ class TestVideoProcessor:
         assert "+faststart" in cmd
         assert "0:a?" in cmd
         assert "aac" in cmd
+
+    def test_build_ffmpeg_watermark_command_locks_strict_1_to_1_square_when_logo_size_given(self):
+        sq = compute_square_logo_size(1280, 720)
+        assert sq == compute_square_logo_size(720, 1280) == compute_square_logo_size(720, 720)
+        assert sq % 2 == 0 and sq == 78
+
+        cmd = build_ffmpeg_watermark_command(
+            input_path="/tmp/in.mp4",
+            logo_path="/tmp/logo.png",
+            output_path="/tmp/out.mp4",
+            ffmpeg_bin="ffmpeg",
+            logo_size=sq,
+        )
+        filter_str = cmd[cmd.index("-filter_complex") + 1]
+        assert f"scale={sq}:{sq}:flags=lanczos,setsar=1" in filter_str
+        assert "scale2ref" not in filter_str
+        assert "setsar=1[vout]" in filter_str
+        assert "overlay=x=W-w-W*0.035:y=W*0.035" in filter_str
+
+    @pytest.mark.parametrize(
+        "label,in_w,in_h,in_sar,exp_w,exp_h",
+        [
+            ("landscape_16x9", 1280, 720, "1/1", 1280, 720),
+            ("vertical_9x16", 720, 1280, "1/1", 720, 1280),
+            ("square_1x1", 720, 720, "1/1", 720, 720),
+            ("anamorphic_4_3", 640, 480, "4/3", 852, 480),
+        ],
+    )
+    def test_ffmpeg_watermark_preserves_1_to_1_circle_and_setsar_1(
+        self, tmp_path, label, in_w, in_h, in_sar, exp_w, exp_h
+    ):
+        import json
+        import shutil
+        import subprocess
+        from PIL import Image
+        import numpy as np
+        from processing.video_processor import _probe_video_display_dimensions
+
+        if not shutil.which("ffmpeg") or not shutil.which("ffprobe"):
+            pytest.skip("ffmpeg/ffprobe required for integration check")
+
+        logo = resolve_logo_path()
+        assert logo is not None
+
+        raw_mp4 = tmp_path / f"raw_{label}.mp4"
+        out_mp4 = tmp_path / f"out_{label}.mp4"
+        frame_png = tmp_path / f"frame_{label}.png"
+
+        subprocess.run(
+            [
+                "ffmpeg", "-y", "-v", "error",
+                "-f", "lavfi", "-i", f"color=c=0x00FF00:s={in_w}x{in_h}:r=24:d=1",
+                "-vf", f"setsar={in_sar}",
+                "-c:v", "libx264", "-pix_fmt", "yuv420p",
+                str(raw_mp4),
+            ],
+            check=True,
+        )
+
+        dims = _probe_video_display_dimensions(raw_mp4)
+        assert dims == (exp_w, exp_h)
+        sq_size = compute_square_logo_size(*dims)
+
+        cmd = build_ffmpeg_watermark_command(
+            input_path=raw_mp4,
+            logo_path=logo,
+            output_path=out_mp4,
+            logo_size=sq_size,
+        )
+        subprocess.run(cmd, check=True)
+
+        probe = subprocess.run(
+            ["ffprobe", "-v", "error", "-print_format", "json", "-show_streams", str(out_mp4)],
+            capture_output=True, text=True, check=True,
+        )
+        vs = next(s for s in json.loads(probe.stdout)["streams"] if s["codec_type"] == "video")
+        assert int(vs["width"]) == exp_w
+        assert int(vs["height"]) == exp_h
+        assert vs.get("sample_aspect_ratio") == "1:1"
+
+        subprocess.run(
+            ["ffmpeg", "-y", "-v", "error", "-i", str(out_mp4), "-vframes", "1", str(frame_png)],
+            check=True,
+        )
+        with Image.open(frame_png) as im:
+            arr = np.array(im.convert("RGB")).astype(np.int32)
+        bg = arr[10, 10]
+        ys, xs = np.where(np.abs(arr - bg).max(axis=2) > 25)
+        bw = int(xs.max() - xs.min() + 1)
+        bh = int(ys.max() - ys.min() + 1)
+        assert abs(bw / bh - 1.0) <= 0.06, f"{label}: got {bw}x{bh}"
+        assert abs(bw - sq_size) <= 4 and abs(bh - sq_size) <= 4
 
     @pytest.mark.asyncio
     async def test_returns_none_when_ffmpeg_missing_or_invalid_url(self):

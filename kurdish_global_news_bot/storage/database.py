@@ -28,7 +28,7 @@ from config import (
     MAX_QUEUE_SIZE,
     MAX_QUEUED_ARTICLE_AGE_HOURS,
 )
-from storage.models import Article, Event, Source
+from storage.models import Article, Event, PublishedEvent, Source
 from storage.utils import (
     compute_url_hash as _compute_url_hash,
     filter_recent_headlines as _filter_recent_headlines,
@@ -207,6 +207,35 @@ class Database:
                 published_at TEXT NOT NULL
             );
 
+            CREATE TABLE IF NOT EXISTS translation_cache (
+                cache_key TEXT PRIMARY KEY,
+                source_hash TEXT NOT NULL,
+                glossary_version TEXT NOT NULL,
+                target_lang TEXT NOT NULL DEFAULT 'ckb',
+                entry_type TEXT NOT NULL DEFAULT 'text',
+                translated_title TEXT DEFAULT '',
+                translated_text TEXT NOT NULL,
+                provider TEXT DEFAULT '',
+                event_key TEXT DEFAULT '',
+                event_entities TEXT DEFAULT '',
+                created_at TEXT NOT NULL,
+                last_accessed_at TEXT NOT NULL,
+                hit_count INTEGER DEFAULT 0
+            );
+
+            CREATE TABLE IF NOT EXISTS published_events (
+                event_fingerprint TEXT PRIMARY KEY,
+                telegram_chat_id TEXT NOT NULL DEFAULT '',
+                telegram_message_id INTEGER NOT NULL,
+                has_media INTEGER NOT NULL DEFAULT 1,
+                is_breaking INTEGER NOT NULL DEFAULT 0,
+                source_domains TEXT NOT NULL DEFAULT '[]',
+                update_count INTEGER NOT NULL DEFAULT 0,
+                rendered_text TEXT NOT NULL DEFAULT '',
+                published_at TEXT NOT NULL,
+                last_updated_at TEXT NOT NULL
+            );
+
             -- Indexes for performance
             CREATE INDEX IF NOT EXISTS idx_articles_canonical_url ON articles(canonical_url);
             CREATE INDEX IF NOT EXISTS idx_articles_content_hash ON articles(content_hash);
@@ -217,6 +246,12 @@ class Database:
             CREATE INDEX IF NOT EXISTS idx_events_fingerprint ON events(event_fingerprint);
             CREATE INDEX IF NOT EXISTS idx_system_logs_timestamp ON system_logs(timestamp);
             CREATE INDEX IF NOT EXISTS idx_skipped_urls_canonical ON skipped_urls(canonical_url);
+            CREATE INDEX IF NOT EXISTS idx_translation_cache_lookup
+                ON translation_cache(source_hash, glossary_version, target_lang, entry_type);
+            CREATE INDEX IF NOT EXISTS idx_translation_cache_created
+                ON translation_cache(created_at);
+            CREATE INDEX IF NOT EXISTS idx_published_events_published_at
+                ON published_events(published_at);
             CREATE UNIQUE INDEX IF NOT EXISTS idx_articles_canonical_url_unique
                 ON articles(canonical_url);
         """)
@@ -789,6 +824,99 @@ class Database:
                     article_count=row["article_count"],
                 )
             return None
+
+    # ───────────────────────────────────────────────
+    # Published Events CRUD (Breaking Tiering & Live Updates)
+    # ───────────────────────────────────────────────
+
+    @staticmethod
+    def _row_to_published_event(row: aiosqlite.Row) -> PublishedEvent:
+        raw_domains = str(row["source_domains"] or "[]")
+        try:
+            parsed = json.loads(raw_domains)
+            domains = [str(d).strip().lower() for d in parsed if str(d).strip()] if isinstance(parsed, list) else []
+        except Exception:
+            domains = []
+        return PublishedEvent(
+            event_fingerprint=str(row["event_fingerprint"] or ""),
+            telegram_chat_id=str(row["telegram_chat_id"] or ""),
+            telegram_message_id=int(row["telegram_message_id"]),
+            has_media=bool(row["has_media"]),
+            is_breaking=bool(row["is_breaking"]),
+            source_domains=domains,
+            update_count=int(row["update_count"] or 0),
+            rendered_text=str(row["rendered_text"] or ""),
+            published_at=str(row["published_at"] or ""),
+            last_updated_at=str(row["last_updated_at"] or ""),
+        )
+
+    async def upsert_published_event(self, event: PublishedEvent) -> None:
+        """Insert or update a published Telegram event record."""
+        if not event.event_fingerprint or not event.telegram_message_id:
+            return
+        dedup_domains: list[str] = []
+        seen: set[str] = set()
+        for d in event.source_domains or []:
+            clean = str(d).strip().lower()
+            if clean and clean not in seen:
+                dedup_domains.append(clean)
+                seen.add(clean)
+        now_iso = datetime.now(timezone.utc).isoformat()
+        pub_at = event.published_at or now_iso
+        upd_at = event.last_updated_at or now_iso
+        async with self._lock:
+            await self.conn.execute(
+                """
+                INSERT INTO published_events (
+                    event_fingerprint, telegram_chat_id, telegram_message_id,
+                    has_media, is_breaking, source_domains, update_count,
+                    rendered_text, published_at, last_updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(event_fingerprint) DO UPDATE SET
+                    telegram_chat_id = excluded.telegram_chat_id,
+                    telegram_message_id = excluded.telegram_message_id,
+                    has_media = excluded.has_media,
+                    is_breaking = excluded.is_breaking,
+                    source_domains = excluded.source_domains,
+                    update_count = excluded.update_count,
+                    rendered_text = excluded.rendered_text,
+                    last_updated_at = excluded.last_updated_at
+                """,
+                (
+                    event.event_fingerprint,
+                    str(event.telegram_chat_id or ""),
+                    int(event.telegram_message_id),
+                    1 if event.has_media else 0,
+                    1 if event.is_breaking else 0,
+                    json.dumps(dedup_domains, ensure_ascii=True),
+                    int(event.update_count or 0),
+                    str(event.rendered_text or ""),
+                    pub_at,
+                    upd_at,
+                ),
+            )
+            await self.conn.commit()
+
+    async def get_published_event(self, event_fingerprint: str) -> Optional[PublishedEvent]:
+        """Fetch a published Telegram event by `event_fingerprint`."""
+        if not event_fingerprint:
+            return None
+        async with self.conn.execute(
+            "SELECT * FROM published_events WHERE event_fingerprint = ?",
+            (event_fingerprint,),
+        ) as cursor:
+            row = await cursor.fetchone()
+            return self._row_to_published_event(row) if row else None
+
+    async def get_recent_published_events(self, hours: float = 2.0) -> list[PublishedEvent]:
+        """Fetch published events within the last `hours` hours."""
+        cutoff = (datetime.now(timezone.utc) - timedelta(hours=max(0.0, hours))).isoformat()
+        async with self.conn.execute(
+            "SELECT * FROM published_events WHERE published_at >= ? ORDER BY published_at DESC",
+            (cutoff,),
+        ) as cursor:
+            rows = await cursor.fetchall()
+            return [self._row_to_published_event(r) for r in rows]
 
     # ───────────────────────────────────────────────
     # Source CRUD

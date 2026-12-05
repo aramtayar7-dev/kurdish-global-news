@@ -76,6 +76,13 @@ X_MAX_RSS_ITEMS_PER_ACCOUNT: int = max(1, min(50, _int(os.getenv("X_MAX_RSS_ITEM
 X_MAX_FALLBACK_RESULTS_PER_CYCLE: int = max(
     1, min(100, _int(os.getenv("X_MAX_FALLBACK_RESULTS_PER_CYCLE"), 20))
 )
+# Hardened X (Twitter) 3-tier video extractor settings (never hardcode cookies/tokens)
+X_COOKIES_PATH: str = os.getenv("X_COOKIES_PATH", "").strip()
+X_PROXY_URL: str = os.getenv("X_PROXY_URL", "").strip()
+X_VIDEO_DOWNLOAD_TIMEOUT_S: float = max(
+    5.0, min(180.0, _float(os.getenv("X_VIDEO_DOWNLOAD_TIMEOUT_S"), 30.0))
+)
+X_VIDEO_MAX_SIZE_MB: int = max(5, min(48, _int(os.getenv("X_VIDEO_MAX_SIZE_MB"), 45)))
 
 X_NITTER_RSS_MIRRORS: list[str] = [
     m.strip().rstrip("/")
@@ -250,6 +257,32 @@ OPENROUTER_KURDISH_FREE_MODELS: list[str] = [
 # Optional Groq Support
 GROQ_API_KEY: str = os.getenv("GROQ_API_KEY", "").strip()
 
+# ═══════════════════════════════════════════════════
+# Tiered Sorani LLM Translator, Glossary & SQLite Cache
+# ═══════════════════════════════════════════════════
+LLM_TRANSLATOR_ENABLED: bool = _bool(os.getenv("LLM_TRANSLATOR_ENABLED"), True)
+# Provider mode: "auto" (OpenAI-compatible if LLM_BASE_URL set, else Gemini), "gemini", or "openai"
+LLM_PROVIDER: str = os.getenv("LLM_PROVIDER", "auto").strip().lower() or "auto"
+LLM_API_KEY: str = os.getenv("LLM_API_KEY", "").strip()
+LLM_BASE_URL: str = os.getenv("LLM_BASE_URL", "").strip()
+LLM_MODEL: str = os.getenv("LLM_MODEL", "").strip() or GEMINI_MODEL
+LLM_TRANSLATOR_TIMEOUT_SECONDS: float = max(
+    3.0, min(120.0, _float(os.getenv("LLM_TRANSLATOR_TIMEOUT_SECONDS"), 20.0))
+)
+LLM_TRANSLATION_MAX_RETRIES: int = max(
+    0, min(3, _int(os.getenv("LLM_TRANSLATION_MAX_RETRIES"), 1))
+)
+TRANSLATION_CACHE_ENABLED: bool = _bool(os.getenv("TRANSLATION_CACHE_ENABLED"), True)
+TRANSLATION_CACHE_TTL_HOURS: float = max(
+    1.0, _float(os.getenv("TRANSLATION_CACHE_TTL_HOURS"), 168.0)
+)
+TRANSLATION_CACHE_PATH: str = (
+    os.getenv("TRANSLATION_CACHE_PATH", "").strip()
+    or os.getenv("DATABASE_PATH", str(_PROJECT_ROOT / "data" / "news_bot.db"))
+)
+# Optional JSON object extending/overriding built-in Sorani newsroom glossary terms
+TRANSLATION_GLOSSARY_OVERRIDES: str = os.getenv("TRANSLATION_GLOSSARY_OVERRIDES", "").strip()
+
 # Branding & Card Generation
 CHANNEL_HANDLE: str = os.getenv("CHANNEL_HANDLE", "@KurdishGlobalNews").strip() or "@KurdishGlobalNews"
 ASSETS_DIR: Path = _PROJECT_ROOT / "assets"
@@ -287,6 +320,23 @@ ENABLE_LIVE_EVENT_THREADING: bool = _bool(os.getenv("ENABLE_LIVE_EVENT_THREADING
 EVENT_THREAD_WINDOW_HOURS: int = _int(os.getenv("EVENT_THREAD_WINDOW_HOURS"), 24)
 THREAD_UPDATE_COOLDOWN_MINUTES: int = _int(os.getenv("THREAD_UPDATE_COOLDOWN_MINUTES"), 20)
 MAX_UPDATES_PER_THREAD: int = _int(os.getenv("MAX_UPDATES_PER_THREAD"), 3)
+
+# ═══════════════════════════════════════════════════
+# Breaking News Tiering & Live In-Place Post Updating
+# ═══════════════════════════════════════════════════
+ENABLE_LIVE_POST_UPDATES: bool = _bool(os.getenv("ENABLE_LIVE_POST_UPDATES"), True)
+BREAKING_MIN_SOURCES: int = max(2, _int(os.getenv("BREAKING_MIN_SOURCES"), 2))
+BREAKING_WINDOW_MINUTES: int = max(1, _int(os.getenv("BREAKING_WINDOW_MINUTES"), 15))
+BREAKING_TIER1_MIN_SCORE: float = max(
+    5.0, min(10.0, _float(os.getenv("BREAKING_TIER1_MIN_SCORE"), 9.0))
+)
+LIVE_UPDATE_WINDOW_HOURS: float = max(
+    0.25, _float(os.getenv("LIVE_UPDATE_WINDOW_HOURS"), 2.0)
+)
+MAX_UPDATES_PER_POST: int = max(1, _int(os.getenv("MAX_UPDATES_PER_POST"), 4))
+LIVE_UPDATE_TIMEZONE: str = (
+    os.getenv("LIVE_UPDATE_TIMEZONE", "Asia/Baghdad").strip() or "Asia/Baghdad"
+)
 
 # ═══════════════════════════════════════════════════
 # Smart Pacing & Persistent Publish Queue

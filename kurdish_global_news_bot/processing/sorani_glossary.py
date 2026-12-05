@@ -1,0 +1,296 @@
+"""
+Kurdish Global News Bot — Configurable Newsroom Sorani Glossary & RTL Post-Processing
+
+Maintains a versioned geopolitical/news terminology glossary for consistent
+Central Kurdish (Sorani) broadcast journalism, formats concise glossary directives
+for LLM system prompts, and deterministically enforces canonical Sorani terms and
+clean RTL punctuation without altering URLs, numbers, or dates.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import logging
+import re
+from typing import Mapping, Optional
+
+import config
+
+logger = logging.getLogger("processing.sorani_glossary")
+
+GLOSSARY_SCHEMA_VERSION = "v1"
+
+# Canonical geopolitical, diplomatic, military, and institutional newsroom terms.
+# Keys are source terms (English/Arabic/Persian) mapped to standard journalistic Sorani.
+DEFAULT_SORANI_GLOSSARY: dict[str, str] = {
+    # Core geopolitical & diplomatic terms
+    "ceasefire": "ئاگربەست",
+    "sanctions": "سزا",
+    "UN Security Council": "ئەنجوومەنی ئاسایشی نەتەوە یەکگرتووەکان",
+    "United Nations": "نەتەوە یەکگرتووەکان",
+    "White House": "کۆشکی سپی",
+    "Pentagon": "پنتاگۆن",
+    "NATO": "ناتۆ",
+    "European Union": "یەکێتیی ئەورووپا",
+    "Kremlin": "کرێملین",
+    "State Department": "وەزارەتی دەرەوەی ئەمریکا",
+    "Ministry of Defense": "وەزارەتی بەرگری",
+    "Kurdistan Regional Government": "حکوومەتی هەرێمی کوردستان",
+    "Kurdistan Region": "هەرێمی کوردستان",
+    "Peshmerga": "پێشمەرگە",
+    # Military & conflict terms
+    "airstrikes": "هێرشە ئاسمانییەکان",
+    "airstrike": "هێرشی ئاسمانی",
+    "ballistic missile": "مووشەکی بالیستی",
+    "drone strike": "هێرشی درۆنی",
+    "military base": "بنکەی سەربازی",
+    "intelligence agency": "دەزگای هەواڵگری",
+    "escalation": "گرژی و ئاڵۆزی",
+    # Diplomatic & governance roles/concepts
+    "prime minister": "سەرۆکوەزیران",
+    "foreign minister": "وەزیری دەرەوە",
+    "defense minister": "وەزیری بەرگری",
+    "diplomatic talks": "دانوستانی دیپلۆماسی",
+    "nuclear talks": "دانوستانی ئەتۆمی",
+    "peace agreement": "ڕێککەوتنی ئاشتی",
+    "humanitarian aid": "هاوکاریی مرۆیی",
+    "embargo": "گەمارۆ",
+    "refugees": "پەنابەران",
+}
+
+# Arabic & Persian newsroom term variants -> canonical Central Kurdish (Sorani)
+# Applied deterministically during post-processing to eliminate regional phrasing leakage.
+_FOREIGN_VARIANT_TO_SORANI: dict[str, str] = {
+    "وقف إطلاق النار": "ئاگربەست",
+    "وقف اطلاق النار": "ئاگربەست",
+    "مجلس الأمن الدولي": "ئەنجوومەنی ئاسایشی نەتەوە یەکگرتووەکان",
+    "مجلس الأمن": "ئەنجوومەنی ئاسایش",
+    "الأمم المتحدة": "نەتەوە یەکگرتووەکان",
+    "البيت الأبيض": "کۆشکی سپی",
+    "البنتاغون": "پنتاگۆن",
+    "حلف الناتو": "ناتۆ",
+    "الناتو": "ناتۆ",
+    "الاتحاد الأوروبي": "یەکێتیی ئەورووپا",
+    "آتش‌بس": "ئاگربەست",
+    "آتش بس": "ئاگربەست",
+    "تحریم‌ها": "سزاکان",
+    "تحریم ها": "سزاکان",
+    "کاخ سفید": "کۆشکی سپی",
+    "شورای امنیت سازمان ملل": "ئەنجوومەنی ئاسایشی نەتەوە یەکگرتووەکان",
+    "شورای امنیت": "ئەنجوومەنی ئاسایش",
+    "پنتاگون": "پنتاگۆن",
+}
+
+# Literal MT Sorani calques / misspellings -> formal journalistic Sorani
+_LITERAL_CALQUE_REPAIRS: tuple[tuple[re.Pattern[str], str], ...] = (
+    (re.compile(r"(?<!\w)خانووی\s+سپی(?!\w)"), "کۆشکی سپی"),
+    (re.compile(r"(?<!\w)ماڵی\s+سپی(?!\w)"), "کۆشکی سپی"),
+    (re.compile(r"(?<!\w)ئاگربڕ(?!\w)"), "ئاگربەست"),
+    (re.compile(r"(?<!\w)پێنتاگۆن(?!\w)"), "پنتاگۆن"),
+    (re.compile(r"(?<!\w)پێنتاگون(?!\w)"), "پنتاگۆن"),
+    (re.compile(r"(?<!\w)ئەنجومەنی\s+ئاسایشی\s+نەتەوە\s+یەکگرتووەکان(?!\w)"), "ئەنجوومەنی ئاسایشی نەتەوە یەکگرتووەکان"),
+)
+
+_URL_RE = re.compile(r"https?://[^\s<>\"']+", re.IGNORECASE)
+_KURDISH_CHAR = r"[\u0621-\u064A\u0671-\u06D5]"
+_BOUNDARY_LEFT = r"(?<![A-Za-z0-9_\u0621-\u064A\u0660-\u0669\u0671-\u06D5\u06F0-\u06F9\u200C])"
+_BOUNDARY_RIGHT = r"(?![A-Za-z0-9_\u0621-\u064A\u0660-\u0669\u0671-\u06D5\u06F0-\u06F9\u200C])"
+
+_RTL_QUESTION_RE = re.compile(rf"({_KURDISH_CHAR})\s*\?")
+_RTL_COMMA_RE = re.compile(rf"({_KURDISH_CHAR})\s*,")
+_RTL_SEMICOLON_RE = re.compile(rf"({_KURDISH_CHAR})\s*;")
+_SPACE_BEFORE_PUNCT_RE = re.compile(r"[ \t]+([،؛؟.!])")
+_MISSING_SPACE_AFTER_PUNCT_RE = re.compile(rf"([،؛؟])({_KURDISH_CHAR}|[A-Za-z0-9])")
+
+
+def _protect_urls(text: str) -> tuple[str, list[str]]:
+    """Temporarily replace URLs with collision-safe placeholders before text transforms."""
+    urls: list[str] = []
+
+    def _sub(match: re.Match[str]) -> str:
+        idx = len(urls)
+        urls.append(match.group(0))
+        return f"\uE000URL{idx}\uE001"
+
+    return _URL_RE.sub(_sub, text), urls
+
+
+def _restore_urls(text: str, urls: list[str]) -> str:
+    for idx, url in enumerate(urls):
+        text = text.replace(f"\uE000URL{idx}\uE001", url)
+    return text
+
+
+def normalize_rtl_punctuation(text: str) -> str:
+    """
+    Normalize Latin punctuation adjacent to Kurdish/Arabic text into clean RTL Sorani
+    punctuation (`،`, `؟`, `؛`) while preserving URLs, numbers (e.g. `1,200`), and dates.
+    """
+    if not text:
+        return ""
+
+    protected, urls = _protect_urls(text)
+    cleaned = _RTL_QUESTION_RE.sub(r"\1؟", protected)
+    cleaned = _RTL_COMMA_RE.sub(r"\1،", cleaned)
+    cleaned = _RTL_SEMICOLON_RE.sub(r"\1؛", cleaned)
+    cleaned = _SPACE_BEFORE_PUNCT_RE.sub(r"\1", cleaned)
+    cleaned = _MISSING_SPACE_AFTER_PUNCT_RE.sub(r"\1 \2", cleaned)
+    cleaned = re.sub(r"[ \t]{2,}", " ", cleaned).strip()
+    return _restore_urls(cleaned, urls)
+
+
+def _parse_env_glossary_overrides(raw_json: str) -> dict[str, str]:
+    raw = (raw_json or "").strip()
+    if not raw:
+        return {}
+    try:
+        parsed = json.loads(raw)
+        if not isinstance(parsed, dict):
+            logger.warning("TRANSLATION_GLOSSARY_OVERRIDES must be a JSON object; ignoring.")
+            return {}
+        out: dict[str, str] = {}
+        for k, v in parsed.items():
+            ks = str(k).strip()
+            vs = str(v).strip()
+            if ks and vs:
+                out[ks] = vs
+        return out
+    except Exception as exc:
+        logger.warning("Failed to parse TRANSLATION_GLOSSARY_OVERRIDES: %s", exc)
+        return {}
+
+
+class SoraniGlossary:
+    """
+    Configurable, versioned geopolitical/newsroom terminology glossary for Sorani Kurdish.
+
+    Computes a deterministic `version` hash from its active term pairs so SQLite
+    translation caches automatically invalidate whenever glossary entries change.
+    """
+
+    def __init__(
+        self,
+        overrides: Optional[Mapping[str, str]] = None,
+        *,
+        include_defaults: bool = True,
+        load_env_overrides: bool = True,
+    ) -> None:
+        merged: dict[str, str] = dict(DEFAULT_SORANI_GLOSSARY) if include_defaults else {}
+        if load_env_overrides:
+            env_raw = getattr(config, "TRANSLATION_GLOSSARY_OVERRIDES", "")
+            merged.update(_parse_env_glossary_overrides(env_raw))
+        if overrides:
+            for k, v in overrides.items():
+                ks = str(k).strip()
+                vs = str(v).strip()
+                if ks and vs:
+                    merged[ks] = vs
+
+        self._terms: dict[str, str] = merged
+        self._version: str = self._compute_version(merged)
+        self._compiled_rules: list[tuple[re.Pattern[str], str]] = self._compile_enforcement_rules(merged)
+
+    @staticmethod
+    def _compute_version(terms: Mapping[str, str]) -> str:
+        canonical = json.dumps(
+            sorted((k.lower(), v) for k, v in terms.items()),
+            ensure_ascii=False,
+            separators=(",", ":"),
+        )
+        digest = hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:12]
+        return f"{GLOSSARY_SCHEMA_VERSION}:{digest}"
+
+    @staticmethod
+    def _compile_enforcement_rules(terms: Mapping[str, str]) -> list[tuple[re.Pattern[str], str]]:
+        # Combine active glossary terms + Arabic/Persian regional variants; sort longest-first
+        combined: dict[str, str] = dict(_FOREIGN_VARIANT_TO_SORANI)
+        combined.update(terms)
+        ordered = sorted(combined.items(), key=lambda kv: len(kv[0]), reverse=True)
+        rules: list[tuple[re.Pattern[str], str]] = []
+        for src, dst in ordered:
+            escaped = re.escape(src).replace(r"\ ", r"\s+")
+            pattern = re.compile(
+                rf"{_BOUNDARY_LEFT}{escaped}{_BOUNDARY_RIGHT}",
+                re.IGNORECASE,
+            )
+            rules.append((pattern, dst))
+        return rules
+
+    @property
+    def terms(self) -> dict[str, str]:
+        return dict(self._terms)
+
+    @property
+    def version(self) -> str:
+        return self._version
+
+    def matching_terms(self, source_text: str) -> list[tuple[str, str]]:
+        """Return active glossary `(source, sorani)` pairs present in `source_text`."""
+        if not source_text or not source_text.strip():
+            return []
+        lowered = source_text.lower()
+        hits: list[tuple[str, str]] = []
+        for src, dst in sorted(self._terms.items(), key=lambda kv: len(kv[0]), reverse=True):
+            if src.lower() in lowered:
+                hits.append((src, dst))
+        return hits
+
+    def format_for_prompt(self, source_text: str = "", max_terms: int = 24) -> str:
+        """Render a concise mandatory terminology glossary block for LLM prompts."""
+        if not self._terms:
+            return ""
+
+        selected: list[tuple[str, str]] = []
+        seen: set[str] = set()
+
+        # Prioritize terms explicitly appearing in the source text first
+        for src, dst in self.matching_terms(source_text):
+            key = src.lower()
+            if key not in seen:
+                selected.append((src, dst))
+                seen.add(key)
+
+        # Fill remaining slots with core high-frequency geopolitical entries
+        for src, dst in self._terms.items():
+            if len(selected) >= max_terms:
+                break
+            key = src.lower()
+            if key not in seen:
+                selected.append((src, dst))
+                seen.add(key)
+
+        lines = [f'  * "{src}" -> "{dst}"' for src, dst in selected[:max_terms]]
+        return "Mandatory Geopolitical & Newsroom Terminology Glossary:\n" + "\n".join(lines)
+
+    def enforce(self, translated_text: str, source_text: str = "") -> str:
+        """
+        Deterministically enforce canonical Sorani glossary terms, repair known literal
+        MT calques, and clean RTL punctuation while strictly preserving URLs and numbers.
+        """
+        if not translated_text or not translated_text.strip():
+            return ""
+
+        protected, urls = _protect_urls(translated_text)
+        result = protected
+
+        for pattern, replacement in self._compiled_rules:
+            result = pattern.sub(replacement, result)
+
+        for calque_re, replacement in _LITERAL_CALQUE_REPAIRS:
+            result = calque_re.sub(replacement, result)
+
+        result = _restore_urls(result, urls)
+        result = normalize_rtl_punctuation(result)
+        return result
+
+
+_DEFAULT_GLOSSARY_INSTANCE: Optional[SoraniGlossary] = None
+
+
+def get_default_glossary() -> SoraniGlossary:
+    """Return the process-wide default SoraniGlossary instance."""
+    global _DEFAULT_GLOSSARY_INSTANCE
+    if _DEFAULT_GLOSSARY_INSTANCE is None:
+        _DEFAULT_GLOSSARY_INSTANCE = SoraniGlossary()
+    return _DEFAULT_GLOSSARY_INSTANCE

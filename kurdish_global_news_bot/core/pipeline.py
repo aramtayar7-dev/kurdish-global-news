@@ -21,7 +21,8 @@ from telegram.error import BadRequest, Forbidden, NetworkError, RetryAfter, Tele
 import config
 from storage.database import Database
 from storage.supabase_db import SupabaseDatabase
-from storage.models import Article, Event
+from storage.models import Article, Event, PublishedEvent
+from storage.translation_cache import SQLiteTranslationCache
 from storage.utils import (
     normalize_event_entities,
     normalize_event_key,
@@ -77,6 +78,7 @@ from processing.content_formatter import (
     sanitize_neutral_sorani_text,
     strip_rss_boilerplate,
 )
+from processing.live_event_updater import LivePostUpdater, extract_source_domain
 from tg_bot.publisher import TelegramPublisher
 from monitoring.health import HealthMonitor
 from monitoring.metrics import Metrics, Timer
@@ -157,7 +159,23 @@ class ArticlePipeline:
         self._dedup = DuplicateDetector(db)
         self._semantic_dedup = SemanticDeduplicator(db)
         self._quota_balancer = QuotaBalancer(batch_limit=BATCH_PUBLISH_LIMIT)
-        self._translator = TranslationEngine(cooldown_store=self._gemini_cooldowns)
+        translation_cache: Optional[SQLiteTranslationCache] = None
+        if getattr(config, "TRANSLATION_CACHE_ENABLED", True):
+            raw_db_path = getattr(db, "db_path", None)
+            if isinstance(raw_db_path, str) and raw_db_path.strip() and raw_db_path != ":memory:":
+                translation_cache = SQLiteTranslationCache(db_path=raw_db_path)
+            elif isinstance(db, SupabaseDatabase):
+                cfg_cache_path = getattr(config, "TRANSLATION_CACHE_PATH", "") or ""
+                if cfg_cache_path and cfg_cache_path != ":memory:":
+                    translation_cache = SQLiteTranslationCache(db_path=cfg_cache_path)
+
+        self._translator = TranslationEngine(
+            cooldown_store=self._gemini_cooldowns,
+            cache=translation_cache,
+        )
+        if translation_cache is not None:
+            self._translator._owns_cache = True
+        self._live_updater = LivePostUpdater()
         self._formatter = ContentFormatter()
         self._semaphore = asyncio.Semaphore(MAX_CONCURRENT_ARTICLES)
         self._cold_start: Optional[bool] = None
@@ -994,6 +1012,39 @@ class ArticlePipeline:
             )
             return False
 
+        # Evaluate multi-source Breaking News promotion (>= BREAKING_MIN_SOURCES within window)
+        if not getattr(article, "is_breaking", False):
+            brk_eval = self._live_updater.evaluate_breaking_status(article)
+            if brk_eval.is_breaking and brk_eval.reason.startswith("multi_source_corroboration"):
+                article.is_breaking = True
+                article.priority = getattr(Priority, "URGENT", "URGENT")
+
+        # Attempt in-place Live Post Update if this event_fingerprint was already published recently
+        if (
+            getattr(config, "ENABLE_LIVE_POST_UPDATES", True)
+            and hasattr(self._db, "get_published_event")
+            and not isinstance(self._db, SupabaseDatabase)
+        ):
+            try:
+                live_res = await self._live_updater.try_apply_live_update(
+                    article, self._db, self._publisher
+                )
+                if live_res.handled:
+                    article.telegram_message_id = live_res.message_id
+                    article.published_at = datetime.now(timezone.utc).isoformat()
+                    article.status = ArticleStatus.PUBLISHED
+                    if article_id is not None:
+                        await self._db.update_article_status(
+                            article_id,
+                            ArticleStatus.PUBLISHED,
+                            telegram_message_id=live_res.message_id,
+                            is_breaking=bool(article.is_breaking or live_res.promoted_to_breaking),
+                        )
+                    self._record_cycle_published_article(article, is_published=True)
+                    return True
+            except Exception as exc:
+                logger.debug("Live post update check skipped (%s): %s", article_id, str(exc)[:140])
+
         canonical_url = (
             getattr(article, "canonical_url", None)
             or getattr(article, "original_url", None)
@@ -1145,6 +1196,36 @@ class ArticlePipeline:
                 article.telegram_message_id = message_id
                 article.published_at = datetime.now(timezone.utc).isoformat()
                 article.status = ArticleStatus.PUBLISHED
+
+                # Record in SQLite published_events for future Live Post Updates & Breaking promotion
+                if hasattr(self._db, "upsert_published_event") and not isinstance(self._db, SupabaseDatabase):
+                    try:
+                        fp = article.event_fingerprint or article.compute_event_fingerprint()
+                        domain = extract_source_domain(article.original_url, article.source_name)
+                        has_media = bool(getattr(article, "_last_published_has_media", True))
+                        rendered = str(getattr(article, "_last_published_text", "") or "")
+                        if not rendered:
+                            rendered = (
+                                self._formatter.format_caption(article)
+                                if has_media
+                                else self._formatter.format_telegram_message(article)
+                            )
+                        await self._db.upsert_published_event(
+                            PublishedEvent(
+                                event_fingerprint=fp,
+                                telegram_chat_id=str(getattr(self._publisher, "_channel_id", "") or config.TELEGRAM_CHANNEL_ID),
+                                telegram_message_id=int(message_id),
+                                has_media=has_media,
+                                is_breaking=bool(getattr(article, "is_breaking", False)),
+                                source_domains=[domain] if domain and domain != "unknown" else [],
+                                update_count=0,
+                                rendered_text=rendered,
+                                published_at=article.published_at,
+                                last_updated_at=article.published_at,
+                            )
+                        )
+                    except Exception as pe_exc:
+                        logger.debug("Skipping published_events persistence: %s", pe_exc)
 
                 finalized_atomically = False
                 if require_global_guard and reservation_id and hasattr(self._db, "finalize_global_publication"):

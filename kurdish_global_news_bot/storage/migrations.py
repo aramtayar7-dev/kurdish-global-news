@@ -54,6 +54,43 @@ MIGRATIONS: list[tuple[int, str, str]] = [
     (9, "Add is_breaking column for Smart Pacing normal vs breaking tracking", """
         ALTER TABLE articles ADD COLUMN is_breaking INTEGER DEFAULT 0;
     """),
+    (10, "Add translation_cache table for glossary-versioned Sorani translation caching", """
+        CREATE TABLE IF NOT EXISTS translation_cache (
+            cache_key TEXT PRIMARY KEY,
+            source_hash TEXT NOT NULL,
+            glossary_version TEXT NOT NULL,
+            target_lang TEXT NOT NULL DEFAULT 'ckb',
+            entry_type TEXT NOT NULL DEFAULT 'text',
+            translated_title TEXT DEFAULT '',
+            translated_text TEXT NOT NULL,
+            provider TEXT DEFAULT '',
+            event_key TEXT DEFAULT '',
+            event_entities TEXT DEFAULT '',
+            created_at TEXT NOT NULL,
+            last_accessed_at TEXT NOT NULL,
+            hit_count INTEGER DEFAULT 0
+        );
+        CREATE INDEX IF NOT EXISTS idx_translation_cache_lookup
+            ON translation_cache(source_hash, glossary_version, target_lang, entry_type);
+        CREATE INDEX IF NOT EXISTS idx_translation_cache_created
+            ON translation_cache(created_at);
+    """),
+    (11, "Add published_events table for Breaking News tiering and Live Post Updating", """
+        CREATE TABLE IF NOT EXISTS published_events (
+            event_fingerprint TEXT PRIMARY KEY,
+            telegram_chat_id TEXT NOT NULL DEFAULT '',
+            telegram_message_id INTEGER NOT NULL,
+            has_media INTEGER NOT NULL DEFAULT 1,
+            is_breaking INTEGER NOT NULL DEFAULT 0,
+            source_domains TEXT NOT NULL DEFAULT '[]',
+            update_count INTEGER NOT NULL DEFAULT 0,
+            rendered_text TEXT NOT NULL DEFAULT '',
+            published_at TEXT NOT NULL,
+            last_updated_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_published_events_published_at
+            ON published_events(published_at);
+    """),
 ]
 
 
