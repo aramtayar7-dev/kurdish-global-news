@@ -28,7 +28,7 @@ if str(_PROJECT_ROOT) not in sys.path:
 from telegram import Bot, Update
 
 import config
-from tg_bot.admin_poster import extract_admin_video_file_id, publish_admin_manual_post
+from tg_bot.admin_control import handle_admin_update
 
 
 async def process_webhook_payload(
@@ -39,6 +39,8 @@ async def process_webhook_payload(
     formatter: Any = None,
     channel_id: Any = None,
     admin_chat_id: Any = None,
+    db: Any = None,
+    confirm_before_publish: Optional[bool] = None,
 ) -> dict[str, Any]:
     """Process a parsed Telegram Update JSON payload asynchronously."""
     owns_bot = bot is None
@@ -48,22 +50,18 @@ async def process_webhook_payload(
 
     try:
         update = Update.de_json(payload, tg_bot)
-        message = update.effective_message if update is not None else None
-        if message is None:
+        if update is None:
             return {"ok": True, "status": "ignored"}
 
-        video_file_id = extract_admin_video_file_id(message)
-        video_caption = getattr(message, "caption", None) if video_file_id else None
-
-        result = await publish_admin_manual_post(
+        result = await handle_admin_update(
             tg_bot,
-            message,
+            update,
+            db=db,
             card_generator=card_generator,
             formatter=formatter,
             channel_id=channel_id,
             admin_chat_id=admin_chat_id,
-            video_file_id=video_file_id,
-            caption_override=video_caption,
+            confirm_before_publish=confirm_before_publish,
         )
         return {"ok": True, **result}
     finally:
@@ -81,6 +79,8 @@ def handle_webhook_request(
     formatter: Any = None,
     channel_id: Any = None,
     admin_chat_id: Any = None,
+    db: Any = None,
+    confirm_before_publish: Optional[bool] = None,
 ) -> tuple[int, dict[str, Any]]:
     """Validate secret/JSON and execute the webhook update synchronously for BaseHTTPRequestHandler."""
     secret = (
@@ -112,6 +112,8 @@ def handle_webhook_request(
             formatter=formatter,
             channel_id=channel_id,
             admin_chat_id=admin_chat_id,
+            db=db,
+            confirm_before_publish=confirm_before_publish,
         )
     )
     return 200, result

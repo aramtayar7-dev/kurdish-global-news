@@ -47,9 +47,14 @@ _SECRET_REGEXES: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"AIza[0-9A-Za-z_-]+"), "[REDACTED]"),
     (re.compile(r"AQ\.[A-Za-z0-9._-]+"), "[REDACTED]"),
     (re.compile(r"sk-or-[A-Za-z0-9._-]+"), "[REDACTED]"),
+    (re.compile(r"sk-proj-[A-Za-z0-9._-]+"), "[REDACTED]"),
+    (re.compile(r"(?<![A-Za-z0-9_-])sk-(?:live-|test-|ant-)?[A-Za-z0-9._-]{16,}"), "[REDACTED]"),
     (re.compile(r"gsk_[A-Za-z0-9._-]+"), "[REDACTED]"),
     (re.compile(r"eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+"), "[REDACTED]"),
-    (re.compile(r"((?:apikey|api_key|x-goog-api-key|token)=)[^\s&\"']+"), r"\1[REDACTED]"),
+    (re.compile(r"((?:https?|socks[45]h?)://)([^:@/\s]+):([^@/\s]+)@", re.IGNORECASE), r"\1[REDACTED]:[REDACTED]@"),
+    (re.compile(r"(Authorization\s*[:=]\s*Bearer\s+)[^\s\"',;]+", re.IGNORECASE), r"\1[REDACTED]"),
+    (re.compile(r"(X-Telegram-Bot-Api-Secret-Token\s*[:=]\s*)[^\s\"',;&]+", re.IGNORECASE), r"\1[REDACTED]"),
+    (re.compile(r"((?:apikey|api_key|x-goog-api-key|token|secret_token|webhook_secret)=)[^\s&\"']+", re.IGNORECASE), r"\1[REDACTED]"),
 )
 
 _NUMERIC_CHAT_ID_RE = re.compile(r"^-?\d{4,20}$")
@@ -94,9 +99,27 @@ def _gather_active_secrets(extra_secrets: Optional[list[str]] = None) -> list[st
         os.getenv("OPENROUTER_API_KEYS", ""),
         str(getattr(config, "GROQ_API_KEY", "") or ""),
         os.getenv("GROQ_API_KEY", ""),
+        str(getattr(config, "LLM_API_KEY", "") or ""),
+        os.getenv("LLM_API_KEY", ""),
+        str(getattr(config, "TELEGRAM_WEBHOOK_SECRET", "") or ""),
+        os.getenv("TELEGRAM_WEBHOOK_SECRET", ""),
     ]
     raw_candidates.extend(getattr(config, "GEMINI_API_KEYS", []) or [])
     raw_candidates.extend(getattr(config, "OPENROUTER_API_KEYS", []) or [])
+    for proxy_raw in (
+        str(getattr(config, "X_PROXY_URL", "") or ""),
+        os.getenv("X_PROXY_URL", ""),
+    ):
+        proxy_clean = proxy_raw.strip()
+        if "@" in proxy_clean and "://" in proxy_clean:
+            raw_candidates.append(proxy_clean)
+            creds_part = proxy_clean.split("://", 1)[1].split("@", 1)[0]
+            if ":" in creds_part:
+                user_part, pass_part = creds_part.split(":", 1)
+                if len(pass_part) >= 6:
+                    raw_candidates.append(pass_part)
+                if len(creds_part) >= 6:
+                    raw_candidates.append(creds_part)
     if extra_secrets:
         raw_candidates.extend(extra_secrets)
 

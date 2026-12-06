@@ -360,6 +360,48 @@ class SQLiteTranslationCache:
         except Exception as exc:
             logger.warning("Translation cache set_article failed: %s", exc)
 
+    async def prune_expired(
+        self,
+        ttl_days: Optional[int] = None,
+        *,
+        batch_limit: int = 1000,
+        now: Optional[datetime] = None,
+    ) -> int:
+        """Delete expired rows from `translation_cache` safely. `ttl_days <= 0` disables pruning."""
+        if ttl_days is not None:
+            if int(ttl_days) <= 0:
+                return 0
+            cutoff_delta = timedelta(days=int(ttl_days))
+        else:
+            cfg_days = int(getattr(config, "TRANSLATION_CACHE_TTL_DAYS", 7))
+            if cfg_days <= 0:
+                return 0
+            cutoff_delta = timedelta(days=cfg_days)
+
+        ref_now = now or datetime.now(timezone.utc)
+        if ref_now.tzinfo is None:
+            ref_now = ref_now.replace(tzinfo=timezone.utc)
+        cutoff = (ref_now - cutoff_delta).isoformat()
+        cap = max(1, int(batch_limit))
+
+        try:
+            async with self._lock:
+                conn = await self._ensure_connected_locked()
+                cur = await conn.execute(
+                    """
+                    DELETE FROM translation_cache
+                    WHERE cache_key IN (
+                        SELECT cache_key FROM translation_cache WHERE created_at < ? LIMIT ?
+                    )
+                    """,
+                    (cutoff, cap),
+                )
+                await conn.commit()
+                return max(0, int(cur.rowcount or 0))
+        except Exception as exc:
+            logger.warning("Translation cache prune_expired failed: %s", exc)
+            return 0
+
     async def get_stats(self) -> dict[str, int]:
         """Return persistent entry count and hit/miss metrics."""
         entries = 0

@@ -91,6 +91,31 @@ MIGRATIONS: list[tuple[int, str, str]] = [
         CREATE INDEX IF NOT EXISTS idx_published_events_published_at
             ON published_events(published_at);
     """),
+    (12, "Add bot_state key-value table for persistent cross-run state", """
+        CREATE TABLE IF NOT EXISTS bot_state (
+            key TEXT PRIMARY KEY,
+            value_json TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_bot_state_updated_at
+            ON bot_state(updated_at);
+    """),
+    (13, "Add canonical_event_key column and index on published_events for cross-language matching", """
+        ALTER TABLE published_events ADD COLUMN canonical_event_key TEXT NOT NULL DEFAULT '';
+        CREATE INDEX IF NOT EXISTS idx_published_events_canonical_key
+            ON published_events(canonical_event_key);
+    """),
+    (14, "Add glossary_terms table for dynamic Telegram admin glossary management", """
+        CREATE TABLE IF NOT EXISTS glossary_terms (
+            term_key TEXT PRIMARY KEY,
+            source_term TEXT NOT NULL,
+            target_sorani TEXT NOT NULL,
+            updated_by TEXT NOT NULL DEFAULT '',
+            updated_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_glossary_terms_updated_at
+            ON glossary_terms(updated_at);
+    """),
 ]
 
 
@@ -126,11 +151,13 @@ async def run_migrations(conn: aiosqlite.Connection) -> None:
             logger.info("Running migration %d: %s", version, description)
             # Check if the column already exists before ALTER TABLE
             if "ADD COLUMN" in sql:
+                before_add = sql.split("ADD COLUMN")[0].strip().split()
+                table_name = before_add[-1] if before_add else "articles"
                 col_name = sql.split("ADD COLUMN")[1].strip().split()[0]
                 try:
-                    async with conn.execute(f"SELECT {col_name} FROM articles LIMIT 0"):
+                    async with conn.execute(f"SELECT {col_name} FROM {table_name} LIMIT 0"):
                         pass
-                    logger.info("Column %s already exists, skipping.", col_name)
+                    logger.info("Column %s.%s already exists, skipping.", table_name, col_name)
                 except Exception:
                     await conn.executescript(sql)
             else:

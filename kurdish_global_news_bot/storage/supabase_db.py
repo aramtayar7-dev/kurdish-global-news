@@ -29,9 +29,12 @@ from config import (
     SUPABASE_KEY,
     SUPABASE_URL,
 )
-from storage.models import Article, Event, Source
+from storage.models import Article, Event, PublishedEvent, Source
 from storage.utils import (
     compute_url_hash as _compute_url_hash,
+    decode_bot_state_value,
+    dedupe_source_domains,
+    encode_bot_state_value,
     filter_recent_headlines,
     normalize_event_entities,
     normalize_event_key,
@@ -72,6 +75,8 @@ class SupabaseDatabase:
         client: Optional[httpx.AsyncClient] = None,
         max_retries: int = 3,
         base_backoff: float = 0.5,
+        connect_timeout: float = 10.0,
+        read_timeout: float = 20.0,
     ) -> None:
         raw_url = SUPABASE_URL if url is None else url
         raw_key = SUPABASE_KEY if key is None else key
@@ -85,6 +90,8 @@ class SupabaseDatabase:
         self._owns_client: bool = client is None
         self._max_retries = max(1, max_retries)
         self._base_backoff = max(0.0, base_backoff)
+        self._connect_timeout = max(0.5, float(connect_timeout))
+        self._read_timeout = max(0.5, float(read_timeout))
         self._lock = asyncio.Lock()
         # Tracks whether remote Supabase `articles` has optional columns
         self._supports_event_columns: Optional[bool] = None
@@ -105,7 +112,7 @@ class SupabaseDatabase:
             self._client = httpx.AsyncClient(
                 base_url=self.rest_url,
                 headers=self._build_default_headers(),
-                timeout=httpx.Timeout(20.0, connect=10.0),
+                timeout=httpx.Timeout(self._read_timeout, connect=self._connect_timeout),
                 transport=transport,
             )
             self._owns_client = True
@@ -1125,6 +1132,368 @@ class SupabaseDatabase:
             last_updated_at=row.get("last_updated_at", ""),
             article_count=int(row.get("article_count", 1) or 1),
         )
+
+    # ───────────────────────────────────────────────
+    # Published Events CRUD (Breaking Tiering & Live Updates)
+    # ───────────────────────────────────────────────
+
+    @staticmethod
+    def _row_to_published_event(row: dict[str, Any]) -> PublishedEvent:
+        return PublishedEvent(
+            event_fingerprint=str(row.get("event_fingerprint") or ""),
+            telegram_chat_id=str(row.get("telegram_chat_id") or ""),
+            telegram_message_id=int(row.get("telegram_message_id") or 0),
+            has_media=bool(row.get("has_media", True)),
+            is_breaking=bool(row.get("is_breaking", False)),
+            source_domains=dedupe_source_domains(row.get("source_domains")),
+            update_count=int(row.get("update_count") or 0),
+            rendered_text=str(row.get("rendered_text") or ""),
+            published_at=str(row.get("published_at") or ""),
+            last_updated_at=str(row.get("last_updated_at") or ""),
+            canonical_event_key=str(row.get("canonical_event_key") or ""),
+        )
+
+    async def upsert_published_event(self, event: PublishedEvent) -> None:
+        """Idempotently insert or update a published Telegram event in Supabase `published_events`."""
+        if not event.event_fingerprint or not event.telegram_message_id:
+            return
+        dedup_domains = dedupe_source_domains(event.source_domains)
+        now_iso = datetime.now(timezone.utc).isoformat()
+        payload: dict[str, Any] = {
+            "event_fingerprint": event.event_fingerprint,
+            "telegram_chat_id": str(event.telegram_chat_id or ""),
+            "telegram_message_id": int(event.telegram_message_id),
+            "has_media": bool(event.has_media),
+            "is_breaking": bool(event.is_breaking),
+            "source_domains": dedup_domains,
+            "update_count": int(event.update_count or 0),
+            "rendered_text": str(event.rendered_text or ""),
+            "published_at": event.published_at or now_iso,
+            "last_updated_at": event.last_updated_at or now_iso,
+            "canonical_event_key": str(getattr(event, "canonical_event_key", "") or "").strip(),
+        }
+        try:
+            await self._request(
+                "POST",
+                "published_events",
+                params={"on_conflict": "event_fingerprint"},
+                json_body=payload,
+                extra_headers={"Prefer": "resolution=merge-duplicates,return=minimal"},
+            )
+        except SupabaseAPIError as exc:
+            if "canonical_event_key" in str(exc):
+                payload.pop("canonical_event_key", None)
+                await self._request(
+                    "POST",
+                    "published_events",
+                    params={"on_conflict": "event_fingerprint"},
+                    json_body=payload,
+                    extra_headers={"Prefer": "resolution=merge-duplicates,return=minimal"},
+                )
+            else:
+                raise
+
+    async def get_published_event(self, event_fingerprint: str) -> Optional[PublishedEvent]:
+        """Fetch a published Telegram event by `event_fingerprint` from Supabase."""
+        if not event_fingerprint:
+            return None
+        resp = await self._request(
+            "GET",
+            "published_events",
+            params={"event_fingerprint": f"eq.{event_fingerprint}", "limit": "1"},
+        )
+        rows = resp.json() if resp.content else []
+        if not rows:
+            return None
+        return self._row_to_published_event(rows[0])
+
+    async def get_published_event_by_canonical_key(
+        self,
+        canonical_event_key: str,
+        *,
+        hours: Optional[float] = None,
+    ) -> Optional[PublishedEvent]:
+        """Fetch the most recent published Telegram event matching `canonical_event_key` from Supabase."""
+        clean_key = str(canonical_event_key or "").strip()
+        if not clean_key:
+            return None
+        params: dict[str, str] = {
+            "canonical_event_key": f"eq.{clean_key}",
+            "order": "published_at.desc",
+            "limit": "1",
+        }
+        if hours is not None:
+            cutoff = (datetime.now(timezone.utc) - timedelta(hours=max(0.0, float(hours)))).isoformat()
+            params["published_at"] = f"gte.{cutoff}"
+        try:
+            resp = await self._request("GET", "published_events", params=params)
+            rows = resp.json() if resp.content else []
+            return self._row_to_published_event(rows[0]) if rows else None
+        except SupabaseAPIError as exc:
+            if "canonical_event_key" in str(exc):
+                return None
+            raise
+
+    async def get_recent_published_events(self, hours: float = 2.0) -> list[PublishedEvent]:
+        """Fetch published events within the last `hours` hours from Supabase."""
+        cutoff = (datetime.now(timezone.utc) - timedelta(hours=max(0.0, float(hours)))).isoformat()
+        resp = await self._request(
+            "GET",
+            "published_events",
+            params={
+                "published_at": f"gte.{cutoff}",
+                "order": "published_at.desc",
+            },
+        )
+        rows = resp.json() if resp.content else []
+        return [self._row_to_published_event(r) for r in rows]
+
+    async def update_published_event(
+        self,
+        event_fingerprint: str,
+        *,
+        telegram_chat_id: Optional[str] = None,
+        telegram_message_id: Optional[int] = None,
+        has_media: Optional[bool] = None,
+        is_breaking: Optional[bool] = None,
+        source_domains: Optional[list[str]] = None,
+        update_count: Optional[int] = None,
+        rendered_text: Optional[str] = None,
+        last_updated_at: Optional[str] = None,
+    ) -> Optional[PublishedEvent]:
+        """Partially update an existing `published_events` row in Supabase."""
+        if not event_fingerprint:
+            return None
+        patch_data: dict[str, Any] = {
+            "last_updated_at": last_updated_at or datetime.now(timezone.utc).isoformat(),
+        }
+        if telegram_chat_id is not None:
+            patch_data["telegram_chat_id"] = str(telegram_chat_id)
+        if telegram_message_id is not None:
+            patch_data["telegram_message_id"] = int(telegram_message_id)
+        if has_media is not None:
+            patch_data["has_media"] = bool(has_media)
+        if is_breaking is not None:
+            patch_data["is_breaking"] = bool(is_breaking)
+        if source_domains is not None:
+            patch_data["source_domains"] = dedupe_source_domains(source_domains)
+        if update_count is not None:
+            patch_data["update_count"] = int(update_count)
+        if rendered_text is not None:
+            patch_data["rendered_text"] = str(rendered_text)
+
+        resp = await self._request(
+            "PATCH",
+            "published_events",
+            params={"event_fingerprint": f"eq.{event_fingerprint}"},
+            json_body=patch_data,
+            extra_headers={"Prefer": "return=representation"},
+        )
+        rows = resp.json() if resp.content else []
+        if not rows:
+            return None
+        return self._row_to_published_event(rows[0])
+
+    async def prune_published_events(self, older_than_hours: float = 168.0) -> int:
+        """Delete `published_events` rows older than `older_than_hours` from Supabase."""
+        cutoff = (datetime.now(timezone.utc) - timedelta(hours=max(0.0, float(older_than_hours)))).isoformat()
+        resp = await self._request(
+            "DELETE",
+            "published_events",
+            params={"published_at": f"lt.{cutoff}"},
+            extra_headers={"Prefer": "return=representation"},
+        )
+        rows = resp.json() if resp.content else []
+        return len(rows)
+
+    async def prune_old_records(
+        self,
+        *,
+        system_logs_ttl_days: Optional[int] = None,
+        skipped_urls_ttl_days: Optional[int] = None,
+        translation_cache_ttl_days: Optional[int] = None,
+        batch_limit: int = 1000,
+        now: Optional[datetime] = None,
+    ) -> dict[str, int]:
+        """
+        Prune expired operational rows in Supabase (`system_logs`, `skipped_urls`)
+        respecting configured TTLs. A TTL <= 0 disables pruning for that table safely.
+        """
+        ref_now = now or datetime.now(timezone.utc)
+        if ref_now.tzinfo is None:
+            ref_now = ref_now.replace(tzinfo=timezone.utc)
+
+        logs_ttl = (
+            int(getattr(config, "SYSTEM_LOGS_TTL_DAYS", 14))
+            if system_logs_ttl_days is None
+            else int(system_logs_ttl_days)
+        )
+        skipped_ttl = (
+            int(getattr(config, "SKIPPED_URLS_TTL_DAYS", 7))
+            if skipped_urls_ttl_days is None
+            else int(skipped_urls_ttl_days)
+        )
+        _ = (translation_cache_ttl_days, batch_limit)
+
+        deleted_logs = 0
+        deleted_skipped = 0
+
+        if logs_ttl > 0:
+            cutoff_logs = (ref_now - timedelta(days=logs_ttl)).isoformat()
+            resp = await self._request(
+                "DELETE",
+                "system_logs",
+                params={"timestamp": f"lt.{cutoff_logs}"},
+                extra_headers={"Prefer": "return=representation"},
+            )
+            deleted_logs = len(resp.json() if resp.content else [])
+
+        if skipped_ttl > 0:
+            cutoff_skipped = (ref_now - timedelta(days=skipped_ttl)).isoformat()
+            resp = await self._request(
+                "DELETE",
+                "skipped_urls",
+                params={"skipped_at": f"lt.{cutoff_skipped}"},
+                extra_headers={"Prefer": "return=representation"},
+            )
+            deleted_skipped = len(resp.json() if resp.content else [])
+
+        return {
+            "system_logs": deleted_logs,
+            "skipped_urls": deleted_skipped,
+            "translation_cache": 0,
+            "total": deleted_logs + deleted_skipped,
+        }
+
+    # ───────────────────────────────────────────────
+    # Persistent Bot State (Key-Value Store)
+    # ───────────────────────────────────────────────
+
+    async def get_bot_state(self, key: str, default: Any = None) -> Any:
+        """Read a typed key-value state entry from Supabase `bot_state`."""
+        clean_key = str(key or "").strip()
+        if not clean_key:
+            return default
+        resp = await self._request(
+            "GET",
+            "bot_state",
+            params={"select": "key,value_json", "key": f"eq.{clean_key}", "limit": "1"},
+        )
+        rows = resp.json() if resp.content else []
+        if not rows:
+            return default
+        return decode_bot_state_value(rows[0].get("value_json"), default=default)
+
+    async def set_bot_state(self, key: str, value: Any) -> None:
+        """Atomically upsert a typed key-value state entry in Supabase `bot_state`."""
+        clean_key = str(key or "").strip()
+        if not clean_key:
+            raise ValueError("bot_state key must be non-empty.")
+        encoded = encode_bot_state_value(value)
+        now_iso = datetime.now(timezone.utc).isoformat()
+        await self._request(
+            "POST",
+            "bot_state",
+            params={"on_conflict": "key"},
+            json_body={
+                "key": clean_key,
+                "value_json": encoded,
+                "updated_at": now_iso,
+            },
+            extra_headers={"Prefer": "resolution=merge-duplicates,return=minimal"},
+        )
+
+    async def delete_bot_state(self, key: str) -> bool:
+        """Delete a key from Supabase `bot_state`. Returns True if a row was removed."""
+        clean_key = str(key or "").strip()
+        if not clean_key:
+            return False
+        resp = await self._request(
+            "DELETE",
+            "bot_state",
+            params={"key": f"eq.{clean_key}"},
+            extra_headers={"Prefer": "return=representation"},
+        )
+        rows = resp.json() if resp.content else []
+        return len(rows) > 0
+
+    async def get_bot_states(self, keys: Optional[list[str]] = None) -> dict[str, Any]:
+        """Fetch multiple (or all) `bot_state` entries from Supabase as a typed dict."""
+        params: dict[str, str] = {"select": "key,value_json"}
+        if keys is not None:
+            clean_keys = [str(k).strip() for k in keys if str(k or "").strip()]
+            if not clean_keys:
+                return {}
+            quoted = ",".join(f'"{k.replace(chr(34), chr(92) + chr(34))}"' for k in clean_keys)
+            params["key"] = f"in.({quoted})"
+        resp = await self._request("GET", "bot_state", params=params)
+        rows = resp.json() if resp.content else []
+        return {
+            str(r["key"]): decode_bot_state_value(r.get("value_json"))
+            for r in rows
+            if r.get("key")
+        }
+
+    # ───────────────────────────────────────────────
+    # Dynamic Newsroom Glossary Terms (Supabase)
+    # ───────────────────────────────────────────────
+
+    async def upsert_glossary_term(
+        self,
+        source_term: str,
+        target_sorani: str,
+        updated_by: str = "",
+    ) -> dict[str, str]:
+        """Atomically upsert a custom Sorani glossary term in Supabase `glossary_terms`."""
+        src = str(source_term or "").strip()
+        dst = str(target_sorani or "").strip()
+        if not src or not dst:
+            raise ValueError("Both source_term and target_sorani must be non-empty.")
+        term_key = src.lower()
+        now_iso = datetime.now(timezone.utc).isoformat()
+        payload = {
+            "term_key": term_key,
+            "source_term": src,
+            "target_sorani": dst,
+            "updated_by": str(updated_by or "").strip(),
+            "updated_at": now_iso,
+        }
+        await self._request(
+            "POST",
+            "glossary_terms",
+            params={"on_conflict": "term_key"},
+            json_body=payload,
+            extra_headers={"Prefer": "resolution=merge-duplicates,return=minimal"},
+        )
+        return payload
+
+    async def get_glossary_terms(self) -> dict[str, str]:
+        """Fetch all persisted custom Sorani glossary terms from Supabase."""
+        resp = await self._request(
+            "GET",
+            "glossary_terms",
+            params={"select": "source_term,target_sorani", "order": "term_key.asc"},
+        )
+        rows = resp.json() if resp.content else []
+        return {
+            str(r["source_term"]): str(r["target_sorani"])
+            for r in rows
+            if r.get("source_term") and r.get("target_sorani")
+        }
+
+    async def delete_glossary_term(self, source_term: str) -> bool:
+        """Delete a custom glossary term from Supabase `glossary_terms`."""
+        term_key = str(source_term or "").strip().lower()
+        if not term_key:
+            return False
+        resp = await self._request(
+            "DELETE",
+            "glossary_terms",
+            params={"term_key": f"eq.{term_key}"},
+            extra_headers={"Prefer": "return=representation"},
+        )
+        rows = resp.json() if resp.content else []
+        return len(rows) > 0
 
     async def upsert_source(self, source: Source) -> int:
         """Idempotently upsert a source in Supabase `sources`."""

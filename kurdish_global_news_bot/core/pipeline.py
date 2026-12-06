@@ -187,6 +187,14 @@ class ArticlePipeline:
         """Set whether cold start protection is active."""
         self._cold_start = enabled
 
+    async def refresh_glossary_from_db(self) -> None:
+        """Refresh active Sorani glossary with any custom terms stored in DB."""
+        from processing.sorani_glossary import load_glossary_from_db
+
+        merged = await load_glossary_from_db(self._db)
+        if hasattr(self._translator, "set_glossary"):
+            self._translator.set_glossary(merged)
+
     def set_cycle_published_history(self, history: Optional[list[dict]]) -> None:
         """Cache the 48-72h persistent published history for the active cycle."""
         self._cycle_published_history = list(history) if history is not None else None
@@ -984,6 +992,19 @@ class ArticlePipeline:
         article._global_lifecycle_handled = False
         article._telegram_outcome = "not_sent"
 
+        # Central pause guard: when admin paused automatic publishing via /pause, skip ALL automatic sends
+        from tg_bot.admin_control import is_bot_paused
+
+        if await is_bot_paused(self._db):
+            logger.info(
+                "[PAUSED] Automatic publishing is paused; deferring article %s.",
+                article_id,
+            )
+            if require_global_guard and reservation_id:
+                await self._release_global_reservation_safe(reservation_id, owner_token, "bot_paused")
+                article._global_lifecycle_handled = True
+            return False
+
         # Never publish blocked topics or non-Sorani/untranslated text (e.g. from older held DB rows)
         blocked_reason = check_blocked_topic(article)
         if blocked_reason:
@@ -1013,8 +1034,13 @@ class ArticlePipeline:
             return False
 
         # Evaluate multi-source Breaking News promotion (>= BREAKING_MIN_SOURCES within window)
+        brk_eval = self._live_updater.evaluate_breaking_status(article)
+        if len(brk_eval.independent_sources) >= 2:
+            article.corroborated_source_count = max(
+                int(getattr(article, "corroborated_source_count", 0) or 0),
+                len(brk_eval.independent_sources),
+            )
         if not getattr(article, "is_breaking", False):
-            brk_eval = self._live_updater.evaluate_breaking_status(article)
             if brk_eval.is_breaking and brk_eval.reason.startswith("multi_source_corroboration"):
                 article.is_breaking = True
                 article.priority = getattr(Priority, "URGENT", "URGENT")
@@ -1023,7 +1049,6 @@ class ArticlePipeline:
         if (
             getattr(config, "ENABLE_LIVE_POST_UPDATES", True)
             and hasattr(self._db, "get_published_event")
-            and not isinstance(self._db, SupabaseDatabase)
         ):
             try:
                 live_res = await self._live_updater.try_apply_live_update(
@@ -1197,10 +1222,13 @@ class ArticlePipeline:
                 article.published_at = datetime.now(timezone.utc).isoformat()
                 article.status = ArticleStatus.PUBLISHED
 
-                # Record in SQLite published_events for future Live Post Updates & Breaking promotion
-                if hasattr(self._db, "upsert_published_event") and not isinstance(self._db, SupabaseDatabase):
+                # Record in published_events (SQLite & Supabase) for future Live Post Updates & Breaking promotion
+                if hasattr(self._db, "upsert_published_event"):
                     try:
+                        from processing.deduplicator import resolve_article_canonical_event_key
+
                         fp = article.event_fingerprint or article.compute_event_fingerprint()
+                        canon_ev_key = resolve_article_canonical_event_key(article)
                         domain = extract_source_domain(article.original_url, article.source_name)
                         has_media = bool(getattr(article, "_last_published_has_media", True))
                         rendered = str(getattr(article, "_last_published_text", "") or "")
@@ -1222,6 +1250,7 @@ class ArticlePipeline:
                                 rendered_text=rendered,
                                 published_at=article.published_at,
                                 last_updated_at=article.published_at,
+                                canonical_event_key=canon_ev_key,
                             )
                         )
                     except Exception as pe_exc:

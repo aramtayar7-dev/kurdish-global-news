@@ -284,6 +284,24 @@ class SoraniGlossary:
         result = normalize_rtl_punctuation(result)
         return result
 
+    def with_overrides(self, extra_terms: Optional[Mapping[str, str]]) -> "SoraniGlossary":
+        """
+        Return a NEW `SoraniGlossary` merging `extra_terms` over the current terms
+        without mutating `DEFAULT_SORANI_GLOSSARY` or `self`.
+        """
+        combined = dict(self._terms)
+        if extra_terms:
+            for k, v in extra_terms.items():
+                ks = str(k or "").strip()
+                vs = str(v or "").strip()
+                if ks and vs:
+                    combined[ks] = vs
+        return SoraniGlossary(
+            overrides=combined,
+            include_defaults=False,
+            load_env_overrides=False,
+        )
+
 
 _DEFAULT_GLOSSARY_INSTANCE: Optional[SoraniGlossary] = None
 
@@ -294,3 +312,25 @@ def get_default_glossary() -> SoraniGlossary:
     if _DEFAULT_GLOSSARY_INSTANCE is None:
         _DEFAULT_GLOSSARY_INSTANCE = SoraniGlossary()
     return _DEFAULT_GLOSSARY_INSTANCE
+
+
+async def load_glossary_from_db(
+    db: object,
+    *,
+    base_glossary: Optional[SoraniGlossary] = None,
+) -> SoraniGlossary:
+    """
+    Load persisted custom glossary terms from `db` (SQLite or Supabase) and merge
+    them cleanly on top of `base_glossary` (or built-in defaults + env overrides)
+    without mutating `DEFAULT_SORANI_GLOSSARY`.
+    """
+    base = base_glossary if base_glossary is not None else SoraniGlossary()
+    if db is None or not hasattr(db, "get_glossary_terms"):
+        return base
+    try:
+        custom_terms = await db.get_glossary_terms()  # type: ignore[attr-defined]
+        if isinstance(custom_terms, dict) and custom_terms:
+            return base.with_overrides(custom_terms)
+    except Exception as exc:
+        logger.debug("Falling back to default glossary (DB read skipped): %s", exc)
+    return base

@@ -25,7 +25,8 @@ from aiohttp import web
 from telegram import Bot, Update
 
 import config
-from tg_bot.admin_poster import publish_admin_manual_post
+from tg_bot.admin_control import handle_admin_update
+from tg_bot.admin_poster import extract_admin_video_file_id, publish_admin_manual_post
 
 logger = logging.getLogger(__name__)
 
@@ -38,6 +39,8 @@ def create_webhook_app(
     formatter: Any = None,
     channel_id: Any = None,
     admin_chat_id: Any = None,
+    db: Any = None,
+    confirm_before_publish: Optional[bool] = None,
 ) -> web.Application:
     """Create the lightweight aiohttp application for health checks and Telegram webhooks."""
     tg_bot = bot or Bot(token=config.TELEGRAM_BOT_TOKEN)
@@ -66,17 +69,18 @@ def create_webhook_app(
             return web.json_response({"ok": False, "error": "invalid_json"}, status=400)
 
         update = Update.de_json(payload, tg_bot)
-        message = update.effective_message if update is not None else None
-        if message is None:
+        if update is None:
             return web.json_response({"ok": True, "status": "ignored"})
 
-        result = await publish_admin_manual_post(
+        result = await handle_admin_update(
             tg_bot,
-            message,
+            update,
+            db=db,
             card_generator=card_generator,
             formatter=formatter,
             channel_id=channel_id,
             admin_chat_id=admin_chat_id,
+            confirm_before_publish=confirm_before_publish,
         )
         return web.json_response({"ok": True, **result})
 
@@ -108,12 +112,11 @@ async def run_polling_loop(
                 updates = await tg_bot.get_updates(
                     offset=offset,
                     timeout=poll_timeout,
-                    allowed_updates=["message"],
+                    allowed_updates=["message", "callback_query"],
                 )
                 for upd in updates:
                     offset = upd.update_id + 1
-                    if upd.message is not None:
-                        await publish_admin_manual_post(tg_bot, upd.message)
+                    await handle_admin_update(tg_bot, upd)
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
@@ -134,7 +137,7 @@ async def _serve_webhook(host: str, port: int) -> None:
             await tg_bot.set_webhook(
                 url=webhook_url,
                 secret_token=webhook_secret or None,
-                allowed_updates=["message"],
+                allowed_updates=["message", "callback_query"],
             )
             logger.info("Registered Telegram webhook: %s", webhook_url)
         except Exception as exc:

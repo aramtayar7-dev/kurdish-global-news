@@ -294,6 +294,9 @@ class NewsEngine:
             # 7. Execute ONE complete discovery & publishing cycle
             logger.info("Executing single discovery and publishing cycle...")
             await self._discovery_cycle()
+
+            # 7b. Run periodic non-blocking DB retention pruning if due
+            await self._maybe_run_retention_prune()
         except Exception as exc:
             if self._watchdog is not None:
                 await self._watchdog.notify_pipeline_crash(exc)
@@ -497,7 +500,7 @@ class NewsEngine:
         self._sources.append(kurdistan)
 
         if getattr(config, "ENABLE_X_VIDEO_SOURCE", True):
-            x_video_src = XVideoSource()
+            x_video_src = XVideoSource(state_store=self._db)
             await x_video_src.initialize()
             self._sources.append(x_video_src)
 
@@ -546,6 +549,22 @@ class NewsEngine:
         4. Publish paced 5-post 2:2:1 batch sequentially (1 post/minute) & persist cooldown
         """
         with Timer(self._metrics, "discovery_cycle_time"):
+            # 0a. Central admin /pause check — halts ALL automatic publishing until /resume
+            from tg_bot.admin_control import is_bot_paused
+
+            if await is_bot_paused(self._db):
+                logger.info(
+                    "[PAUSED] Bot automatic publishing is paused via admin /pause; skipping cycle."
+                )
+                return
+
+            # 0b. Refresh dynamic newsroom glossary terms persisted via /glossary
+            if self._pipeline is not None and hasattr(self._pipeline, "refresh_glossary_from_db"):
+                try:
+                    await self._pipeline.refresh_glossary_from_db()
+                except Exception as gl_exc:
+                    logger.debug("Glossary refresh skipped: %s", str(gl_exc)[:120])
+
             if (
                 not bypass_cooldown
                 and bool(getattr(config, "ENABLE_BATCH_PACING_ENGINE", True))
@@ -1665,6 +1684,11 @@ class NewsEngine:
 
     async def _process_recovered_articles(self) -> None:
         """Re-process articles that were recovered from interrupted states."""
+        from tg_bot.admin_control import is_bot_paused
+
+        if await is_bot_paused(self._db):
+            logger.info("[PAUSED] Skipping recovered article publishing while bot is paused.")
+            return
         # Get articles in DISCOVERED or PROCESSING states
         discovered = await self._db.get_articles_by_status(ArticleStatus.DISCOVERED, limit=20)
         ready = await self._db.get_articles_by_status(ArticleStatus.READY_TO_PUBLISH, limit=20)
@@ -1684,12 +1708,60 @@ class NewsEngine:
     # Background Tasks
     # ───────────────────────────────────────────────
 
+    async def _maybe_run_retention_prune(
+        self,
+        *,
+        force: bool = False,
+        now: Optional[datetime] = None,
+    ) -> Optional[dict[str, int]]:
+        """
+        Run TTL-based database retention pruning safely without interrupting publishing.
+        Persists `last_retention_prune_at` in `bot_state` so pruning runs at most once per
+        `RETENTION_PRUNE_INTERVAL_HOURS` across stateless `--once` invocations.
+        """
+        if not hasattr(self._db, "prune_old_records"):
+            return None
+
+        ref_now = now or datetime.now(timezone.utc)
+        if ref_now.tzinfo is None:
+            ref_now = ref_now.replace(tzinfo=timezone.utc)
+
+        interval_hours = max(
+            1.0, float(getattr(config, "RETENTION_PRUNE_INTERVAL_HOURS", 6.0))
+        )
+
+        if not force and hasattr(self._db, "get_bot_state"):
+            try:
+                from storage.utils import parse_utc_timestamp
+
+                last_raw = await self._db.get_bot_state("last_retention_prune_at", default=None)
+                last_dt = parse_utc_timestamp(last_raw) if isinstance(last_raw, str) else None
+                if last_dt is not None and (ref_now - last_dt).total_seconds() < interval_hours * 3600.0:
+                    return None
+            except Exception as exc:
+                logger.debug("Retention prune schedule check skipped: %s", exc)
+
+        try:
+            summary = await self._db.prune_old_records(now=ref_now)
+            if isinstance(summary, dict) and summary.get("total", 0) > 0:
+                logger.info("DB retention pruning completed: %s", summary)
+            if hasattr(self._db, "set_bot_state"):
+                try:
+                    await self._db.set_bot_state("last_retention_prune_at", ref_now.isoformat())
+                except Exception as st_exc:
+                    logger.debug("Failed persisting last_retention_prune_at: %s", st_exc)
+            return summary if isinstance(summary, dict) else None
+        except Exception as exc:
+            logger.warning("Non-fatal DB retention pruning error: %s", redact_secrets(str(exc))[:200])
+            return None
+
     async def _backup_loop(self) -> None:
-        """Periodic database backup."""
+        """Periodic database backup and retention maintenance."""
         while self._running:
             try:
                 await asyncio.sleep(BACKUP_INTERVAL_HOURS * 3600)
                 await self._db.backup()
+                await self._maybe_run_retention_prune()
                 self._health.record_success("database")
             except asyncio.CancelledError:
                 break

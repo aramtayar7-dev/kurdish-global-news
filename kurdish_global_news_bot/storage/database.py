@@ -233,7 +233,22 @@ class Database:
                 update_count INTEGER NOT NULL DEFAULT 0,
                 rendered_text TEXT NOT NULL DEFAULT '',
                 published_at TEXT NOT NULL,
-                last_updated_at TEXT NOT NULL
+                last_updated_at TEXT NOT NULL,
+                canonical_event_key TEXT NOT NULL DEFAULT ''
+            );
+
+            CREATE TABLE IF NOT EXISTS bot_state (
+                key TEXT PRIMARY KEY,
+                value_json TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS glossary_terms (
+                term_key TEXT PRIMARY KEY,
+                source_term TEXT NOT NULL,
+                target_sorani TEXT NOT NULL,
+                updated_by TEXT NOT NULL DEFAULT '',
+                updated_at TEXT NOT NULL
             );
 
             -- Indexes for performance
@@ -252,6 +267,12 @@ class Database:
                 ON translation_cache(created_at);
             CREATE INDEX IF NOT EXISTS idx_published_events_published_at
                 ON published_events(published_at);
+            CREATE INDEX IF NOT EXISTS idx_published_events_canonical_key
+                ON published_events(canonical_event_key);
+            CREATE INDEX IF NOT EXISTS idx_bot_state_updated_at
+                ON bot_state(updated_at);
+            CREATE INDEX IF NOT EXISTS idx_glossary_terms_updated_at
+                ON glossary_terms(updated_at);
             CREATE UNIQUE INDEX IF NOT EXISTS idx_articles_canonical_url_unique
                 ON articles(canonical_url);
         """)
@@ -268,6 +289,15 @@ class Database:
             await self.conn.execute("ALTER TABLE articles ADD COLUMN thread_root_message_id INTEGER DEFAULT NULL")
         if "is_breaking" not in existing_cols:
             await self.conn.execute("ALTER TABLE articles ADD COLUMN is_breaking INTEGER DEFAULT 0")
+        async with self.conn.execute("PRAGMA table_info(published_events)") as pe_cursor:
+            pe_cols = {row["name"] for row in await pe_cursor.fetchall()}
+        if pe_cols and "canonical_event_key" not in pe_cols:
+            await self.conn.execute(
+                "ALTER TABLE published_events ADD COLUMN canonical_event_key TEXT NOT NULL DEFAULT ''"
+            )
+            await self.conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_published_events_canonical_key ON published_events(canonical_event_key)"
+            )
         await self.conn.commit()
         logger.info("Database schema initialized.")
 
@@ -837,6 +867,7 @@ class Database:
             domains = [str(d).strip().lower() for d in parsed if str(d).strip()] if isinstance(parsed, list) else []
         except Exception:
             domains = []
+        row_keys = row.keys()
         return PublishedEvent(
             event_fingerprint=str(row["event_fingerprint"] or ""),
             telegram_chat_id=str(row["telegram_chat_id"] or ""),
@@ -848,6 +879,7 @@ class Database:
             rendered_text=str(row["rendered_text"] or ""),
             published_at=str(row["published_at"] or ""),
             last_updated_at=str(row["last_updated_at"] or ""),
+            canonical_event_key=str(row["canonical_event_key"] or "") if "canonical_event_key" in row_keys else "",
         )
 
     async def upsert_published_event(self, event: PublishedEvent) -> None:
@@ -864,14 +896,15 @@ class Database:
         now_iso = datetime.now(timezone.utc).isoformat()
         pub_at = event.published_at or now_iso
         upd_at = event.last_updated_at or now_iso
+        canon_key = str(getattr(event, "canonical_event_key", "") or "").strip()
         async with self._lock:
             await self.conn.execute(
                 """
                 INSERT INTO published_events (
                     event_fingerprint, telegram_chat_id, telegram_message_id,
                     has_media, is_breaking, source_domains, update_count,
-                    rendered_text, published_at, last_updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    rendered_text, published_at, last_updated_at, canonical_event_key
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(event_fingerprint) DO UPDATE SET
                     telegram_chat_id = excluded.telegram_chat_id,
                     telegram_message_id = excluded.telegram_message_id,
@@ -880,7 +913,11 @@ class Database:
                     source_domains = excluded.source_domains,
                     update_count = excluded.update_count,
                     rendered_text = excluded.rendered_text,
-                    last_updated_at = excluded.last_updated_at
+                    last_updated_at = excluded.last_updated_at,
+                    canonical_event_key = CASE
+                        WHEN excluded.canonical_event_key != '' THEN excluded.canonical_event_key
+                        ELSE published_events.canonical_event_key
+                    END
                 """,
                 (
                     event.event_fingerprint,
@@ -893,6 +930,7 @@ class Database:
                     str(event.rendered_text or ""),
                     pub_at,
                     upd_at,
+                    canon_key,
                 ),
             )
             await self.conn.commit()
@@ -908,6 +946,35 @@ class Database:
             row = await cursor.fetchone()
             return self._row_to_published_event(row) if row else None
 
+    async def get_published_event_by_canonical_key(
+        self,
+        canonical_event_key: str,
+        *,
+        hours: Optional[float] = None,
+    ) -> Optional[PublishedEvent]:
+        """Fetch the most recent published Telegram event matching `canonical_event_key`."""
+        clean_key = str(canonical_event_key or "").strip()
+        if not clean_key:
+            return None
+        if hours is not None:
+            cutoff = (datetime.now(timezone.utc) - timedelta(hours=max(0.0, float(hours)))).isoformat()
+            query = (
+                "SELECT * FROM published_events "
+                "WHERE canonical_event_key = ? AND published_at >= ? "
+                "ORDER BY published_at DESC LIMIT 1"
+            )
+            params: tuple[Any, ...] = (clean_key, cutoff)
+        else:
+            query = (
+                "SELECT * FROM published_events "
+                "WHERE canonical_event_key = ? "
+                "ORDER BY published_at DESC LIMIT 1"
+            )
+            params = (clean_key,)
+        async with self.conn.execute(query, params) as cursor:
+            row = await cursor.fetchone()
+            return self._row_to_published_event(row) if row else None
+
     async def get_recent_published_events(self, hours: float = 2.0) -> list[PublishedEvent]:
         """Fetch published events within the last `hours` hours."""
         cutoff = (datetime.now(timezone.utc) - timedelta(hours=max(0.0, hours))).isoformat()
@@ -917,6 +984,319 @@ class Database:
         ) as cursor:
             rows = await cursor.fetchall()
             return [self._row_to_published_event(r) for r in rows]
+
+    async def update_published_event(
+        self,
+        event_fingerprint: str,
+        *,
+        telegram_chat_id: Optional[str] = None,
+        telegram_message_id: Optional[int] = None,
+        has_media: Optional[bool] = None,
+        is_breaking: Optional[bool] = None,
+        source_domains: Optional[list[str]] = None,
+        update_count: Optional[int] = None,
+        rendered_text: Optional[str] = None,
+        last_updated_at: Optional[str] = None,
+    ) -> Optional[PublishedEvent]:
+        """Partially update an existing `published_events` row and return the updated record."""
+        if not event_fingerprint:
+            return None
+        from storage.utils import dedupe_source_domains
+
+        async with self._lock:
+            async with self.conn.execute(
+                "SELECT * FROM published_events WHERE event_fingerprint = ?",
+                (event_fingerprint,),
+            ) as cursor:
+                row = await cursor.fetchone()
+            if not row:
+                return None
+
+            existing = self._row_to_published_event(row)
+            merged_domains = (
+                dedupe_source_domains(source_domains)
+                if source_domains is not None
+                else list(existing.source_domains)
+            )
+            upd_at = last_updated_at or datetime.now(timezone.utc).isoformat()
+            updated = PublishedEvent(
+                event_fingerprint=existing.event_fingerprint,
+                telegram_chat_id=existing.telegram_chat_id if telegram_chat_id is None else str(telegram_chat_id),
+                telegram_message_id=existing.telegram_message_id if telegram_message_id is None else int(telegram_message_id),
+                has_media=existing.has_media if has_media is None else bool(has_media),
+                is_breaking=existing.is_breaking if is_breaking is None else bool(is_breaking),
+                source_domains=merged_domains,
+                update_count=existing.update_count if update_count is None else int(update_count),
+                rendered_text=existing.rendered_text if rendered_text is None else str(rendered_text),
+                published_at=existing.published_at,
+                last_updated_at=upd_at,
+            )
+            await self.conn.execute(
+                """
+                UPDATE published_events SET
+                    telegram_chat_id = ?,
+                    telegram_message_id = ?,
+                    has_media = ?,
+                    is_breaking = ?,
+                    source_domains = ?,
+                    update_count = ?,
+                    rendered_text = ?,
+                    last_updated_at = ?
+                WHERE event_fingerprint = ?
+                """,
+                (
+                    updated.telegram_chat_id,
+                    updated.telegram_message_id,
+                    1 if updated.has_media else 0,
+                    1 if updated.is_breaking else 0,
+                    json.dumps(updated.source_domains, ensure_ascii=True),
+                    updated.update_count,
+                    updated.rendered_text,
+                    updated.last_updated_at,
+                    updated.event_fingerprint,
+                ),
+            )
+            await self.conn.commit()
+            return updated
+
+    async def prune_published_events(self, older_than_hours: float = 168.0) -> int:
+        """Delete `published_events` rows older than `older_than_hours` and return deleted count."""
+        cutoff = (datetime.now(timezone.utc) - timedelta(hours=max(0.0, float(older_than_hours)))).isoformat()
+        async with self._lock:
+            cursor = await self.conn.execute(
+                "DELETE FROM published_events WHERE published_at < ?",
+                (cutoff,),
+            )
+            await self.conn.commit()
+            return int(cursor.rowcount or 0)
+
+    async def prune_old_records(
+        self,
+        *,
+        system_logs_ttl_days: Optional[int] = None,
+        skipped_urls_ttl_days: Optional[int] = None,
+        translation_cache_ttl_days: Optional[int] = None,
+        batch_limit: int = 1000,
+        now: Optional[datetime] = None,
+    ) -> dict[str, int]:
+        """
+        Bounded TTL-based retention pruning for `system_logs`, `skipped_urls`,
+        and `translation_cache`. Preserves recent records; TTL <= 0 disables pruning.
+        """
+        ref_now = now or datetime.now(timezone.utc)
+        if ref_now.tzinfo is None:
+            ref_now = ref_now.replace(tzinfo=timezone.utc)
+
+        logs_ttl = (
+            int(getattr(config, "SYSTEM_LOGS_TTL_DAYS", 14))
+            if system_logs_ttl_days is None
+            else int(system_logs_ttl_days)
+        )
+        skipped_ttl = (
+            int(getattr(config, "SKIPPED_URLS_TTL_DAYS", 7))
+            if skipped_urls_ttl_days is None
+            else int(skipped_urls_ttl_days)
+        )
+        cache_ttl = (
+            int(getattr(config, "TRANSLATION_CACHE_TTL_DAYS", 7))
+            if translation_cache_ttl_days is None
+            else int(translation_cache_ttl_days)
+        )
+        cap = max(1, int(batch_limit))
+
+        deleted_logs = 0
+        deleted_skipped = 0
+        deleted_cache = 0
+
+        async with self._lock:
+            if logs_ttl > 0:
+                cutoff_logs = (ref_now - timedelta(days=logs_ttl)).isoformat()
+                cur = await self.conn.execute(
+                    """
+                    DELETE FROM system_logs
+                    WHERE id IN (
+                        SELECT id FROM system_logs WHERE timestamp < ? LIMIT ?
+                    )
+                    """,
+                    (cutoff_logs, cap),
+                )
+                deleted_logs = max(0, int(cur.rowcount or 0))
+
+            if skipped_ttl > 0:
+                cutoff_skipped = (ref_now - timedelta(days=skipped_ttl)).isoformat()
+                cur = await self.conn.execute(
+                    """
+                    DELETE FROM skipped_urls
+                    WHERE url_hash IN (
+                        SELECT url_hash FROM skipped_urls WHERE skipped_at < ? LIMIT ?
+                    )
+                    """,
+                    (cutoff_skipped, cap),
+                )
+                deleted_skipped = max(0, int(cur.rowcount or 0))
+
+            if cache_ttl > 0:
+                cutoff_cache = (ref_now - timedelta(days=cache_ttl)).isoformat()
+                cur = await self.conn.execute(
+                    """
+                    DELETE FROM translation_cache
+                    WHERE cache_key IN (
+                        SELECT cache_key FROM translation_cache WHERE created_at < ? LIMIT ?
+                    )
+                    """,
+                    (cutoff_cache, cap),
+                )
+                deleted_cache = max(0, int(cur.rowcount or 0))
+
+            await self.conn.commit()
+
+        return {
+            "system_logs": deleted_logs,
+            "skipped_urls": deleted_skipped,
+            "translation_cache": deleted_cache,
+            "total": deleted_logs + deleted_skipped + deleted_cache,
+        }
+
+    # ───────────────────────────────────────────────
+    # Persistent Bot State (Key-Value Store)
+    # ───────────────────────────────────────────────
+
+    async def get_bot_state(self, key: str, default: Any = None) -> Any:
+        """Read a typed key-value state entry from `bot_state`."""
+        clean_key = str(key or "").strip()
+        if not clean_key:
+            return default
+        from storage.utils import decode_bot_state_value
+
+        async with self.conn.execute(
+            "SELECT value_json FROM bot_state WHERE key = ?",
+            (clean_key,),
+        ) as cursor:
+            row = await cursor.fetchone()
+            if not row:
+                return default
+            return decode_bot_state_value(row["value_json"], default=default)
+
+    async def set_bot_state(self, key: str, value: Any) -> None:
+        """Atomically insert or update a typed key-value state entry in `bot_state`."""
+        clean_key = str(key or "").strip()
+        if not clean_key:
+            raise ValueError("bot_state key must be non-empty.")
+        from storage.utils import encode_bot_state_value
+
+        encoded = encode_bot_state_value(value)
+        now_iso = datetime.now(timezone.utc).isoformat()
+        async with self._lock:
+            await self.conn.execute(
+                """
+                INSERT INTO bot_state (key, value_json, updated_at)
+                VALUES (?, ?, ?)
+                ON CONFLICT(key) DO UPDATE SET
+                    value_json = excluded.value_json,
+                    updated_at = excluded.updated_at
+                """,
+                (clean_key, encoded, now_iso),
+            )
+            await self.conn.commit()
+
+    async def delete_bot_state(self, key: str) -> bool:
+        """Delete a key from `bot_state`. Returns True if a row was removed."""
+        clean_key = str(key or "").strip()
+        if not clean_key:
+            return False
+        async with self._lock:
+            cursor = await self.conn.execute(
+                "DELETE FROM bot_state WHERE key = ?",
+                (clean_key,),
+            )
+            await self.conn.commit()
+            return int(cursor.rowcount or 0) > 0
+
+    async def get_bot_states(self, keys: Optional[list[str]] = None) -> dict[str, Any]:
+        """Fetch multiple (or all) `bot_state` entries as a typed dictionary."""
+        from storage.utils import decode_bot_state_value
+
+        if keys is not None:
+            clean_keys = [str(k).strip() for k in keys if str(k or "").strip()]
+            if not clean_keys:
+                return {}
+            placeholders = ",".join("?" for _ in clean_keys)
+            async with self.conn.execute(
+                f"SELECT key, value_json FROM bot_state WHERE key IN ({placeholders})",
+                tuple(clean_keys),
+            ) as cursor:
+                rows = await cursor.fetchall()
+        else:
+            async with self.conn.execute("SELECT key, value_json FROM bot_state") as cursor:
+                rows = await cursor.fetchall()
+        return {
+            str(r["key"]): decode_bot_state_value(r["value_json"])
+            for r in rows
+        }
+
+    # ───────────────────────────────────────────────
+    # Dynamic Newsroom Glossary Terms (SQLite)
+    # ───────────────────────────────────────────────
+
+    async def upsert_glossary_term(
+        self,
+        source_term: str,
+        target_sorani: str,
+        updated_by: str = "",
+    ) -> dict[str, str]:
+        """Insert or update a custom Sorani glossary term atomically."""
+        src = str(source_term or "").strip()
+        dst = str(target_sorani or "").strip()
+        if not src or not dst:
+            raise ValueError("Both source_term and target_sorani must be non-empty.")
+        term_key = src.lower()
+        now_iso = datetime.now(timezone.utc).isoformat()
+        async with self._lock:
+            await self.conn.execute(
+                """
+                INSERT INTO glossary_terms (term_key, source_term, target_sorani, updated_by, updated_at)
+                VALUES (?, ?, ?, ?, ?)
+                ON CONFLICT(term_key) DO UPDATE SET
+                    source_term = excluded.source_term,
+                    target_sorani = excluded.target_sorani,
+                    updated_by = excluded.updated_by,
+                    updated_at = excluded.updated_at
+                """,
+                (term_key, src, dst, str(updated_by or "").strip(), now_iso),
+            )
+            await self.conn.commit()
+        return {
+            "term_key": term_key,
+            "source_term": src,
+            "target_sorani": dst,
+            "updated_by": str(updated_by or "").strip(),
+            "updated_at": now_iso,
+        }
+
+    async def get_glossary_terms(self) -> dict[str, str]:
+        """Return all persisted custom glossary terms as `{source_term: target_sorani}`."""
+        async with self.conn.execute(
+            "SELECT source_term, target_sorani FROM glossary_terms ORDER BY term_key ASC"
+        ) as cursor:
+            rows = await cursor.fetchall()
+        return {
+            str(r["source_term"]): str(r["target_sorani"])
+            for r in rows
+            if r["source_term"] and r["target_sorani"]
+        }
+
+    async def delete_glossary_term(self, source_term: str) -> bool:
+        """Delete a custom glossary term by case-insensitive key. Returns True if removed."""
+        term_key = str(source_term or "").strip().lower()
+        if not term_key:
+            return False
+        async with self._lock:
+            cur = await self.conn.execute(
+                "DELETE FROM glossary_terms WHERE term_key = ?",
+                (term_key,),
+            )
+            await self.conn.commit()
+            return int(cur.rowcount or 0) > 0
 
     # ───────────────────────────────────────────────
     # Source CRUD

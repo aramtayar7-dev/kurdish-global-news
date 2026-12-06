@@ -106,3 +106,45 @@ CREATE TABLE IF NOT EXISTS system_logs (
 );
 
 CREATE INDEX IF NOT EXISTS idx_system_logs_timestamp ON system_logs (timestamp DESC);
+
+-- 7. Published Events Table (Breaking News Tiering & Live In-Place Updates)
+CREATE TABLE IF NOT EXISTS published_events (
+    event_fingerprint TEXT PRIMARY KEY,
+    telegram_chat_id TEXT NOT NULL DEFAULT '',
+    telegram_message_id BIGINT NOT NULL,
+    has_media BOOLEAN NOT NULL DEFAULT TRUE,
+    is_breaking BOOLEAN NOT NULL DEFAULT FALSE,
+    source_domains JSONB NOT NULL DEFAULT '[]'::jsonb,
+    update_count INTEGER NOT NULL DEFAULT 0,
+    rendered_text TEXT NOT NULL DEFAULT '',
+    published_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    last_updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    canonical_event_key TEXT NOT NULL DEFAULT ''
+);
+
+CREATE INDEX IF NOT EXISTS idx_published_events_published_at
+    ON published_events (published_at DESC);
+CREATE INDEX IF NOT EXISTS idx_published_events_canonical_key
+    ON published_events (canonical_event_key);
+
+-- 8. Persistent Bot State Key-Value Table (X cursor, 429 cooldown, pause flag, maintenance markers)
+CREATE TABLE IF NOT EXISTS bot_state (
+    key TEXT PRIMARY KEY,
+    value_json TEXT NOT NULL,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_bot_state_updated_at
+    ON bot_state (updated_at DESC);
+
+-- 9. Dynamic Newsroom Glossary Terms (Managed via Admin /glossary Command)
+CREATE TABLE IF NOT EXISTS glossary_terms (
+    term_key TEXT PRIMARY KEY,
+    source_term TEXT NOT NULL,
+    target_sorani TEXT NOT NULL,
+    updated_by TEXT NOT NULL DEFAULT '',
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_glossary_terms_updated_at
+    ON glossary_terms (updated_at DESC);

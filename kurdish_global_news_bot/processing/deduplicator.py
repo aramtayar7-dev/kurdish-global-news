@@ -22,6 +22,7 @@ with zero extra Gemini API calls:
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import re
 from dataclasses import dataclass
@@ -122,15 +123,16 @@ _CONCEPT_GROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("loc:red_sea", ("red sea", "houthi", "bab el mandeb", "البحر الأحمر", "دەریای سوور")),
     ("act:protest_rally", (
         "protest", "protests", "protester", "protesters", "rally", "rallies", "demonstration", "demonstrations", "support",
-        "خۆپیشاندان", "گردبوونەوە", "پشتیوانی", "تظاهرات", "تظاهرة", "مظاهرات", "مظاهرة", "وقفة", "احتجاج", "احتجاجات", "مسيرة", "دعم", "دعما",
+        "خۆپیشاندان", "گردبوونەوە", "پشتیوانی", "تظاهرات", "تظاهرة", "مظاهرات", "مظاهرة", "وقفة", "احتجاج", "احتجاجات",
+        "مسيرة احتجاجية", "مسيرة شعبية", "دعم", "دعما",
     )),
     ("act:strike_explosion", (
         "bomb", "bombed", "bombing", "bombardment", "explosion", "explosions", "blast",
-        "shelling", "strike", "strikes", "attack", "attacks", "targeted",
-        "هێرش", "تەقینەوە", "بۆردومان", "تۆپباران", "قصف", "انفجار", "انفجارات", "ضربات", "هجوم", "استهداف",
+        "shelling", "strike", "strikes", "attack", "attacks", "targeted", "targets", "target", "hit", "hits",
+        "هێرش", "تەقینەوە", "بۆردومان", "تۆپباران", "قصف", "انفجار", "انفجارات", "ضربات", "هجوم", "استهداف", "یستهدف", "تستهدف",
     )),
     ("act:air_ops", ("airstrike", "airstrikes", "warplane", "warplanes", "aerial", "fighter jet", "غارات", "فڕۆکەی جەنگی")),
-    ("act:missile_drone", ("missile", "missiles", "ballistic", "rocket", "drone", "drones", "مووشەک", "درۆن", "صاروخ", "مسيرة", "طائرات", "فڕۆکەی بێفڕۆکەوان")),
+    ("act:missile_drone", ("missile", "missiles", "ballistic", "rocket", "drone", "drones", "uav", "مووشەک", "درۆن", "صاروخ", "صواريخ", "مسيرة", "مسیره", "طائرة مسيرة", "طائرات مسيرة", "فڕۆکەی بێفڕۆکەوان")),
     ("act:ceasefire", ("ceasefire", "truce", "armistice", "ئاگربەست", "وقف إطلاق النار", "هدنة")),
     ("act:summit_talks", ("summit", "talks", "negotiation", "negotiations", "treaty", "accord", "agreement", "کۆبوونەوە", "گفتوگۆ", "ڕێککەوتن", "مباحثات", "قمة", "اتفاق")),
     ("act:salary_budget", ("salary", "salaries", "payroll", "budget", "wage", "wages", "مووچە", "بودجە", "رواتب", "الموازنة", "الرواتب")),
@@ -337,6 +339,34 @@ def _char_ngrams(text: str, n: int = 4) -> set[str]:
     return {compact[i: i + n] for i in range(len(compact) - n + 1)}
 
 
+def _expand_multilingual_token_forms(tokens: list[str]) -> set[str]:
+    """
+    Expand Arabic/Kurdish tokens with safe stem variants (Arabic `ال`/`ب`/`و` prefixes,
+    Sorani Kurdish izafa/indefinite/plural suffixes `-ی`, `-ێک`, `-ەکە`, `-ەکان`)
+    so inflected newsroom forms like `فڕۆکەخانەی` or `درۆنێک` match canonical concepts.
+    """
+    forms: set[str] = set()
+    sorani_suffixes = ("ەکانی", "ەکان", "ەکەی", "ەکە", "ێکی", "ێک", "یی", "ی")
+    arabic_prefixes = ("وال", "بال", "لال", "ال", "ب", "و")
+    for tok in tokens:
+        if not tok:
+            continue
+        forms.add(tok)
+        if tok.isascii() or len(tok) < 4:
+            continue
+        for suf in sorani_suffixes:
+            if tok.endswith(suf) and len(tok) - len(suf) >= 3:
+                forms.add(tok[: -len(suf)])
+        for pref in arabic_prefixes:
+            if tok.startswith(pref) and len(tok) - len(pref) >= 3:
+                stem = tok[len(pref):]
+                forms.add(stem)
+                for suf in ("ی", "ه"):
+                    if stem.endswith(suf) and len(stem) - len(suf) >= 3:
+                        forms.add(stem[: -len(suf)])
+    return forms
+
+
 def _extract_event_concepts(text: str) -> tuple[set[str], set[str], set[str]]:
     """
     Extract (place_or_actor_concepts, action_concepts, proper_entities_or_numbers)
@@ -344,6 +374,7 @@ def _extract_event_concepts(text: str) -> tuple[set[str], set[str], set[str]]:
     """
     norm = _normalize_unicode_text(text)
     padded = f" {norm} "
+    token_forms = _expand_multilingual_token_forms(norm.split())
     places: set[str] = set()
     actions: set[str] = set()
 
@@ -355,7 +386,7 @@ def _extract_event_concepts(text: str) -> tuple[set[str], set[str], set[str]]:
                 if f" {norm_form} " in padded:
                     matched = True
                     break
-            elif norm_form in padded.split():
+            elif norm_form in token_forms:
                 matched = True
                 break
         if matched:
@@ -373,6 +404,114 @@ def _extract_event_concepts(text: str) -> tuple[set[str], set[str], set[str]]:
         entities.add(num)
 
     return places, actions, entities
+
+
+# Generic-only concepts/tokens that MUST NEVER alone produce a cross-language canonical key
+_BROAD_LOCATION_CONCEPTS: frozenset[str] = frozenset({
+    "loc:baghdad_iraq",
+    "loc:iran",
+    "loc:israel",
+    "loc:usa",
+    "loc:syria",
+    "loc:turkey",
+    "loc:russia",
+    "loc:ukraine",
+    "loc:kurdistan",
+})
+_BROAD_ACTION_CONCEPTS: frozenset[str] = frozenset({
+    "act:strike_explosion",
+    "act:summit_talks",
+})
+_GENERIC_EVENT_KEY_TOKENS: frozenset[str] = frozenset({
+    "iraq", "iraqi", "iran", "iranian", "israel", "israeli", "usa", "us", "american",
+    "syria", "syrian", "turkey", "turkish", "russia", "russian", "ukraine", "ukrainian",
+    "kurdistan", "baghdad", "tehran", "washington", "military", "army", "forces",
+    "government", "attack", "attacks", "strike", "strikes", "president", "minister",
+    "official", "officials", "news", "breaking", "update", "report", "conflict", "war",
+    "security", "region", "regional", "statement", "talks", "meeting",
+})
+
+
+def compute_canonical_event_key(
+    *,
+    title: str = "",
+    summary: str = "",
+    translated_title: str = "",
+    translated_summary: str = "",
+    event_key: str = "",
+    event_entities: Optional[list[str]] = None,
+) -> str:
+    """
+    Compute a deterministic, cross-language canonical event identity across
+    English, Arabic, and Central Kurdish (Sorani) without extra LLM calls.
+
+    Anti-collision safeguards:
+      - Never merges unrelated stories on generic terms alone (e.g. Iraq/Iran/Military/Attack/President).
+      - Requires either a specific normalized `event_key` (>=2 meaningful tokens with a specific discriminator)
+        OR a specific cross-language concept signature combining concrete location/target + specific action.
+      - Returns `""` when text is too generic to assign a safe cross-language identity.
+    """
+    norm_ek = normalize_event_key(event_key)
+    if norm_ek:
+        ek_tokens = [t for t in norm_ek.split("_") if len(t) >= 2 and t not in _STOPWORDS]
+        specific_ek = [t for t in ek_tokens if t not in _GENERIC_EVENT_KEY_TOKENS]
+        if len(ek_tokens) >= 2 and (len(specific_ek) >= 1 or len(ek_tokens) >= 3):
+            return f"ek:{norm_ek}"
+
+    combined_parts = [
+        (title or "").strip(),
+        (translated_title or "").strip(),
+        (summary or "").strip()[:240],
+        (translated_summary or "").strip()[:240],
+        " ".join(normalize_event_entities(event_entities or [])),
+    ]
+    combined = " ".join(p for p in combined_parts if p)
+    if not combined:
+        return ""
+
+    places, actions, _ = _extract_event_concepts(combined)
+    if not places or not actions:
+        return ""
+
+    # Normalize redundant broad strike cue when a specific kinetic method (missile/drone/airstrike) is present
+    canonical_actions = set(actions)
+    if ("act:missile_drone" in canonical_actions or "act:air_ops" in canonical_actions) and (
+        "act:strike_explosion" in canonical_actions
+    ):
+        canonical_actions.discard("act:strike_explosion")
+
+    specific_places = places - _BROAD_LOCATION_CONCEPTS
+    specific_actions = canonical_actions - _BROAD_ACTION_CONCEPTS
+
+    # Require concrete event discriminators so generic "Iraq attack" / "Iran military" never collide
+    has_specific_discriminator = (
+        bool(specific_places and canonical_actions)
+        or bool(places and specific_actions)
+        or (len(places) >= 2 and bool(specific_actions))
+    )
+    if not has_specific_discriminator:
+        return ""
+
+    # If a specific sub-national city/place (e.g. loc:erbil, loc:kirkuk) is present alongside
+    # a broad country concept (e.g. loc:baghdad_iraq), anchor on the specific place(s) so
+    # "Erbil airport drone" and "Erbil, Iraq airport drone" resolve identically.
+    sig_places = sorted(specific_places)[:3] if specific_places else sorted(places)[:3]
+    sig_actions = sorted(canonical_actions)[:3]
+    signature = "|".join(sig_places + sig_actions)
+    digest = hashlib.sha256(signature.encode("utf-8")).hexdigest()[:20]
+    return f"xev:{digest}"
+
+
+def resolve_article_canonical_event_key(article: Article) -> str:
+    """Resolve deterministic cross-language canonical event key for an `Article`."""
+    return compute_canonical_event_key(
+        title=getattr(article, "original_title", "") or "",
+        summary=getattr(article, "original_summary", "") or "",
+        translated_title=getattr(article, "translated_title", "") or "",
+        translated_summary=getattr(article, "translated_summary", "") or "",
+        event_key=getattr(article, "event_key", "") or "",
+        event_entities=getattr(article, "event_entities", None),
+    )
 
 
 def _extract_numbers(text: str) -> set[str]:

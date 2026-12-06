@@ -39,8 +39,10 @@ from core.source_verifier import (
     get_source_tier,
     is_official_media_source,
 )
+from processing.content_formatter import upsert_corroboration_badge
+from processing.deduplicator import resolve_article_canonical_event_key
 from storage.models import Article, PublishedEvent
-from storage.utils import parse_utc_timestamp
+from storage.utils import dedupe_source_domains, parse_utc_timestamp
 
 logger = logging.getLogger("processing.live_event_updater")
 
@@ -186,15 +188,19 @@ def compose_updated_message(
     *,
     promote_breaking: bool = False,
     has_media: bool = True,
+    source_count: int = 0,
 ) -> tuple[Optional[str], bool]:
     """
-    Combine `existing_text` with `update_block` (and optional Breaking promotion) while
-    strictly enforcing Telegram's character limits (`1024` for media captions, `4096` for text).
+    Combine `existing_text` with `update_block` (and optional Breaking promotion +
+    DB-backed corroboration trust badge) while strictly enforcing Telegram's
+    character limits (`1024` for media captions, `4096` for text).
     Returns `(new_text, overflowed)`. When `overflowed` is True, `new_text` is None so
     the caller can post the update cleanly as a threaded reply instead of failing.
     """
     limit = MEDIA_CAPTION_LIMIT if has_media else TEXT_MESSAGE_LIMIT
     base = promote_text_to_breaking(existing_text) if promote_breaking else (existing_text or "")
+    if source_count >= 2:
+        base = upsert_corroboration_badge(base, source_count)
 
     divider_idx = base.find(_FOOTER_DIVIDER)
     if divider_idx != -1:
@@ -350,12 +356,16 @@ class LivePostUpdater:
             ref = ref.replace(tzinfo=timezone.utc)
 
         fp = article.event_fingerprint or article.compute_event_fingerprint()
+        canonical_key = resolve_article_canonical_event_key(article)
+        identity_key = canonical_key or fp
         domain = extract_source_domain(article.original_url, article.source_name)
         trusted = is_trusted_source(article.source_name, article.original_url)
 
         active_sources: set[str] = set()
         if trusted and domain != "unknown":
-            active_sources.update(self.record_source_sighting(fp, domain, now=ref))
+            active_sources.update(self.record_source_sighting(identity_key, domain, now=ref))
+            if canonical_key and canonical_key != fp:
+                active_sources.update(self.record_source_sighting(fp, domain, now=ref))
 
         # Include previously published source domains if published within BREAKING_WINDOW_MINUTES
         if published_event is not None:
@@ -409,7 +419,18 @@ class LivePostUpdater:
             return LiveUpdateResult(False, "skipped", reason="storage_unsupported")
 
         fp = article.event_fingerprint or article.compute_event_fingerprint()
+        canonical_key = resolve_article_canonical_event_key(article)
         published_event: Optional[PublishedEvent] = await db.get_published_event(fp)
+        if (
+            (not isinstance(published_event, PublishedEvent) or not published_event.telegram_message_id)
+            and canonical_key
+            and hasattr(db, "get_published_event_by_canonical_key")
+        ):
+            candidate_ev = await db.get_published_event_by_canonical_key(
+                canonical_key, hours=self._live_update_window_hours
+            )
+            if isinstance(candidate_ev, PublishedEvent) and candidate_ev.telegram_message_id:
+                published_event = candidate_ev
         if not isinstance(published_event, PublishedEvent) or not published_event.telegram_message_id:
             return LiveUpdateResult(False, "skipped", reason="no_matching_published_event")
 
@@ -455,18 +476,21 @@ class LivePostUpdater:
             now=ref,
         )
 
+        chat_id = published_event.telegram_chat_id or getattr(publisher, "_channel_id", "") or config.TELEGRAM_CHANNEL_ID
+        new_domains = dedupe_source_domains(published_event.source_domains)
+        incoming_domain = extract_source_domain(article.original_url, article.source_name)
+        if incoming_domain and incoming_domain != "unknown" and incoming_domain not in new_domains:
+            new_domains.append(incoming_domain)
+
+        resolved_canonical_key = published_event.canonical_event_key or canonical_key
+
         new_text, overflowed = compose_updated_message(
             published_event.rendered_text,
             update_block,
             promote_breaking=(promoted_breaking or published_event.is_breaking),
             has_media=published_event.has_media,
+            source_count=len(new_domains),
         )
-
-        chat_id = published_event.telegram_chat_id or getattr(publisher, "_channel_id", "") or config.TELEGRAM_CHANNEL_ID
-        new_domains = list(published_event.source_domains)
-        incoming_domain = extract_source_domain(article.original_url, article.source_name)
-        if incoming_domain and incoming_domain != "unknown" and incoming_domain not in new_domains:
-            new_domains.append(incoming_domain)
 
         if not overflowed and new_text is not None:
             ok, status = await publisher.edit_live_post(
@@ -495,14 +519,16 @@ class LivePostUpdater:
                     rendered_text=new_text,
                     published_at=published_event.published_at,
                     last_updated_at=ref.isoformat(),
+                    canonical_event_key=resolved_canonical_key,
                 )
                 await db.upsert_published_event(updated_event)
                 logger.info(
-                    "Live post edited in place (msg_id=%d, has_media=%s, updates=%d/%d, promoted_breaking=%s)",
+                    "Live post edited in place (msg_id=%d, has_media=%s, updates=%d/%d, sources=%d, promoted_breaking=%s)",
                     published_event.telegram_message_id,
                     published_event.has_media,
                     updated_event.update_count,
                     self._max_updates_per_post,
+                    len(new_domains),
                     promoted_breaking,
                 )
                 return LiveUpdateResult(
@@ -550,6 +576,7 @@ class LivePostUpdater:
                 rendered_text=published_event.rendered_text,
                 published_at=published_event.published_at,
                 last_updated_at=ref.isoformat(),
+                canonical_event_key=resolved_canonical_key,
             )
             await db.upsert_published_event(updated_event)
             logger.info(

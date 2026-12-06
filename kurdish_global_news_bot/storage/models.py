@@ -49,6 +49,7 @@ class Article:
     event_entities: list[str] = field(default_factory=list)
     is_breaking: bool = False
     is_thread_update: bool = False
+    corroborated_source_count: int = 0
 
     def compute_content_hash(self) -> str:
         """Compute a hash of the article's core content for deduplication."""
@@ -159,6 +160,7 @@ class PublishedEvent:
     rendered_text: str = ""
     published_at: str = field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
     last_updated_at: str = field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
+    canonical_event_key: str = ""
 
 
 @dataclass

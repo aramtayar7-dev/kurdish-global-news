@@ -247,3 +247,61 @@ def select_queue_overflow(articles: list[Article], max_size: int) -> list[Articl
         return []
     ordered = sorted(articles, key=queue_keep_sort_key)
     return ordered[cap:]
+
+
+def dedupe_source_domains(domains: Any) -> list[str]:
+    """Normalize and deduplicate source domain identifiers preserving order."""
+    if not domains:
+        return []
+    raw_items: list[Any]
+    if isinstance(domains, str):
+        stripped = domains.strip()
+        if not stripped:
+            return []
+        try:
+            parsed = json.loads(stripped)
+            raw_items = parsed if isinstance(parsed, list) else [stripped]
+        except Exception:
+            raw_items = [stripped]
+    elif isinstance(domains, (list, tuple, set)):
+        raw_items = list(domains)
+    else:
+        return []
+
+    out: list[str] = []
+    seen: set[str] = set()
+    for item in raw_items:
+        clean = str(item or "").strip().lower()
+        if clean and clean not in seen:
+            out.append(clean)
+            seen.add(clean)
+    return out
+
+
+def encode_bot_state_value(value: Any) -> str:
+    """
+    Serialize a `bot_state` value into a JSON string while preserving Python types
+    (`bool`, `int`, `float`, `str`, `list`, `dict`, `None`, and UTC `datetime`).
+    """
+    if isinstance(value, datetime):
+        dt = value if value.tzinfo is not None else value.replace(tzinfo=timezone.utc)
+        value = dt.astimezone(timezone.utc).isoformat()
+    return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+
+
+def decode_bot_state_value(raw: Any, default: Any = None) -> Any:
+    """
+    Deserialize a stored `bot_state` value restoring native types (`bool`, `int`,
+    `float`, `str`, `list`, `dict`, `None`). Falls back to `default` if corrupted.
+    """
+    if raw is None:
+        return default
+    if isinstance(raw, str):
+        text = raw.strip()
+        if not text:
+            return default
+        try:
+            return json.loads(text)
+        except Exception:
+            return raw
+    return raw

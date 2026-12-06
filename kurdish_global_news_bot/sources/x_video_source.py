@@ -64,6 +64,8 @@ GOOGLE_NEWS_RSS_TEMPLATE = (
     "https://news.google.com/rss/search?q={query}&hl=en-US&gl=US&ceid=US:en"
 )
 _PRIORITY_REGIONS: frozenset[str] = frozenset({"kurdistan_bashur", "middle_east"})
+X_ROTATION_CURSOR_STATE_KEY = "x_rotation_cursor"
+X_SYNDICATION_COOLDOWN_STATE_KEY = "x_syndication_cooldown_until"
 
 
 def normalize_canonical_x_url(raw_url: str) -> Optional[str]:
@@ -200,6 +202,8 @@ class XVideoSource(BaseSource):
         sleep_fn: Optional[Callable[[float], Awaitable[None]]] = None,
         rand_uniform_fn: Optional[Callable[[float, float], float]] = None,
         monotonic_fn: Optional[Callable[[], float]] = None,
+        state_store: Optional[Any] = None,
+        wall_clock_fn: Optional[Callable[[], float]] = None,
     ) -> None:
         super().__init__(
             name="x_video",
@@ -261,13 +265,17 @@ class XVideoSource(BaseSource):
         self._sleep_fn = sleep_fn
         self._rand_uniform_fn = rand_uniform_fn
         self._monotonic_fn = monotonic_fn
+        self._wall_clock_fn = wall_clock_fn
+        self._state_store = state_store
 
-        # In-memory cursor (starts at 0 on process restart) & 429 breaker protected by lightweight locks
+        # Rotation cursor & 429 breaker protected by lightweight locks (backed by persistent state_store when available)
         self._rotation_lock = threading.Lock()
         self._rotation_cursor: int = 0
         self._breaker_lock = threading.Lock()
         self._syndication_degraded: bool = False
         self._syndication_cooldown_until: float = 0.0
+        self._syndication_cooldown_until_epoch: float = 0.0
+        self._state_loaded: bool = False
         self._last_http_status: Optional[int] = None
         self._last_http_headers: dict[str, str] = {}
         self._cycle_requests_used: int = 0
@@ -298,6 +306,113 @@ class XVideoSource(BaseSource):
 
     def _now_monotonic(self) -> float:
         return self._monotonic_fn() if self._monotonic_fn is not None else time.monotonic()
+
+    def _now_epoch(self) -> float:
+        return self._wall_clock_fn() if self._wall_clock_fn is not None else time.time()
+
+    def _parse_persisted_epoch(self, raw_value: Any) -> Optional[float]:
+        if raw_value is None or isinstance(raw_value, bool):
+            return None
+        if isinstance(raw_value, (int, float)):
+            val = float(raw_value)
+            return val if val > 0 else None
+        if isinstance(raw_value, str):
+            text = raw_value.strip()
+            if not text:
+                return None
+            try:
+                val = float(text)
+                return val if val > 0 else None
+            except ValueError:
+                pass
+            dt = _parse_datetime(text)
+            if dt is not None:
+                return dt.timestamp()
+        return None
+
+    async def load_persisted_state(self) -> None:
+        """
+        Restore `x_rotation_cursor` and `x_syndication_cooldown_until` from the
+        persistent DB state store (SQLite or Supabase) so rotation and 429 cooldown
+        survive process restarts and GitHub Actions `--once` invocations.
+        """
+        store = self._state_store
+        if store is None or not hasattr(store, "get_bot_state"):
+            self._state_loaded = True
+            return
+
+        total = len(self._accounts)
+        try:
+            raw_cursor = await store.get_bot_state(X_ROTATION_CURSOR_STATE_KEY, default=0)
+            if isinstance(raw_cursor, int) and not isinstance(raw_cursor, bool) and raw_cursor >= 0:
+                normalized_cursor = (raw_cursor % total) if total > 0 else 0
+            elif isinstance(raw_cursor, str) and raw_cursor.strip().isdigit():
+                normalized_cursor = (int(raw_cursor.strip()) % total) if total > 0 else 0
+            else:
+                normalized_cursor = 0
+            with self._rotation_lock:
+                self._rotation_cursor = normalized_cursor
+        except Exception as exc:
+            logger.warning("Failed loading persisted X rotation cursor; defaulting to 0: %s", exc)
+            with self._rotation_lock:
+                self._rotation_cursor = 0
+
+        try:
+            raw_cooldown = await store.get_bot_state(X_SYNDICATION_COOLDOWN_STATE_KEY, default=None)
+            until_epoch = self._parse_persisted_epoch(raw_cooldown)
+            now_epoch = self._now_epoch()
+            if until_epoch is not None and until_epoch > now_epoch:
+                remaining = until_epoch - now_epoch
+                mono_until = self._now_monotonic() + remaining
+                with self._breaker_lock:
+                    self._syndication_degraded = True
+                    self._syndication_cooldown_until = max(self._syndication_cooldown_until, mono_until)
+                    self._syndication_cooldown_until_epoch = max(
+                        self._syndication_cooldown_until_epoch, until_epoch
+                    )
+                logger.info(
+                    "Restored active X syndication 429 cooldown (%.1fs remaining).",
+                    remaining,
+                )
+            elif until_epoch is not None and until_epoch <= now_epoch:
+                with self._breaker_lock:
+                    self._syndication_degraded = False
+                    self._syndication_cooldown_until = 0.0
+                    self._syndication_cooldown_until_epoch = 0.0
+        except Exception as exc:
+            logger.warning("Failed loading persisted X syndication cooldown: %s", exc)
+
+        self._state_loaded = True
+
+    async def _persist_rotation_cursor(self) -> None:
+        store = self._state_store
+        if store is None or not hasattr(store, "set_bot_state"):
+            return
+        total = len(self._accounts)
+        with self._rotation_lock:
+            cursor_val = (self._rotation_cursor % total) if total > 0 else 0
+        try:
+            await store.set_bot_state(X_ROTATION_CURSOR_STATE_KEY, int(cursor_val))
+        except Exception as exc:
+            logger.warning("Failed persisting X rotation cursor=%d: %s", cursor_val, exc)
+
+    async def _persist_cooldown_state(self) -> None:
+        store = self._state_store
+        if store is None or not hasattr(store, "set_bot_state"):
+            return
+        with self._breaker_lock:
+            degraded = self._syndication_degraded
+            until_epoch = self._syndication_cooldown_until_epoch
+        try:
+            if degraded and until_epoch > self._now_epoch():
+                iso_val = datetime.fromtimestamp(until_epoch, tz=timezone.utc).isoformat()
+                await store.set_bot_state(X_SYNDICATION_COOLDOWN_STATE_KEY, iso_val)
+            elif hasattr(store, "delete_bot_state"):
+                await store.delete_bot_state(X_SYNDICATION_COOLDOWN_STATE_KEY)
+            else:
+                await store.set_bot_state(X_SYNDICATION_COOLDOWN_STATE_KEY, None)
+        except Exception as exc:
+            logger.warning("Failed persisting X syndication cooldown state: %s", exc)
 
     async def _sleep(self, seconds: float) -> None:
         if seconds <= 0:
@@ -348,6 +463,7 @@ class XVideoSource(BaseSource):
             if cur >= self._syndication_cooldown_until:
                 self._syndication_degraded = False
                 self._syndication_cooldown_until = 0.0
+                self._syndication_cooldown_until_epoch = 0.0
                 logger.info("X syndication circuit breaker cooldown expired; resuming syndication tier.")
                 return False
             return True
@@ -369,10 +485,13 @@ class XVideoSource(BaseSource):
             cooldown = max(cooldown, float(retry_after_seconds))
 
         target_until = cur + cooldown
+        target_epoch = self._now_epoch() + cooldown
         with self._breaker_lock:
             self._syndication_degraded = True
             if target_until > self._syndication_cooldown_until:
                 self._syndication_cooldown_until = target_until
+            if target_epoch > self._syndication_cooldown_until_epoch:
+                self._syndication_cooldown_until_epoch = target_epoch
             active_until = self._syndication_cooldown_until
 
         logger.warning(
@@ -402,6 +521,7 @@ class XVideoSource(BaseSource):
                     "Accept-Language": "en-US,en;q=0.9",
                 },
             )
+        await self.load_persisted_state()
 
     async def cleanup(self) -> None:
         if self._session is not None and not self._session.closed:
@@ -617,6 +737,7 @@ class XVideoSource(BaseSource):
                 hdrs.get("Retry-After") or hdrs.get("retry-after")
             )
             self.trip_syndication_breaker(retry_after_seconds=retry_after)
+            await self._persist_cooldown_state()
             return [], False
         if not body:
             return [], False
@@ -955,11 +1076,16 @@ class XVideoSource(BaseSource):
         if not getattr(config, "ENABLE_X_VIDEO_SOURCE", True) or not self._accounts:
             return []
 
+        if self._state_store is not None and not self._state_loaded:
+            await self.load_persisted_state()
+
         now = datetime.now(timezone.utc)
         max_age = timedelta(hours=self._max_age_hours)
         self._cycle_requests_used = 0
 
         batch_accounts = self.select_account_batch()
+        if batch_accounts:
+            await self._persist_rotation_cursor()
         candidates: list[dict[str, Any]] = []
         syndication_ok_handles: set[str] = set()
 

@@ -1267,9 +1267,20 @@ class TranslationEngine:
         cache: Optional[SQLiteTranslationCache] = None,
         cache_path: Optional[str | Path] = None,
         enable_cache: Optional[bool] = None,
+        concurrency: Optional[int] = None,
     ) -> None:
         self._delay = delay
-        self._semaphore = asyncio.Semaphore(1)
+        raw_conc = (
+            getattr(config, "TRANSLATION_CONCURRENCY", 2)
+            if concurrency is None
+            else concurrency
+        )
+        try:
+            eff_concurrency = max(1, int(raw_conc))
+        except (TypeError, ValueError):
+            eff_concurrency = 1
+        self._concurrency: int = eff_concurrency
+        self._semaphore = asyncio.Semaphore(self._concurrency)
         self._glossary: SoraniGlossary = glossary if glossary is not None else SoraniGlossary()
         self._llm_enabled: bool = (
             bool(getattr(config, "LLM_TRANSLATOR_ENABLED", True))
@@ -1387,8 +1398,22 @@ class TranslationEngine:
         return self._semaphore
 
     @property
+    def concurrency(self) -> int:
+        return self._concurrency
+
+    @property
     def providers(self) -> list[TranslationProvider]:
         return self._providers
+
+    def set_glossary(self, glossary: SoraniGlossary) -> None:
+        """Dynamically replace the active glossary across all LLM providers and cache keys."""
+        if not isinstance(glossary, SoraniGlossary):
+            return
+        self._glossary = glossary
+        if hasattr(self, "_gemini_provider") and self._gemini_provider is not None:
+            self._gemini_provider._glossary = glossary
+        if hasattr(self, "_openai_provider") and self._openai_provider is not None:
+            self._openai_provider._glossary = glossary
 
     @property
     def gemini_provider(self) -> GeminiTranslationProvider:

@@ -133,6 +133,10 @@ X_VIDEO_SOURCE_ACCOUNTS: list[dict[str, object]] = [
 # Private Admin Watchdog & Telemetry Alerts
 # ═══════════════════════════════════════════════════
 ADMIN_CHAT_ID: str = os.getenv("ADMIN_CHAT_ID", "").strip()
+ADMIN_CONFIRM_BEFORE_PUBLISH: bool = _bool(os.getenv("ADMIN_CONFIRM_BEFORE_PUBLISH"), False)
+ADMIN_PENDING_POST_TTL_MINUTES: int = max(
+    1, min(1440, _int(os.getenv("ADMIN_PENDING_POST_TTL_MINUTES"), 30))
+)
 ENABLE_ADMIN_WATCHDOG: bool = _bool(os.getenv("ENABLE_ADMIN_WATCHDOG"), True)
 WATCHDOG_DAILY_REPORT_HOUR_UTC3: int = max(0, min(23, _int(os.getenv("WATCHDOG_DAILY_REPORT_HOUR_UTC3"), 22)))
 WATCHDOG_ALERT_COOLDOWN_MINUTES: int = max(1, _int(os.getenv("WATCHDOG_ALERT_COOLDOWN_MINUTES"), 60))
@@ -272,6 +276,7 @@ LLM_TRANSLATOR_TIMEOUT_SECONDS: float = max(
 LLM_TRANSLATION_MAX_RETRIES: int = max(
     0, min(3, _int(os.getenv("LLM_TRANSLATION_MAX_RETRIES"), 1))
 )
+TRANSLATION_CONCURRENCY: int = max(1, min(16, _int(os.getenv("TRANSLATION_CONCURRENCY"), 2)))
 TRANSLATION_CACHE_ENABLED: bool = _bool(os.getenv("TRANSLATION_CACHE_ENABLED"), True)
 TRANSLATION_CACHE_TTL_HOURS: float = max(
     1.0, _float(os.getenv("TRANSLATION_CACHE_TTL_HOURS"), 168.0)
@@ -302,6 +307,27 @@ LOG_LEVEL: str = os.getenv("LOG_LEVEL", "INFO").upper()
 DATABASE_PATH: str = os.getenv("DATABASE_PATH", str(_PROJECT_ROOT / "data" / "news_bot.db"))
 SUPABASE_URL: str = os.getenv("SUPABASE_URL", "").strip().rstrip("/")
 SUPABASE_KEY: str = os.getenv("SUPABASE_KEY", "").strip()
+TELEGRAM_WEBHOOK_SECRET: str = os.getenv("TELEGRAM_WEBHOOK_SECRET", "").strip()
+
+# Admin webhook bounded Supabase persistence timeouts & retries
+ADMIN_DB_CONNECT_TIMEOUT_SECONDS: float = max(
+    1.0, min(15.0, _float(os.getenv("ADMIN_DB_CONNECT_TIMEOUT_SECONDS"), 4.0))
+)
+ADMIN_DB_READ_TIMEOUT_SECONDS: float = max(
+    1.0, min(20.0, _float(os.getenv("ADMIN_DB_READ_TIMEOUT_SECONDS"), 6.0))
+)
+ADMIN_DB_OPERATION_TIMEOUT_SECONDS: float = max(
+    1.0, min(25.0, _float(os.getenv("ADMIN_DB_OPERATION_TIMEOUT_SECONDS"), 8.0))
+)
+ADMIN_DB_MAX_RETRIES: int = max(1, min(3, _int(os.getenv("ADMIN_DB_MAX_RETRIES"), 2)))
+
+# Database Retention & Automatic Pruning TTLs (<= 0 disables pruning for that table)
+SYSTEM_LOGS_TTL_DAYS: int = _int(os.getenv("SYSTEM_LOGS_TTL_DAYS"), 14)
+SKIPPED_URLS_TTL_DAYS: int = _int(os.getenv("SKIPPED_URLS_TTL_DAYS"), 7)
+TRANSLATION_CACHE_TTL_DAYS: int = _int(os.getenv("TRANSLATION_CACHE_TTL_DAYS"), 7)
+RETENTION_PRUNE_INTERVAL_HOURS: float = max(
+    1.0, _float(os.getenv("RETENTION_PRUNE_INTERVAL_HOURS"), 6.0)
+)
 
 # ═══════════════════════════════════════════════════
 # Article Filtering & Recency

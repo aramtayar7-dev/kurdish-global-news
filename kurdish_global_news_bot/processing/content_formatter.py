@@ -56,6 +56,50 @@ _RSS_BOILERPLATE_PATTERNS: tuple[re.Pattern[str], ...] = (
 
 _AWKWARD_COMMA_AND_RE = re.compile(r"[,،]\s*و\s*[,،]")
 
+_KURDISH_DIGIT_MAP = str.maketrans("0123456789", "٠١٢٣٤٥٦٧٨٩")
+_CORROBORATION_BADGE_LINE_RE = re.compile(
+    r"(?:^|\n)✅\s*پشتڕاستکراوە\s*\([^)\n]+\)\s*(?=\n|$)"
+)
+
+
+def to_kurdish_numerals(value: int) -> str:
+    """Convert a non-negative integer into Central Kurdish / Eastern Arabic numerals (e.g. 2 -> ٢)."""
+    return str(max(0, int(value))).translate(_KURDISH_DIGIT_MAP)
+
+
+def format_corroboration_badge(source_count: int) -> str:
+    """
+    Build the RTL-safe Sorani reader trust badge for multi-source corroborated events.
+    Returns empty string when fewer than 2 independent sources corroborate the event.
+    """
+    try:
+        count = int(source_count)
+    except (TypeError, ValueError):
+        return ""
+    if count < 2:
+        return ""
+    return f"✅ پشتڕاستکراوە ({to_kurdish_numerals(count)} سەرچاوە)"
+
+
+def upsert_corroboration_badge(text: str, source_count: int) -> str:
+    """
+    Idempotently insert or update the Sorani corroboration trust badge in a formatted
+    Telegram message/caption without duplicating it. Removes/omits badge when `source_count < 2`.
+    """
+    if not text:
+        return ""
+    cleaned = _CORROBORATION_BADGE_LINE_RE.sub("", text)
+    badge = format_corroboration_badge(source_count)
+    if not badge:
+        return cleaned
+
+    divider = "\n━━━━━━━━━━━━━━━"
+    div_idx = cleaned.find(divider)
+    if div_idx != -1:
+        after_div = div_idx + len(divider)
+        return f"{cleaned[:after_div]}\n{badge}{cleaned[after_div:]}"
+    return f"{cleaned}\n{badge}"
+
 
 def strip_rss_boilerplate(text: str) -> str:
     """
@@ -591,6 +635,11 @@ class ContentFormatter:
                 parts.append(f"\n{self._escape_html(trimmed)}")
 
         parts.append("\n━━━━━━━━━━━━━━━")
+        corrob_badge = format_corroboration_badge(
+            int(getattr(article, "corroborated_source_count", 0) or 0)
+        )
+        if corrob_badge:
+            parts.append(corrob_badge)
         parts.append(f"📂 {self._escape_html(kurdish_cat)}")
 
         if article.source_name:
@@ -631,8 +680,13 @@ class ContentFormatter:
 
         footer_parts = [
             "\n━━━━━━━━━━━━━━━",
-            f"📂 {self._escape_html(kurdish_cat)}",
         ]
+        corrob_badge = format_corroboration_badge(
+            int(getattr(article, "corroborated_source_count", 0) or 0)
+        )
+        if corrob_badge:
+            footer_parts.append(corrob_badge)
+        footer_parts.append(f"📂 {self._escape_html(kurdish_cat)}")
         if article.source_name:
             footer_parts.append(f"📡 {self._escape_html(article.source_name)}")
         if not has_inline_source_button and article.original_url:

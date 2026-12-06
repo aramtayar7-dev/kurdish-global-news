@@ -25,15 +25,11 @@ logger = logging.getLogger("sources.kurdistan")
 
 KURDISTAN_FEEDS: list[dict[str, str]] = [
     # ── South Kurdistan (باشوور) ──
+    # Note: Kurdistan24 Sorani (https://www.kurdistan24.net/ckb/rss.xml) is registered
+    # canonically in config.RSS_FEEDS to avoid duplicate per-cycle fetching.
     {
         "name": "Kurdistan24 EN",
         "url": "https://www.kurdistan24.net/en/rss.xml",
-        "category": "kurdistan",
-        "region": "South Kurdistan",
-    },
-    {
-        "name": "Kurdistan24 Sorani",
-        "url": "https://www.kurdistan24.net/ckb/rss.xml",
         "category": "kurdistan",
         "region": "South Kurdistan",
     },

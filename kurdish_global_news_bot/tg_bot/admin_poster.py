@@ -14,6 +14,7 @@ immediately publish a branded 1280x720 news card to TELEGRAM_CHANNEL_ID.
 from __future__ import annotations
 
 from datetime import datetime, timezone
+import asyncio
 import logging
 import re
 from pathlib import Path
@@ -298,21 +299,40 @@ async def record_admin_post_in_db(
     channel_id: Any = None,
     channel_handle: Optional[str] = None,
     db: Any = None,
+    timeout_seconds: Optional[float] = None,
 ) -> Optional[int]:
     """
     Persist a manually published admin post with status='PUBLISHED' so the automated
     pipeline's 72h deduplicator sees it and avoids re-publishing the same story.
+    Enforces strict bounded connection/query timeouts so slow Supabase responses
+    cannot stall serverless admin webhooks.
     """
     target_db = db
     owns_db = False
+    eff_timeout = max(
+        0.1,
+        float(
+            timeout_seconds
+            if timeout_seconds is not None
+            else getattr(config, "ADMIN_DB_OPERATION_TIMEOUT_SECONDS", 8.0)
+        ),
+    )
     if target_db is None:
         if not (getattr(config, "SUPABASE_URL", "") and getattr(config, "SUPABASE_KEY", "")):
             return None
-        from storage import create_database
-        target_db = create_database()
+        from storage.supabase_db import SupabaseDatabase
+
+        target_db = SupabaseDatabase(
+            url=config.SUPABASE_URL,
+            key=config.SUPABASE_KEY,
+            max_retries=int(getattr(config, "ADMIN_DB_MAX_RETRIES", 2)),
+            base_backoff=0.25,
+            connect_timeout=float(getattr(config, "ADMIN_DB_CONNECT_TIMEOUT_SECONDS", 4.0)),
+            read_timeout=float(getattr(config, "ADMIN_DB_READ_TIMEOUT_SECONDS", 6.0)),
+        )
         owns_db = True
 
-    try:
+    async def _persist() -> Optional[int]:
         if owns_db:
             await target_db.connect()
 
@@ -357,16 +377,27 @@ async def record_admin_post_in_db(
                 )
                 return existing.id
         return inserted_id
+
+    try:
+        return await asyncio.wait_for(_persist(), timeout=eff_timeout)
+    except asyncio.TimeoutError:
+        logger.error(
+            "Timed out recording admin manual post in DB after %.2fs (message_id=%s).",
+            eff_timeout,
+            message_id,
+        )
+        return None
     except Exception as exc:
         logger.warning(
-            "Failed to record admin manual post in DB: %s",
+            "Failed to record admin manual post in DB (%s): %s",
+            type(exc).__name__,
             _redact_error(str(exc))[:200],
         )
         return None
     finally:
         if owns_db:
             try:
-                await target_db.close()
+                await asyncio.wait_for(target_db.close(), timeout=2.0)
             except Exception:
                 pass
 
@@ -381,7 +412,10 @@ async def publish_admin_manual_post(
     admin_chat_id: Any = None,
     channel_handle: Optional[str] = None,
     video_file_id: Optional[str] = None,
+    photo_file_id: Optional[str] = None,
     caption_override: Optional[str] = None,
+    force_breaking: Optional[bool] = None,
+    reply_confirm: bool = True,
     db: Any = None,
 ) -> dict[str, Any]:
     """
@@ -425,12 +459,16 @@ async def publish_admin_manual_post(
     card_path: Optional[Path] = None
     try:
         article = build_admin_article(raw_text)
+        if force_breaking is not None:
+            article.is_breaking = bool(force_breaking)
+            article.importance_score = 9.5 if article.is_breaking else 7.5
         if not article.translated_title:
-            await _reply_admin(
-                bot,
-                message,
-                "⚠️ تکایە دەق یان سەردێڕ بنێرە لەگەڵ پۆستەکەدا.",
-            )
+            if reply_confirm:
+                await _reply_admin(
+                    bot,
+                    message,
+                    "⚠️ تکایە دەق یان سەردێڕ بنێرە لەگەڵ پۆستەکەدا.",
+                )
             return {"status": "rejected", "reason": "empty_text"}
 
         caption = fmt.format_caption(article, has_inline_source_button=False)
@@ -447,7 +485,11 @@ async def publish_admin_manual_post(
             used_photo = False
             used_video = True
         else:
-            image_bytes = await download_highest_res_photo(bot, message)
+            if isinstance(photo_file_id, str) and photo_file_id.strip():
+                tg_file = await bot.get_file(photo_file_id.strip())
+                image_bytes = bytes(await tg_file.download_as_bytearray())
+            else:
+                image_bytes = await download_highest_res_photo(bot, message)
             card_path = await generator.generate_card_file(
                 article,
                 image_bytes=image_bytes,
@@ -476,7 +518,8 @@ async def publish_admin_manual_post(
         confirm = f"✅ بڵاوکرایەوە\n🆔 {msg_id}" if msg_id else "✅ بڵاوکرایەوە"
         if link:
             confirm = f"{confirm}\n🔗 {link}"
-        await _reply_admin(bot, message, confirm)
+        if reply_confirm:
+            await _reply_admin(bot, message, confirm)
 
         return {
             "status": "published",
@@ -485,6 +528,7 @@ async def publish_admin_manual_post(
             "category": article.category,
             "used_photo": used_photo,
             "used_video": used_video,
+            "channel_link": link,
         }
     except Exception as exc:
         safe_err = _redact_error(str(exc))[:300]
