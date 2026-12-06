@@ -18,9 +18,13 @@ from __future__ import annotations
 
 import asyncio
 from datetime import datetime, timedelta, timezone
+import errno
 import html
 import logging
+import os
+from pathlib import Path
 import secrets
+import tempfile
 from typing import Any, Optional
 
 from telegram import Bot, CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message, Update
@@ -103,20 +107,39 @@ def is_authorized_admin_callback(
     return True
 
 
+def _resolve_supabase_credentials() -> tuple[str, str]:
+    """Read Supabase URL & key from config (falling back to live env vars if set dynamically)."""
+    url = (str(getattr(config, "SUPABASE_URL", "") or "") or os.getenv("SUPABASE_URL", "")).strip().rstrip("/")
+    key = (str(getattr(config, "SUPABASE_KEY", "") or "") or os.getenv("SUPABASE_KEY", "")).strip()
+    return url, key
+
+
+def _is_readonly_serverless_env() -> bool:
+    return bool(
+        os.getenv("VERCEL")
+        or os.getenv("VERCEL_ENV")
+        or os.getenv("AWS_LAMBDA_FUNCTION_NAME")
+    )
+
+
 async def _open_control_db(db: Any = None) -> tuple[Any, bool]:
     """
-    Return `(db_instance, owns_db)` using bounded timeouts for Supabase in serverless
-    webhooks or falling back cleanly to local SQLite if Supabase is not configured.
+    Return `(db_instance, owns_db)`.
+    Always prefers `SupabaseDatabase` with bounded timeouts whenever `SUPABASE_URL`
+    and `SUPABASE_KEY` are configured. When falling back to local SQLite in a
+    read-only serverless environment (e.g. Vercel `/var/task`, errno 30), uses a
+    writable temporary path under `tempfile.gettempdir()` (`/tmp/...`) cleanly.
     """
     if db is not None:
         return db, False
 
-    if getattr(config, "SUPABASE_URL", "") and getattr(config, "SUPABASE_KEY", ""):
+    sb_url, sb_key = _resolve_supabase_credentials()
+    if sb_url and sb_key:
         from storage.supabase_db import SupabaseDatabase
 
         sb = SupabaseDatabase(
-            url=config.SUPABASE_URL,
-            key=config.SUPABASE_KEY,
+            url=sb_url,
+            key=sb_key,
             max_retries=int(getattr(config, "ADMIN_DB_MAX_RETRIES", 2)),
             base_backoff=0.25,
             connect_timeout=float(getattr(config, "ADMIN_DB_CONNECT_TIMEOUT_SECONDS", 4.0)),
@@ -128,8 +151,24 @@ async def _open_control_db(db: Any = None) -> tuple[Any, bool]:
     from storage.database import Database
     from storage.migrations import run_migrations
 
-    local_db = Database(db_path=config.DATABASE_PATH)
-    await local_db.connect()
+    sqlite_path = str(getattr(config, "DATABASE_PATH", "data/news_bot.db"))
+    if _is_readonly_serverless_env() and sqlite_path != ":memory:":
+        sqlite_name = Path(sqlite_path).name or "news_bot.db"
+        sqlite_path = str(Path(tempfile.gettempdir()) / "kurdish_global_news_bot" / sqlite_name)
+
+    local_db = Database(db_path=sqlite_path)
+    try:
+        await local_db.connect()
+    except OSError as exc:
+        if exc.errno in (errno.EROFS, errno.EACCES, errno.EPERM):
+            fallback_path = str(Path(tempfile.gettempdir()) / "kurdish_global_news_bot" / "news_bot.db")
+            if fallback_path != local_db.db_path:
+                local_db = Database(db_path=fallback_path)
+                await local_db.connect()
+            else:
+                raise
+        else:
+            raise
     if getattr(local_db, "conn", None) is not None:
         await run_migrations(local_db.conn)
     return local_db, True
@@ -190,10 +229,14 @@ def _detect_active_translator_label() -> str:
 
 
 def _db_backend_label(db: Any) -> str:
+    if db is None:
+        return "پەیوەندی نەکرا (Unavailable)"
     from storage.supabase_db import SupabaseDatabase
 
     if isinstance(db, SupabaseDatabase):
         return "Supabase (PostgreSQL)"
+    if getattr(db, "_used_temp_fallback", False) or _is_readonly_serverless_env():
+        return "SQLite (کاتی /tmp)"
     return "SQLite"
 
 
@@ -242,16 +285,24 @@ async def handle_status_command(
 ) -> dict[str, Any]:
     """Handle `/status` with real DB health check, backend, translator, 24h count & pause state."""
     actor_id = getattr(getattr(message, "from_user", None), "id", None)
-    target_db, owns_db = await _open_control_db(db)
+    target_db: Any = None
+    owns_db = False
     warnings: list[str] = []
     db_healthy = True
     paused = False
     published_24h = 0
     glossary_count = 0
-    backend = _db_backend_label(target_db)
+    backend = "پەیوەندی نەکرا (Unavailable)"
 
     try:
         try:
+            target_db, owns_db = await _open_control_db(db)
+            backend = _db_backend_label(target_db)
+            if getattr(target_db, "_used_temp_fallback", False) or (
+                _is_readonly_serverless_env() and "SQLite" in backend
+            ):
+                warnings.append("داتابەیسی کاتیی /tmp کاردەکات (SUPABASE_URL یان SUPABASE_KEY دانەنراوە)")
+
             paused = await is_bot_paused(target_db)
             if hasattr(target_db, "get_published_counts_last_24h"):
                 _, total_24h = await target_db.get_published_counts_last_24h()

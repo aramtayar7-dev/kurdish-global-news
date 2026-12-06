@@ -752,11 +752,15 @@ class NewsCardGenerator:
             else bool(is_breaking)
         )
 
-        # Resolve category label & pill badge color
+        # Resolve category label & pill badge color (strictly guarding against non-Kurdistan false positives)
+        from core.importance_ranker import is_genuine_kurdistan_event, is_politics_or_war
+
         canonical_cat = normalize_category(
             article.category,
-            text_hint=f"{article.original_title} {article.region}",
+            text_hint=f"{article.original_title or ''} {article.translated_title or ''}".strip(),
         )
+        if canonical_cat == "kurdistan" and not is_genuine_kurdistan_event(article):
+            canonical_cat = "military_conflict" if is_politics_or_war(article) else "politics_world"
         kurdish_cat, _ = resolve_category_display(canonical_cat)
         pill_color = CATEGORY_COLORS.get(canonical_cat, (37, 99, 235))
 

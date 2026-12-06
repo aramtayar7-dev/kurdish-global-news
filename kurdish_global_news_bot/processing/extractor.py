@@ -62,7 +62,8 @@ CATEGORY_KEYWORDS: dict[str, list[str]] = {
         "kurdistan", "kurdish", "erbil", "hewler", "sulaymaniyah", "duhok", "kirkuk",
         "rojava", "qamishli", "kobani", "hasakah", "sdf", "peshmerga", "krg",
         "diyarbakir", "amed", "van ", "bakur", "rojhelat", "sanandaj", "mahabad",
-        "urmia", "kermanshah", "هەولێر", "سلێمانی", "کەرکوک", "کوردستان", "ڕۆژئاوا", "دهۆک",
+        "urmia", "kermanshah", "هەولێر", "سلێمانی", "کەرکوک", "کەرکووک", "کوردستان",
+        "ڕۆژئاوای کوردستان", "باشووری کوردستان", "دهۆک", "هەڵەبجە", "پێشمەرگە",
     ],
     "military_conflict": [
         "war", "attack", "airstrike", "bombing", "offensive", "ceasefire", "battle",

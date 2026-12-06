@@ -66,12 +66,16 @@ X_REQUIRE_CLEAN_NO_LOGO_FOR_UNOFFICIAL: bool = _bool(
 )
 X_ALLOW_OFFICIAL_MEDIA_LOGO: bool = _bool(os.getenv("X_ALLOW_OFFICIAL_MEDIA_LOGO"), True)
 
-# Bounded X ingestion rotation, jitter, timeout, circuit-breaker, and budget settings
+# Bounded X ingestion rotation, concurrency, jitter, timeout, circuit-breaker, and budget settings
 X_BATCH_SIZE: int = max(1, min(16, _int(os.getenv("X_BATCH_SIZE"), 5)))
-X_JITTER_MIN: float = max(0.0, min(10.0, _float(os.getenv("X_JITTER_MIN"), 1.5)))
-X_JITTER_MAX: float = max(X_JITTER_MIN, min(30.0, _float(os.getenv("X_JITTER_MAX"), 2.5)))
+X_BATCH_CONCURRENCY: int = max(1, min(6, _int(os.getenv("X_BATCH_CONCURRENCY"), 3)))
+X_JITTER_MIN: float = max(0.0, min(10.0, _float(os.getenv("X_JITTER_MIN"), 0.25)))
+X_JITTER_MAX: float = max(X_JITTER_MIN, min(30.0, _float(os.getenv("X_JITTER_MAX"), 0.75)))
 X_SYNDICATION_COOLDOWN_S: int = max(1, min(86400, _int(os.getenv("X_SYNDICATION_COOLDOWN_S"), 600)))
-X_REQUEST_TIMEOUT_S: int = max(3, min(120, _int(os.getenv("X_REQUEST_TIMEOUT_S"), 8)))
+X_REQUEST_TIMEOUT_S: int = max(3, min(120, _int(os.getenv("X_REQUEST_TIMEOUT_S"), 7)))
+X_VIDEO_SOURCE_TIMEOUT_SECONDS: float = max(
+    10.0, min(120.0, _float(os.getenv("X_VIDEO_SOURCE_TIMEOUT_SECONDS"), 35.0))
+)
 X_MAX_RSS_ITEMS_PER_ACCOUNT: int = max(1, min(50, _int(os.getenv("X_MAX_RSS_ITEMS_PER_ACCOUNT"), 5)))
 X_MAX_FALLBACK_RESULTS_PER_CYCLE: int = max(
     1, min(100, _int(os.getenv("X_MAX_FALLBACK_RESULTS_PER_CYCLE"), 20))

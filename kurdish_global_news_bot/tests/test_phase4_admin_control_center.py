@@ -567,3 +567,105 @@ def test_phase4_sql_migration_file_exists_and_is_idempotent():
     sql = sql_path.read_text(encoding="utf-8")
     assert "CREATE TABLE IF NOT EXISTS glossary_terms" in sql
     assert "CREATE INDEX IF NOT EXISTS idx_glossary_terms_updated_at" in sql
+
+
+# ─────────────────────────────────────────────────────────────
+# K. Vercel Read-Only Filesystem (/var/task) Protection Tests
+# ─────────────────────────────────────────────────────────────
+
+
+@pytest.mark.asyncio
+async def test_open_control_db_prefers_supabase_when_configured_via_config_or_env(monkeypatch):
+    from tg_bot.admin_control import _open_control_db
+
+    monkeypatch.setattr(config, "SUPABASE_URL", "")
+    monkeypatch.setattr(config, "SUPABASE_KEY", "")
+    monkeypatch.setenv("SUPABASE_URL", "https://live-env.supabase.co")
+    monkeypatch.setenv("SUPABASE_KEY", "live-env-service-role-key")
+
+    db, owns = await _open_control_db(None)
+    try:
+        assert owns is True
+        assert isinstance(db, SupabaseDatabase)
+        assert db.url == "https://live-env.supabase.co"
+    finally:
+        await db.close()
+
+
+@pytest.mark.asyncio
+async def test_readonly_var_task_filesystem_falls_back_to_writable_temp_and_never_crashes_status(
+    monkeypatch, tmp_path: Path
+):
+    import errno
+    import tempfile
+    from tg_bot.admin_control import _open_control_db
+
+    # Redirect temp root to pytest tmp_path so test stays isolated and clean
+    writable_tmp = tmp_path / "vercel_tmp"
+    writable_tmp.mkdir()
+    monkeypatch.setattr(tempfile, "gettempdir", lambda: str(writable_tmp))
+    monkeypatch.setattr(config, "SUPABASE_URL", "")
+    monkeypatch.setattr(config, "SUPABASE_KEY", "")
+    monkeypatch.delenv("SUPABASE_URL", raising=False)
+    monkeypatch.delenv("SUPABASE_KEY", raising=False)
+    monkeypatch.delenv("VERCEL", raising=False)
+    monkeypatch.delenv("VERCEL_ENV", raising=False)
+    monkeypatch.setattr(config, "DATABASE_PATH", "/var/task/data/news_bot.db")
+
+    real_mkdir = Path.mkdir
+
+    def fake_mkdir(self: Path, *args, **kwargs):
+        if "var" in self.parts and "task" in self.parts:
+            raise OSError(errno.EROFS, "Read-only file system", str(self))
+        return real_mkdir(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "mkdir", fake_mkdir)
+
+    # 1. Database.connect() catches errno 30 on /var/task/data and falls back to writable tmp
+    db = Database(db_path="/var/task/data/news_bot.db")
+    await db.connect()
+    try:
+        assert db._used_temp_fallback is True
+        assert str(writable_tmp) in db.db_path
+        assert Path(db.db_path).exists()
+    finally:
+        await db.close()
+
+    # 2. With VERCEL=1, _open_control_db() and /status succeed cleanly without HTTP 500
+    monkeypatch.setenv("VERCEL", "1")
+    ctrl_db, owns = await _open_control_db(None)
+    try:
+        assert owns is True
+        assert str(writable_tmp) in ctrl_db.db_path
+    finally:
+        await ctrl_db.close()
+
+    bot = _make_bot()
+    admin_id = 111222333
+    res = await handle_admin_command(
+        bot,
+        _make_message(admin_id, "/status"),
+        db=None,
+        admin_chat_id=admin_id,
+    )
+    assert res["status"] == "ok"
+    assert res["db_healthy"] is True
+    assert any("/tmp" in w for w in res["warnings"])
+    bot.send_message.assert_awaited_once()
+
+    # 3. Even if _open_control_db raises errno 30 directly, /status returns degraded 200 cleanly
+    async def fail_open_db(_db=None):
+        raise OSError(errno.EROFS, "Read-only file system", "/var/task/data")
+
+    monkeypatch.setattr("tg_bot.admin_control._open_control_db", fail_open_db)
+    bot.send_message.reset_mock()
+    degraded = await handle_admin_command(
+        bot,
+        _make_message(admin_id, "/status"),
+        db=None,
+        admin_chat_id=admin_id,
+    )
+    assert degraded["status"] == "ok"
+    assert degraded["db_healthy"] is False
+    assert any("Read-only file system" in w for w in degraded["warnings"])
+    bot.send_message.assert_awaited_once()

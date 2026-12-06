@@ -25,6 +25,7 @@ from core.importance_ranker import (
     is_bashur_article,
     is_cybersecurity_article,
     is_economy_article,
+    is_genuine_kurdistan_event,
     normalize_category,
 )
 from storage.models import Article
@@ -79,12 +80,12 @@ CYBERSECURITY_PATTERN = re.compile(
 
 BASHUR_EXPLICIT_PATTERN = re.compile(
     r"(\berbil\b|\bhewler\b|\bsulaymaniyah\b|\bslemani\b|\bsuli\b|\bduhok\b|\bhalabja\b|\bkirkuk\b|"
-    r"\bpeshmerga\b|\bkrg\b|kurdistan\s+region|iraqi\s+kurdistan|\bbashur\b(?!\s+(?:beirut|lebanon|gaza|israel|syria|iraq|iran|damascus|tehran|baghdad))|"
+    r"\bpeshmerga\b|\bkrg\b|kurdistan\s+region|iraqi\s+kurdistan|south(?:ern)?\s+kurdistan|"
+    r"\bbashur\b(?!\s+(?:beirut|lebanon|gaza|israel|syria|iraq|iran|damascus|tehran|baghdad|somalia|sudan|yemen))|"
     r"\bbarzani\b|\btalabani\b|\bzakho\b|\bsoran\b|\bchamchamal\b|\branya\b|\bqaladze\b|\bderbendikhan\b|"
-    r"هەولێر|سلێمانی|دهۆک|هەڵەبجە|کەرکوک|پێشمەرگە|هەرێمی\s+کوردستان|حکومەتی\s+هەرێم|کوردستانی\s+باشوور|باشووری\s+کوردستان|"
-    r"باشوور(?!ی\s+(?:بەیروت|لوبنان|غەززە|ئیسرائیل|سوریا|عێراق|تاران|بەغدا|دیمەشق|ئەمریکا|یەمان|سودان|کەرتی|ئێران|تەورێز|کەناری))|"
-    r"بارزانی|تاڵەبانی|زاخۆ|سۆران|چەمچەماڵ|ڕانیە|قەڵادزێ|دەربەندیخان|مووچە|"
-    r"أربيل|السليمانية|دهوك|حلبجة|كركوك|البيشمركة|إقليم\s+كردستان|حكومة\s+الإقليم)",
+    r"هەولێر|سلێمانی|دهۆک|هەڵەبجە|کەرکوو?ک|پێشمەرگە|هەرێمی\s+کوردستان|حکوو?مەتی\s+هەرێمی\s+کوردستان|کوردستانی\s+باشوو?ر|باشوو?ری\s+کوردستان|"
+    r"بارزانی|تاڵەبانی|زاخۆ|(?<![\u0621-\u064A\u0671-\u06D5])سۆران(?![\u0621-\u064A\u0671-\u06D5])|چەمچەماڵ|ڕانیە|قەڵادزێ|دەربەندیخان|"
+    r"أربيل|السليمانية|دهوك|حلبجة|كركوك|البيشمركة|إقليم\s+كردستان|حكومة\s+إقليم\s+كردستان)",
     re.IGNORECASE,
 )
 
@@ -126,7 +127,7 @@ SYRIA_DAMASCUS_PATTERN = re.compile(
     r"(\bsyria\b|\bsyrian\b|\bdamascus\b|\baleppo\b|\bhoms\b|\blatakia\b|\bassad\b|\brojava\b|"
     r"\bqamishli\b|\bkobani\b|\bkobane\b|\bhasakah\b|\bsdf\b|syrian\s+democratic\s+forces|mazloum\s+abdi|"
     r"\bmanbij\b|\bidlib\b|deir\s+ez-zor|\baanes\b|"
-    r"سوریا|دیمەشق|ئەسەد|حەلەب|لازقیە|ڕۆژئاوا|قامیشلۆ|کۆبانێ|حەسەکە|مەزڵوم\s+عەبدی|هەسەدە|منبج|دێرەزوور|ئیدلب|"
+    r"سوریا|سووریا|دیمەشق|ئەسەد|حەلەب|لازقیە|[ڕر]ۆژئاوای\s+کوردستان|قامیشلۆ|کۆبانێ|حەسەکە|مەزڵوم\s+عەبدی|هەسەدە|منبج|دێرەزوور|ئیدلب|"
     r"سوريا|سورية|دمشق|الأسد|حلب|اللاذقية|روجآفا|القامشلي|كوباني|الحسكة|قسد|مظلوم\s+عبدي|منبج|إدلب)",
     re.IGNORECASE,
 )
@@ -134,7 +135,7 @@ SYRIA_DAMASCUS_PATTERN = re.compile(
 TURKEY_ANKARA_PATTERN = re.compile(
     r"(\bturkey\b|\bturkish\b|\btürkiye\b|\bankara\b|\bistanbul\b|\berdogan\b|\berdo\u011fan\b|"
     r"\bfidan\b|hakan\s+fidan|turkish\s+parliament|mit\s+intelligence|\btsk\b|\bbayraktar\b|\bbakur\b|"
-    r"تورکیا|ئەنقەرە|ئەستەنبوڵ|ئەردۆغان|هاکان\s+فیدان|میت|سوپای\s+تورکیا|باکوور|"
+    r"تورکیا|ئەنقەرە|ئەستەنبوڵ|ئەردۆغان|هاکان\s+فیدان|میت|سوپای\s+تورکیا|باکوو?ری\s+کوردستان|"
     r"تركيا|أنقرة|إسطنبول|أردوغان|هاكان\s+فيدان|المخابرات\s+التركية|الجيش\s+التركي)",
     re.IGNORECASE,
 )
@@ -184,7 +185,7 @@ def select_background_theme(article: Article) -> str:
         return THEME_CYBERSECURITY
 
     # 2. Southern Kurdistan (Bashur) — strictly content-based
-    if is_bashur_article(article) or BASHUR_EXPLICIT_PATTERN.search(clean_text):
+    if is_bashur_article(article) or (is_genuine_kurdistan_event(article) and BASHUR_EXPLICIT_PATTERN.search(clean_text)):
         return THEME_KURDISTAN_BASHUR
 
     # 3. Specialized: Economy & Energy

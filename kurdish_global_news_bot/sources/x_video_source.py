@@ -204,6 +204,7 @@ class XVideoSource(BaseSource):
         monotonic_fn: Optional[Callable[[], float]] = None,
         state_store: Optional[Any] = None,
         wall_clock_fn: Optional[Callable[[], float]] = None,
+        batch_concurrency: Optional[int] = None,
     ) -> None:
         super().__init__(
             name="x_video",
@@ -281,6 +282,18 @@ class XVideoSource(BaseSource):
         self._cycle_requests_used: int = 0
 
         self._session: Optional[aiohttp.ClientSession] = None
+        self._batch_concurrency: int = max(
+            1,
+            min(
+                6,
+                int(
+                    batch_concurrency
+                    if batch_concurrency is not None
+                    else getattr(config, "X_BATCH_CONCURRENCY", 3)
+                ),
+            ),
+        )
+        self._batch_semaphore = asyncio.Semaphore(self._batch_concurrency)
         self._semaphore = asyncio.Semaphore(4)
         self._account_by_handle: dict[str, dict[str, Any]] = {
             str(acc.get("handle") or "").strip().lower(): acc
@@ -1086,61 +1099,171 @@ class XVideoSource(BaseSource):
         batch_accounts = self.select_account_batch()
         if batch_accounts:
             await self._persist_rotation_cursor()
+
+        unique_batch: list[dict[str, Any]] = []
+        seen_batch_handles: set[str] = set()
+        for acc in batch_accounts:
+            hk = str(acc.get("handle") or "").strip().lower()
+            if hk and hk not in seen_batch_handles:
+                seen_batch_handles.add(hk)
+                unique_batch.append(acc)
+
         candidates: list[dict[str, Any]] = []
         syndication_ok_handles: set[str] = set()
+        account_diagnostics: dict[str, str] = {}
+        had_degraded_account = False
+        per_account_timeout = max(2.0, float(self._request_timeout) + 1.0)
 
-        # TIER 1 — Sequential polite X syndication across the rotating batch
+        # TIER 1 — Bounded-concurrent X syndication across the rotating batch
         if self.is_syndication_cooldown_active():
             logger.info("X syndication skipped: circuit breaker cooldown active.")
+            for acc in unique_batch:
+                account_diagnostics[str(acc.get("handle") or "")] = "syndication_cooldown"
         else:
-            seen_batch_handles: set[str] = set()
-            syn_requests = 0
-            for acc in batch_accounts:
-                handle_key = str(acc.get("handle") or "").strip().lower()
-                if not handle_key or handle_key in seen_batch_handles:
-                    continue
-                seen_batch_handles.add(handle_key)
-
+            async def _fetch_syndication_for_account(
+                idx: int, acc: dict[str, Any]
+            ) -> tuple[str, list[dict[str, Any]], bool, str]:
+                handle = str(acc.get("handle") or "").strip()
                 if self.is_syndication_cooldown_active():
-                    logger.info("Stopping remaining syndication requests for cycle (breaker tripped).")
-                    break
+                    return handle, [], False, "cooldown_active"
+                async with self._batch_semaphore:
+                    if self.is_syndication_cooldown_active():
+                        return handle, [], False, "cooldown_active"
+                    if idx > 0:
+                        await self._sleep(self._next_jitter())
+                        if self.is_syndication_cooldown_active():
+                            return handle, [], False, "cooldown_active"
+                    try:
+                        entries, ok = await asyncio.wait_for(
+                            self.fetch_channel_syndication(acc),
+                            timeout=per_account_timeout,
+                        )
+                    except asyncio.TimeoutError:
+                        return handle, [], False, f"timeout({per_account_timeout:.1f}s)"
+                    except Exception as exc:
+                        return handle, [], False, f"error({type(exc).__name__})"
 
-                if syn_requests > 0:
-                    await self._sleep(self._next_jitter())
+                    if ok and entries:
+                        return handle, entries, True, f"ok({len(entries)})"
+                    if self.is_syndication_cooldown_active():
+                        return handle, [], False, "http_429_rate_limited"
+                    st = self._last_http_status
+                    if st == 200 or st is None:
+                        return handle, [], False, "empty_feed"
+                    return handle, [], False, f"http_{st}"
 
-                syn_requests += 1
-                entries, ok = await self.fetch_channel_syndication(acc)
+            syn_results = await asyncio.gather(
+                *[_fetch_syndication_for_account(i, acc) for i, acc in enumerate(unique_batch)],
+                return_exceptions=True,
+            )
+            for acc, res in zip(unique_batch, syn_results):
+                handle = str(acc.get("handle") or "").strip()
+                if isinstance(res, Exception):
+                    account_diagnostics[handle] = f"error({type(res).__name__})"
+                    had_degraded_account = True
+                    continue
+                _, entries, ok, diag = res
+                account_diagnostics[handle] = diag
+                if diag.startswith(("timeout", "http_429", "error")):
+                    had_degraded_account = True
                 if ok and entries:
-                    syndication_ok_handles.add(handle_key)
+                    syndication_ok_handles.add(handle.lower())
                     candidates.extend(entries)
 
-                if self.is_syndication_cooldown_active():
-                    logger.info("Syndication HTTP 429 cooldown tripped mid-cycle; stopping remaining syndication calls.")
-                    break
-
-        # TIER 2 — RSS bridges for batch accounts not satisfied by Tier 1
+        # TIER 2 — Bounded-concurrent RSS bridges for batch accounts not satisfied by Tier 1
         rss_targets = [
             acc
-            for acc in batch_accounts
+            for acc in unique_batch
             if str(acc.get("handle") or "").strip().lower() not in syndication_ok_handles
         ]
         if rss_targets and self._mirrors:
-            for acc in rss_targets:
+            rss_per_account_timeout = max(
+                per_account_timeout,
+                float(self._request_timeout) * min(2, len(self._mirrors)) + 1.0,
+            )
+
+            async def _fetch_rss_for_account(
+                acc: dict[str, Any]
+            ) -> tuple[str, list[dict[str, Any]], str]:
+                handle = str(acc.get("handle") or "").strip()
                 if self._cycle_requests_used >= self._max_requests_per_cycle:
-                    break
-                entries, _ = await self.fetch_channel_rss(acc)
+                    return handle, [], "budget_exhausted"
+                async with self._batch_semaphore:
+                    if self._cycle_requests_used >= self._max_requests_per_cycle:
+                        return handle, [], "budget_exhausted"
+                    try:
+                        entries, ok = await asyncio.wait_for(
+                            self.fetch_channel_rss(acc),
+                            timeout=rss_per_account_timeout,
+                        )
+                    except asyncio.TimeoutError:
+                        return handle, [], f"rss_timeout({rss_per_account_timeout:.1f}s)"
+                    except Exception as exc:
+                        return handle, [], f"rss_error({type(exc).__name__})"
+                    if entries:
+                        return handle, entries, f"rss_ok({len(entries)})"
+                    return handle, [], ("rss_empty" if ok else "rss_unavailable")
+
+            rss_results = await asyncio.gather(
+                *[_fetch_rss_for_account(acc) for acc in rss_targets],
+                return_exceptions=True,
+            )
+            for acc, res in zip(rss_targets, rss_results):
+                handle = str(acc.get("handle") or "").strip()
+                if isinstance(res, Exception):
+                    account_diagnostics[handle] = f"{account_diagnostics.get(handle, '')}+rss_error"
+                    had_degraded_account = True
+                    continue
+                _, entries, rdiag = res
+                prev_diag = account_diagnostics.get(handle, "")
+                account_diagnostics[handle] = f"{prev_diag}->{rdiag}" if prev_diag else rdiag
+                if rdiag.startswith(("rss_timeout", "rss_error")):
+                    had_degraded_account = True
                 candidates.extend(entries)
+
+        if account_diagnostics:
+            diag_summary = ", ".join(f"@{h}={d}" for h, d in account_diagnostics.items())
+            if had_degraded_account:
+                logger.warning(
+                    "X batch diagnostics (%d accounts, concurrency=%d): %s",
+                    len(unique_batch),
+                    self._batch_concurrency,
+                    diag_summary,
+                )
+            else:
+                logger.info(
+                    "X batch diagnostics (%d accounts, concurrency=%d): %s",
+                    len(unique_batch),
+                    self._batch_concurrency,
+                    diag_summary,
+                )
 
         # TIER 3 — Public Search Fallback (Google News RSS first, then DuckDuckGo secondary fallback)
         if not candidates and self._cycle_requests_used < self._max_requests_per_cycle:
             logger.info("X Tier 1/2 yielded 0 candidates; trying Tier 3 Google News RSS search fallback.")
-            gnews_hits = await self.fetch_google_news_rss_fallback(batch_accounts)
-            candidates.extend(gnews_hits)
+            try:
+                gnews_hits = await asyncio.wait_for(
+                    self.fetch_google_news_rss_fallback(unique_batch),
+                    timeout=max(8.0, per_account_timeout + 2.0),
+                )
+                candidates.extend(gnews_hits)
+            except asyncio.TimeoutError:
+                logger.warning("X Tier 3 Google News RSS fallback timed out cleanly.")
+            except Exception as exc:
+                logger.warning("X Tier 3 Google News RSS fallback failed cleanly: %s", exc)
 
         if not candidates:
             logger.info("Trying DuckDuckGo public X status fallback discovery.")
-            ddg_hits = await self._ddg_fallback_discover()
-            candidates.extend(ddg_hits[: self._max_fallback_results_per_cycle])
+            try:
+                ddg_hits = await asyncio.wait_for(
+                    self._ddg_fallback_discover(),
+                    timeout=8.0,
+                )
+                candidates.extend(ddg_hits[: self._max_fallback_results_per_cycle])
+            except asyncio.TimeoutError:
+                logger.warning("X Tier 3 DuckDuckGo fallback timed out cleanly.")
+            except Exception as exc:
+                logger.warning("X Tier 3 DuckDuckGo fallback failed cleanly: %s", exc)
 
         # Cross-tier canonical URL + status_id deduplication and early freshness check
         seen_status_ids: set[str] = set()
@@ -1198,11 +1321,25 @@ class XVideoSource(BaseSource):
 
         async def _resolve_candidate(cand: dict[str, Any]) -> Optional[dict[str, Any]]:
             # Always invoke 2-arg `_resolve_video_metadata` first so tests mocking it stay compatible.
-            vid_meta = await self._resolve_video_metadata(cand["handle"], cand["status_id"])
-            if isinstance(vid_meta, dict):
-                return vid_meta
-            if _allow_photo_for_candidate(cand):
-                return await self._resolve_media_metadata(cand["handle"], cand["status_id"], allow_photo=True)
+            try:
+                vid_meta = await asyncio.wait_for(
+                    self._resolve_video_metadata(cand["handle"], cand["status_id"]),
+                    timeout=per_account_timeout,
+                )
+                if isinstance(vid_meta, dict):
+                    return vid_meta
+                if _allow_photo_for_candidate(cand):
+                    return await asyncio.wait_for(
+                        self._resolve_media_metadata(cand["handle"], cand["status_id"], allow_photo=True),
+                        timeout=per_account_timeout,
+                    )
+            except asyncio.TimeoutError:
+                logger.warning(
+                    "X media metadata resolution timed out for @%s/%s (>%.1fs); continuing.",
+                    cand.get("handle"),
+                    cand.get("status_id"),
+                    per_account_timeout,
+                )
             return None
 
         meta_results = await asyncio.gather(

@@ -1588,9 +1588,20 @@ class NewsEngine:
             self._prepare_global_publish_guard(held)
             await self._pipeline._publish_immediately(held)
 
+    @staticmethod
+    def _get_source_fetch_timeout(source: BaseSource) -> float:
+        """Return per-source fetch timeout, giving `x_video` its dedicated higher ceiling."""
+        if (
+            getattr(source, "name", "") == "x_video"
+            or getattr(source, "source_type", "") == "x_video"
+            or isinstance(source, XVideoSource)
+        ):
+            return float(getattr(config, "X_VIDEO_SOURCE_TIMEOUT_SECONDS", 35.0) or 35.0)
+        return float(getattr(config, "SOURCE_FETCH_TIMEOUT_SECONDS", 10.0) or 0.0)
+
     async def _fetch_from_source(self, source: BaseSource) -> list[RawArticle]:
-        """Fetch articles from a single source with bounded concurrency and strict timeout."""
-        timeout_sec = float(getattr(config, "SOURCE_FETCH_TIMEOUT_SECONDS", 10.0) or 0.0)
+        """Fetch articles from a single source with bounded concurrency and dedicated timeout."""
+        timeout_sec = self._get_source_fetch_timeout(source)
         async with self._source_semaphore:
             try:
                 coro = source.fetch_articles()

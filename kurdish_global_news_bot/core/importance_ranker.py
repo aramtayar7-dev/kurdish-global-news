@@ -69,27 +69,58 @@ HIGH_KEYWORDS: list[str] = [
 ]
 
 KURDISTAN_PATTERN = re.compile(
-    r"(kurdistan|kurdish|kurds|erbil|hewler|sulaymaniyah|duhok|kirkuk|halabja|peshmerga|krg|"
-    r"rojava|qamishli|kobani|hasakah|\bsdf\b|diyarbakir|amed|bakur|rojhelat|sanandaj|mahabad|urmia|kermanshah|"
-    r"کوردستان|کورد|هەولێر|سلێمانی|دهۆک|کەرکوو?ک|هەڵەبجە|پێشمەرگە|ڕۆژئاوا|قامیشلۆ|کۆبانێ|حەسەکە|ئامەد|سنە|مەهاباد|ورمێ|کرماشان)",
+    r"(kurdistan|kurdish|kurds|\berbil\b|\bhewler\b|\bsulaymaniyah\b|\bslemani\b|\bduhok\b|\bkirkuk\b|\bhalabja\b|\bpeshmerga\b|\bkrg\b|"
+    r"\brojava\b|\bqamishli\b|\bkobani\b|\bkobane\b|\bhasakah\b|\bsdf\b|\bdiyarbakir\b|\bamed\b|\bbakur\b|\brojhelat\b|\bsanandaj\b|\bmahabad\b|\burmia\b|\bkermanshah\b|"
+    r"کوردستان|کوردی|کوردەکان|هەرێمی\s+کوردستان|حکوو?مەتی\s+هەرێمی\s+کوردستان|"
+    r"(?:باشوو?ر|باکوو?ر|[ڕر]ۆژئاوا|[ڕر]ۆژهەڵات)ی\s+کوردستان|"
+    r"کوردستانی\s+(?:باشوو?ر|باکوو?ر|[ڕر]ۆژئاوا|[ڕر]ۆژهەڵات)|"
+    r"هەولێر|سلێمانی|دهۆک|کەرکوو?ک|هەڵەبجە|پێشمەرگە|قامیشلۆ|کۆبانێ|حەسەکە|ئامەد|سنە|مەهاباد|ورمێ|کرماشان|"
+    r"إقليم\s+كردستان|كردستان|أربيل|السليمانية|دهوك|حلبجة|كركوك|البيشمركة)",
     re.IGNORECASE,
 )
 
 # Southern Kurdistan (Bashur) geographic, governmental, and security identifiers
+# Strictly requires explicit Kurdistan/Bashur entities — NEVER bare directional/generic
+# words like باشوور, ڕۆژئاوا, باکوور, ڕۆژهەڵات, هەرێم, فیدراڵی, ویلایەت, or مووچە.
 BASHUR_PATTERN = re.compile(
-    r"(erbil|hewler|sulaymaniyah|slemani|\bsuli\b|duhok|halabja|kirkuk|peshmerga|\bkrg\b|"
-    r"kurdistan region|iraqi kurdistan|south kurdistan|\bbashur\b(?!\s+(?:beirut|lebanon|gaza|israel|syria|iraq|iran|damascus|tehran|baghdad))|"
-    r"erbil[\s\-–]+baghdad|baghdad[\s\-–]+erbil|nechirvan|masrour|barzani|talabani|disputed areas?|article 140|"
-    r"هەولێر|سلێمانی|دهۆک|هەڵەبجە|کەرکوو?ک|پێشمەرگە|هەرێمی کوردستان|حکومەتی هەرێم|"
-    r"کوردستانی باشوور|باشووری کوردستان|باشوور(?!ی\s+(?:بەیروت|لوبنان|غەززە|ئیسرائیل|سوریا|عێراق|تاران|بەغدا|دیمەشق|ئەمریکا|یەمان|سودان|کەرتی|ئێران|تەورێز|کەناری))|"
-    r"بارزانی|تاڵەبانی|هەولێر و بەغدا|مووچە)",
+    r"(\berbil\b|\bhewler\b|\bsulaymaniyah\b|\bslemani\b|\bsuli\b|\bduhok\b|\bhalabja\b|\bkirkuk\b|\bpeshmerga\b|\bkrg\b|"
+    r"kurdistan\s+region|iraqi\s+kurdistan|south(?:ern)?\s+kurdistan|\bbashur\b(?!\s+(?:beirut|lebanon|gaza|israel|syria|iraq|iran|damascus|tehran|baghdad|somalia|sudan|yemen))|"
+    r"erbil[\s\-–]+baghdad|baghdad[\s\-–]+erbil|\bnechirvan\b|\bmasrour\b|\bbarzani\b|\btalabani\b|article\s+140|"
+    r"هەولێر|سلێمانی|دهۆک|هەڵەبجە|کەرکوو?ک|پێشمەرگە|هەرێمی\s+کوردستان|حکوو?مەتی\s+هەرێمی\s+کوردستان|"
+    r"کوردستانی\s+باشوو?ر|باشوو?ری\s+کوردستان|"
+    r"بارزانی|تاڵەبانی|هەولێر\s+و\s+بەغدا|زاخۆ|(?<![\u0621-\u064A\u0671-\u06D5])سۆران(?![\u0621-\u064A\u0671-\u06D5])|چەمچەماڵ|ڕانیە|قەڵادزێ|دەربەندیخان|"
+    r"أربيل|السليمانية|دهوك|حلبجة|كركوك|البيشمركة|إقليم\s+كردستان|حكومة\s+إقليم\s+كردستان)",
     re.IGNORECASE,
 )
 
 NON_BASHUR_KURDISTAN_PATTERN = re.compile(
-    r"(rojava|qamishli|kobani|hasakah|\bsdf\b|north and east syria|diyarbakir|amed|\bbakur\b|"
-    r"van turkey|dem party|rojhelat|sanandaj|mahabad|kermanshah|urmia|"
-    r"ڕۆژئاوا|قامیشلۆ|کۆبانێ|حەسەکە|باکوور|ئامەد|ڕۆژهەڵات|سنە|مەهاباد|ورمێ|کرماشان)",
+    r"(\brojava\b|\bqamishli\b|\bkobani\b|\bkobane\b|\bhasakah\b|\bsdf\b|north\s+and\s+east\s+syria|\bdiyarbakir\b|\bamed\b|\bbakur\b|"
+    r"van\s+turkey|dem\s+party|\brojhelat\b|\bsanandaj\b|\bmahabad\b|\bkermanshah\b|\burmia\b|"
+    r"(?:[ڕر]ۆژئاوا|باکوو?ر|[ڕر]ۆژهەڵات)ی\s+کوردستان|کوردستانی\s+(?:[ڕر]ۆژئاوا|باکوو?ر|[ڕر]ۆژهەڵات)|"
+    r"قامیشلۆ|کۆبانێ|حەسەکە|ئامەد|سنە|مەهاباد|ورمێ|کرماشان)",
+    re.IGNORECASE,
+)
+
+# Primary-location foreign countries outside Kurdistan: if the headline is explicitly about
+# one of these foreign countries and contains NO explicit Kurdistan entity in the headline,
+# the article must NEVER be classified as `kurdistan` or receive the Kurdistan badge/emoji.
+FOREIGN_PRIMARY_COUNTRY_PATTERN = re.compile(
+    r"(\bsomalia\b|\bsomali\b|\bmogadishu\b|\bbaidoa\b|\bsudan\b|\bsudanese\b|\bkhartoum\b|"
+    r"\byemen\b|\byemeni\b|\bsanaa\b|\bhouthi\b|\bukraine\b|\bukrainian\b|\bkyiv\b|\bkiev\b|"
+    r"\bgaza\b|\bpalestine\b|\bpalestinian\b|\blebanon\b|\blebanese\b|\bbeirut\b|"
+    r"\bafghanistan\b|\bafghan\b|\bkabul\b|\btaliban\b|\blibya\b|\blibyan\b|\btripoli\b|"
+    r"\begypt\b|\begyptian\b|\bcairo\b|\bethiopia\b|\bkenya\b|\bnigeria\b|\bcongo\b|\bmali\b|"
+    r"\bpakistan\b|\bindia\b|\bchina\b|\btaiwan\b|\bmyanmar\b|\bjapan\b|(?:north|south)\s+korea|"
+    r"\bfrance\b|\bgermany\b|\bbritain\b|\bspain\b|\bitaly\b|\bbrazil\b|\bmexico\b|\bvenezuela\b|"
+    r"\bsaudi\s+arabia\b|\bjordan\b|\bqatar\b|\boman\b|\bbahrain\b|\bkuwait\b|\buae\b|"
+    r"\btunisia\b|\balgeria\b|\bmorocco\b|"
+    r"سۆماڵ|مۆگادیشۆ|بەیدۆوا|باییداو|الصومال|مقديشو|بيدوا|"
+    r"سوو?دان|خەرتووم|السودان|یەمەن|سەنعا|اليمن|ئۆکرانیا|کیێڤ|أوكرانيا|"
+    r"غەززە|غزة|فەلەستین|فلسطين|لوبنان|بەیروت|لبنان|بيروت|"
+    r"ئەفغانستان|کابو[لڵ]|أفغانستان|لیبیا|میسر|قاهیرە|ئێتیۆپیا|ئەسیوپیا|کینیا|نایجیریا|کۆنگۆ|"
+    r"پاکستان|هیندستان|چین|تایوان|میانمار|ژاپۆن|کۆریای\s+(?:باشوو?ر|باکوو?ر)|"
+    r"فە[ڕر]ەنسا|ئەڵمانیا|بەریتانیا|ئیسپانیا|ئیتاڵیا|بەرازیل|مەکسیک|ڤەنزوێلا|"
+    r"سعوو?دیە|ئوردن|قەتەر|عومان|بەحرەین|کوێت|ئیمارات|تونس|جەزائیر|مەغریب)",
     re.IGNORECASE,
 )
 
@@ -110,8 +141,9 @@ POLITICS_WAR_PATTERN = re.compile(
     r"\btroops\b|\bsecurity\b|\bintelligence\b|\belection\b|\bparliament\b|\bgovernment\b|"
     r"\bcabinet\b|prime minister|\bpresident\b|(?:foreign|defense|interior)\s+ministry|\bdiplomac|\btreaty\b|\bsummit\b|"
     r"\bsanctions\b|\bcrisis\b|political|strategic|erbil[\s\-–]+baghdad|baghdad[\s\-–]+erbil|"
-    r"disputed area|article 140|budget dispute|شەڕ|سەربازی|هێرش|درۆن|موشەک|تۆپباران|"
-    r"پێشمەرگە|ئەمنی|ئاسایش|سیاسی|حکومەت|پەرلەمان|هەڵبژاردن|دیپلۆماسی|سەرۆک|وەزیران|قەیران|ململانێ)",
+    r"disputed area|article 140|budget dispute|شەڕ|سەربازی|هێرش|درۆن|موشەک|مووشەک|تۆپباران|"
+    r"تێکهەڵچوون|پێکدادان|کوژرا|بریندار|هێزەکان|"
+    r"پێشمەرگە|ئەمنی|ئاسایش|سیاسی|حکومەت|حکوومەت|پەرلەمان|هەڵبژاردن|دیپلۆماسی|سەرۆک|وەزیران|قەیران|ململانێ)",
     re.IGNORECASE,
 )
 
@@ -262,8 +294,8 @@ _ECONOMY_TOPIC_RE = re.compile(
     re.IGNORECASE,
 )
 _MILITARY_TOPIC_RE = re.compile(
-    r"(\bwar\b|\bmilitary\b|\bairstrike|\bmissile|\bdrone|\bdefense|\btroops|\bshelling|\battack|"
-    r"شەڕ|سەربازی|هێرش|درۆن|موشەک|بۆردومان|ئەمنی)",
+    r"(\bwar\b|\bmilitary\b|\bairstrike|\bmissile|\bdrone|\bdefense|\btroops|\bshelling|\battack|\bclash(?:es|ed)?\b|\bkilled\b|\bwounded\b|"
+    r"شەڕ|سەربازی|هێرش|درۆن|موشەک|مووشەک|بۆردومان|ئەمنی|تێکهەڵچوون|پێکدادان|کوژرا|بریندار)",
     re.IGNORECASE,
 )
 _CYBER_TOPIC_RE = re.compile(
@@ -451,13 +483,39 @@ def is_multi_story_roundup(article: Article) -> bool:
     return False
 
 
+def _clean_article_headline_text(article: Article) -> str:
+    """Return stripped original + translated headline text (without outlet datelines/brands)."""
+    orig = _OUTLET_BRAND_STRIP_RE.sub(" ", strip_news_dateline(getattr(article, "original_title", "") or ""))
+    tr = _OUTLET_BRAND_STRIP_RE.sub(" ", strip_news_dateline(getattr(article, "translated_title", "") or ""))
+    return re.sub(r"\s+", " ", f"{orig} {tr}").strip()
+
+
+def _is_foreign_headline_without_kurdistan(article: Article) -> bool:
+    """
+    Primary-location guard: return True when the headline explicitly targets a foreign
+    country (e.g. Somalia / سۆماڵ, Sudan, Yemen, Ukraine, etc.) and contains NO explicit
+    Kurdistan entity in the headline.
+    """
+    headline = _clean_article_headline_text(article)
+    if not headline:
+        return False
+    return bool(
+        FOREIGN_PRIMARY_COUNTRY_PATTERN.search(headline)
+        and not KURDISTAN_PATTERN.search(headline)
+    )
+
+
 def is_genuine_kurdistan_event(article: Article) -> bool:
     """
-    Return True ONLY when stripped event text directly involves Kurdish
-    territories, governments, or forces (never merely datelines, outlet name, or foreign ISIS trials).
+    Return True ONLY when stripped event text directly involves explicit Kurdish
+    territories, governments, or forces (never merely datelines, outlet name, bare directional
+    terms like باشوور/ڕۆژئاوا/باکوور/ڕۆژهەڵات, or foreign-country stories like Somalia).
     Non-Kurdish Syrian locations (Tartous, Latakia, Damascus, etc.) are strictly excluded unless
     the event genuinely involves Kurdish territories, institutions, or forces.
     """
+    if _is_foreign_headline_without_kurdistan(article):
+        return False
+
     clean_text = clean_article_event_text(article)
     if not clean_text:
         return False
@@ -1040,9 +1098,11 @@ def is_bashur_article(article: Article) -> bool:
     Strictly identify Southern Kurdistan (Bashur) events directly involving Erbil,
     Sulaymaniyah, Duhok, Halabja, Kirkuk, KRG, Peshmerga, or Erbil-Baghdad relations.
     Strips leading agency datelines and never relies on publisher name, raw region tag,
-    or foreign ISIS mentions.
+    bare directional terms, or foreign-country stories.
     """
     if check_blocked_topic(article) is not None:
+        return False
+    if _is_foreign_headline_without_kurdistan(article):
         return False
 
     clean_text = clean_article_event_text(article)
@@ -1064,7 +1124,10 @@ def is_politics_or_war(article: Article) -> bool:
         "diplomacy & international relations",
     }:
         return True
-    text = f"{article.original_title or ''} {article.original_summary or ''}"
+    text = (
+        f"{article.original_title or ''} {article.original_summary or ''} "
+        f"{getattr(article, 'translated_title', '') or ''} {getattr(article, 'translated_summary', '') or ''}"
+    )
     return bool(POLITICS_WAR_PATTERN.search(text))
 
 

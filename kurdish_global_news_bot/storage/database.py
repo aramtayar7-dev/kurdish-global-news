@@ -7,10 +7,13 @@ Async SQLite database layer with connection pooling, migrations, and CRUD operat
 from __future__ import annotations
 
 import asyncio
+import errno
 import hashlib
 import json
 import logging
+import os
 import shutil
+import tempfile
 import uuid
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
@@ -87,21 +90,103 @@ def get_kurdistan_date_str(dt: Optional[datetime] = None) -> str:
     return ref.astimezone(KURDISTAN_TZ).strftime("%Y-%m-%d")
 
 
+def _is_serverless_readonly_env() -> bool:
+    """Return True when running in a read-only serverless environment like Vercel or AWS Lambda."""
+    return bool(
+        os.getenv("VERCEL")
+        or os.getenv("VERCEL_ENV")
+        or os.getenv("AWS_LAMBDA_FUNCTION_NAME")
+    )
+
+
+def _build_temp_sqlite_path(db_path: str | Path) -> Path:
+    """Build a writable temporary SQLite path under the system temp directory (`/tmp` on Linux/Vercel)."""
+    filename = Path(str(db_path)).name or "news_bot.db"
+    if not filename or filename in (".", "..", ":memory:"):
+        filename = "news_bot.db"
+    return Path(tempfile.gettempdir()) / "kurdish_global_news_bot" / filename
+
+
+def _is_under_temp_dir(path: Path) -> bool:
+    try:
+        temp_root = Path(tempfile.gettempdir()).resolve()
+        resolved = path.resolve()
+        return resolved == temp_root or temp_root in resolved.parents
+    except Exception:
+        return str(path).startswith("/tmp/")
+
+
 class Database:
     """Async SQLite database manager."""
 
     def __init__(self, db_path: str = DATABASE_PATH) -> None:
-        self.db_path = db_path
+        self.db_path = str(db_path)
         self._connection: Optional[aiosqlite.Connection] = None
         self._lock = asyncio.Lock()
+        self._used_temp_fallback: bool = False
 
     async def connect(self) -> None:
-        """Open database connection and initialize schema."""
-        Path(self.db_path).parent.mkdir(parents=True, exist_ok=True)
-        self._connection = await aiosqlite.connect(
-            self.db_path,
-            timeout=30.0,
-        )
+        """Open database connection and initialize schema (with read-only serverless /tmp fallback)."""
+        target_path_str = str(self.db_path)
+        if target_path_str != ":memory:":
+            target_path = Path(target_path_str)
+            if _is_serverless_readonly_env() and not _is_under_temp_dir(target_path):
+                fallback_path = _build_temp_sqlite_path(target_path)
+                logger.warning(
+                    "Read-only serverless environment detected; redirecting SQLite path %s -> %s",
+                    target_path_str,
+                    fallback_path,
+                )
+                target_path = fallback_path
+                self.db_path = str(target_path)
+                self._used_temp_fallback = True
+
+            try:
+                target_path.parent.mkdir(parents=True, exist_ok=True)
+            except OSError as exc:
+                if exc.errno in (errno.EROFS, errno.EACCES, errno.EPERM) and not _is_under_temp_dir(target_path):
+                    fallback_path = _build_temp_sqlite_path(target_path)
+                    logger.warning(
+                        "Read-only filesystem for SQLite path %s (errno=%s); falling back to %s",
+                        target_path_str,
+                        exc.errno,
+                        fallback_path,
+                    )
+                    fallback_path.parent.mkdir(parents=True, exist_ok=True)
+                    target_path = fallback_path
+                    self.db_path = str(target_path)
+                    self._used_temp_fallback = True
+                else:
+                    raise
+
+        try:
+            self._connection = await aiosqlite.connect(
+                self.db_path,
+                timeout=30.0,
+            )
+        except OSError as exc:
+            if (
+                self.db_path != ":memory:"
+                and exc.errno in (errno.EROFS, errno.EACCES, errno.EPERM)
+                and not self._used_temp_fallback
+            ):
+                fallback_path = _build_temp_sqlite_path(self.db_path)
+                logger.warning(
+                    "Read-only filesystem on SQLite open %s (errno=%s); falling back to %s",
+                    self.db_path,
+                    exc.errno,
+                    fallback_path,
+                )
+                fallback_path.parent.mkdir(parents=True, exist_ok=True)
+                self.db_path = str(fallback_path)
+                self._used_temp_fallback = True
+                self._connection = await aiosqlite.connect(
+                    self.db_path,
+                    timeout=30.0,
+                )
+            else:
+                raise
+
         self._connection.row_factory = aiosqlite.Row
         await self._connection.execute("PRAGMA journal_mode=WAL")
         await self._connection.execute("PRAGMA busy_timeout=10000")
