@@ -904,20 +904,24 @@ class NewsEngine:
                 clean.append(art)
                 continue
 
+            art_url = getattr(art, "original_url", "") or ""
             is_official = is_official_media_source(
                 getattr(art, "source_name", "") or "",
-                getattr(art, "original_url", "") or "",
+                art_url,
             )
-            is_x = is_x_source_url(getattr(art, "original_url", "") or "")
+            is_x = is_x_source_url(art_url)
+            from core.pipeline import _is_verified_telegram_dispatch
+
+            is_verified_tg = _is_verified_telegram_dispatch(art_url)
             text_hint = (
                 f"{getattr(art, 'original_title', '') or ''} "
                 f"{getattr(art, 'original_summary', '') or ''} "
-                f"{getattr(art, 'original_url', '') or ''}"
+                f"{art_url}"
             )
             ctx_token = _WATERMARK_POLICY_CTX.set(
                 {
-                    "is_official_media": is_official,
-                    "check_watermarks": bool(is_x or not is_official),
+                    "is_official_media": bool(is_official or is_verified_tg),
+                    "check_watermarks": bool(is_x or is_verified_tg or not is_official),
                     "text_hint": text_hint,
                 }
             )

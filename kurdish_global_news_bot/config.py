@@ -208,7 +208,46 @@ def _load_gemini_keys() -> list[str]:
 GEMINI_API_KEYS: list[str] = _load_gemini_keys()
 GEMINI_API_KEY: str = ",".join(GEMINI_API_KEYS)
 ENABLE_GEMINI_PROOFREAD: bool = _bool(os.getenv("ENABLE_GEMINI_PROOFREAD"), True)
-GEMINI_MODEL: str = os.getenv("GEMINI_MODEL", "gemini-2.5-flash").strip() or "gemini-2.5-flash"
+DEFAULT_GEMINI_MODEL: str = "gemini-3.8-flash"
+GEMINI_FALLBACK_MODEL: str = (
+    os.getenv("GEMINI_FALLBACK_MODEL", "gemini-3.5-flash-lite").strip()
+    or "gemini-3.5-flash-lite"
+)
+GEMINI_SUPPORTED_MODELS: tuple[str, ...] = (
+    "gemini-3.8-flash",
+    "gemini-3.5-flash-lite",
+)
+_DEPRECATED_GEMINI_MODEL_UPGRADES: dict[str, str] = {
+    "gemini-2.5-flash": DEFAULT_GEMINI_MODEL,
+    "gemini-2.5-flash-preview": DEFAULT_GEMINI_MODEL,
+    "gemini-2.5-flash-lite": "gemini-3.5-flash-lite",
+    "gemini-2.0-flash": DEFAULT_GEMINI_MODEL,
+    "gemini-2.0-flash-lite": "gemini-3.5-flash-lite",
+    "gemini-1.5-flash": DEFAULT_GEMINI_MODEL,
+    "gemini-1.5-pro": DEFAULT_GEMINI_MODEL,
+}
+
+
+def resolve_gemini_model_name(
+    raw_model: str | None,
+    default: str = DEFAULT_GEMINI_MODEL,
+) -> str:
+    """Normalize Gemini model ID and auto-upgrade retired 1.5/2.0/2.5 defaults to 3.8/3.5."""
+    cleaned = (raw_model or "").strip()
+    if not cleaned:
+        return default
+    upgraded = _DEPRECATED_GEMINI_MODEL_UPGRADES.get(cleaned.lower())
+    if upgraded:
+        logging.getLogger("config").warning(
+            "Upgrading deprecated Gemini model '%s' -> '%s' to prevent HTTP 404.",
+            cleaned,
+            upgraded,
+        )
+        return upgraded
+    return cleaned
+
+
+GEMINI_MODEL: str = resolve_gemini_model_name(os.getenv("GEMINI_MODEL"), DEFAULT_GEMINI_MODEL)
 MAX_GEMINI_CANDIDATES_PER_CYCLE: int = _int(os.getenv("MAX_GEMINI_CANDIDATES_PER_CYCLE"), 25)
 GEMINI_RANK_BATCH_SIZE: int = max(1, min(15, _int(os.getenv("GEMINI_RANK_BATCH_SIZE"), 12)))
 GEMINI_KEY_COOLDOWN_SECONDS: float = _float(os.getenv("GEMINI_KEY_COOLDOWN_SECONDS"), 60.0)
@@ -249,18 +288,31 @@ OPENROUTER_APP_TITLE: str = os.getenv(
 ).strip()
 
 # Priority-ordered Central Kurdish (Sorani)-capable free models on OpenRouter
+# Retired `:free` tags returning HTTP 404 are excluded; `openrouter/free` dynamically routes to active free models.
+_STALE_OPENROUTER_FREE_MODELS: frozenset[str] = frozenset({
+    "deepseek/deepseek-chat-v3-0324:free",
+    "qwen/qwen3-235b-a22b:free",
+    "deepseek/deepseek-r1:free",
+    "google/gemini-2.0-flash-exp:free",
+})
 _DEFAULT_OPENROUTER_MODELS: list[str] = [
     "google/gemma-3-27b-it:free",
     "meta-llama/llama-3.3-70b-instruct:free",
-    "deepseek/deepseek-chat-v3-0324:free",
-    "qwen/qwen3-235b-a22b:free",
     "openrouter/free",
 ]
 
 _raw_or_models = os.getenv("OPENROUTER_MODELS", "")
-OPENROUTER_KURDISH_FREE_MODELS: list[str] = [
-    m.strip() for m in _raw_or_models.split(",") if m.strip()
-] if _raw_or_models.strip() else _DEFAULT_OPENROUTER_MODELS
+if _raw_or_models.strip():
+    _parsed_or_models = [
+        m.strip()
+        for m in _raw_or_models.split(",")
+        if m.strip() and m.strip() not in _STALE_OPENROUTER_FREE_MODELS
+    ]
+    if "openrouter/free" not in _parsed_or_models:
+        _parsed_or_models.append("openrouter/free")
+    OPENROUTER_KURDISH_FREE_MODELS: list[str] = _parsed_or_models or list(_DEFAULT_OPENROUTER_MODELS)
+else:
+    OPENROUTER_KURDISH_FREE_MODELS = list(_DEFAULT_OPENROUTER_MODELS)
 
 # Optional Groq Support
 GROQ_API_KEY: str = os.getenv("GROQ_API_KEY", "").strip()
@@ -273,7 +325,12 @@ LLM_TRANSLATOR_ENABLED: bool = _bool(os.getenv("LLM_TRANSLATOR_ENABLED"), True)
 LLM_PROVIDER: str = os.getenv("LLM_PROVIDER", "auto").strip().lower() or "auto"
 LLM_API_KEY: str = os.getenv("LLM_API_KEY", "").strip()
 LLM_BASE_URL: str = os.getenv("LLM_BASE_URL", "").strip()
-LLM_MODEL: str = os.getenv("LLM_MODEL", "").strip() or GEMINI_MODEL
+_raw_llm_model = os.getenv("LLM_MODEL", "").strip()
+LLM_MODEL: str = (
+    (_raw_llm_model or GEMINI_MODEL)
+    if LLM_BASE_URL
+    else resolve_gemini_model_name(_raw_llm_model, GEMINI_MODEL)
+)
 LLM_TRANSLATOR_TIMEOUT_SECONDS: float = max(
     3.0, min(120.0, _float(os.getenv("LLM_TRANSLATOR_TIMEOUT_SECONDS"), 20.0))
 )
@@ -340,6 +397,7 @@ MAX_ARTICLE_AGE_HOURS: float = float(os.getenv("MAX_ARTICLE_AGE_HOURS", "3.0"))
 MAX_ARTICLE_AGE_MINUTES: int = _int(os.getenv("MAX_ARTICLE_AGE_MINUTES"), 30)
 MIN_ARTICLE_DETAIL_CHARS: int = max(55, _int(os.getenv("MIN_ARTICLE_DETAIL_CHARS"), 160))
 TELEGRAM_MIN_ARTICLE_DETAIL_CHARS: int = max(30, _int(os.getenv("TELEGRAM_MIN_ARTICLE_DETAIL_CHARS"), 55))
+TELEGRAM_VIDEO_MIN_DETAIL_CHARS: int = max(20, _int(os.getenv("TELEGRAM_VIDEO_MIN_DETAIL_CHARS"), 30))
 DEDUP_WINDOW_HOURS: int = _int(os.getenv("DEDUP_WINDOW_HOURS"), 12)
 DEDUP_HISTORY_HOURS: int = _int(os.getenv("DEDUP_HISTORY_HOURS"), 72)
 
@@ -748,19 +806,78 @@ RSS_FEEDS: list[dict[str, object]] = [
 ]
 
 # ═══════════════════════════════════════════════════
-# Public Telegram News Channels (https://t.me/s/{username})
+# Public Telegram News & Video Channels (https://t.me/s/{username})
 # Note: Rudaw is fetched exclusively via web/RSS/search (not delayed Telegram reposts).
+# Extra channels can be appended via TELEGRAM_EXTRA_CHANNELS (comma-separated usernames or JSON list).
 # ═══════════════════════════════════════════════════
-TELEGRAM_SOURCE_CHANNELS: list[dict[str, str]] = [
+_DEFAULT_TELEGRAM_SOURCE_CHANNELS: list[dict[str, str]] = [
     # Official International / Middle East Tier-1 Breaking Wire (Arabic — lang="ar", credibility_tier=1)
     {"username": "AjaNews", "name": "Al Jazeera", "region_hint": "middle_east", "lang": "ar", "credibility_tier": "1", "source_group": "aljazeera"},
     # Southern Kurdistan (Sorani Kurdish — lang="ckb", credibility_tier=2)
     {"username": "Kurdistan24news", "name": "Kurdistan24", "region_hint": "kurdistan_bashur", "lang": "ckb", "credibility_tier": "2", "source_group": "kurdistan24"},
     {"username": "nrttvofficial", "name": "NRT", "region_hint": "kurdistan_bashur", "lang": "ckb", "credibility_tier": "2", "source_group": "nrt"},
-    # Neutral Conflict / OSINT (English — credibility_tier=2)
+    # Video-Rich Public Breaking News & OSINT Channels (direct <video src="..."> MP4 feeds on t.me/s/...)
+    {"username": "clashreport", "name": "Clash Report", "region_hint": "middle_east", "lang": "en", "credibility_tier": "2", "source_group": "clashreport"},
+    {"username": "TRTWorld", "name": "TRT World", "region_hint": "middle_east", "lang": "en", "credibility_tier": "2", "source_group": "trtworld"},
+    {"username": "OSINTdefender", "name": "OSINTdefender", "region_hint": "middle_east", "lang": "en", "credibility_tier": "2", "source_group": "osintdefender"},
+    {"username": "Middle_East_Spectator", "name": "Middle East Spectator", "region_hint": "middle_east", "lang": "en", "credibility_tier": "2", "source_group": "mespectator"},
+    {"username": "rnintel", "name": "Rerum Novarum Intel", "region_hint": "middle_east", "lang": "en", "credibility_tier": "2", "source_group": "rnintel"},
     {"username": "liveuamap", "name": "Liveuamap", "region_hint": "global", "lang": "en", "credibility_tier": "2", "source_group": "liveuamap"},
-    {"username": "ClashReport", "name": "Clash Report", "region_hint": "global", "lang": "en", "credibility_tier": "2", "source_group": "clashreport"},
 ]
+
+
+def _load_telegram_source_channels() -> list[dict[str, str]]:
+    """Build active public Telegram channel roster, merging optional TELEGRAM_EXTRA_CHANNELS."""
+    import json as _json
+
+    channels = [dict(ch) for ch in _DEFAULT_TELEGRAM_SOURCE_CHANNELS]
+    seen = {ch["username"].strip().lstrip("@").lower() for ch in channels}
+    raw_extra = os.getenv("TELEGRAM_EXTRA_CHANNELS", "").strip()
+    if not raw_extra:
+        return channels
+
+    if raw_extra.startswith("["):
+        try:
+            parsed = _json.loads(raw_extra)
+            if isinstance(parsed, list):
+                for entry in parsed:
+                    if isinstance(entry, dict) and entry.get("username"):
+                        uname = str(entry["username"]).strip().lstrip("@")
+                        if uname and uname.lower() not in seen:
+                            seen.add(uname.lower())
+                            channels.append(
+                                {
+                                    "username": uname,
+                                    "name": str(entry.get("name") or uname).strip(),
+                                    "region_hint": str(entry.get("region_hint") or "middle_east").strip(),
+                                    "lang": str(entry.get("lang") or "en").strip(),
+                                    "credibility_tier": str(entry.get("credibility_tier") or "2").strip(),
+                                    "source_group": str(entry.get("source_group") or uname.lower()).strip(),
+                                }
+                            )
+                return channels
+        except Exception:
+            pass
+
+    for token in raw_extra.split(","):
+        uname = token.strip().lstrip("@")
+        if not uname or uname.lower() in seen:
+            continue
+        seen.add(uname.lower())
+        channels.append(
+            {
+                "username": uname,
+                "name": uname,
+                "region_hint": "middle_east",
+                "lang": "en",
+                "credibility_tier": "2",
+                "source_group": uname.lower(),
+            }
+        )
+    return channels
+
+
+TELEGRAM_SOURCE_CHANNELS: list[dict[str, str]] = _load_telegram_source_channels()
 
 # ═══════════════════════════════════════════════════
 # Source Verification & Dominance Caps
@@ -802,6 +919,12 @@ SOURCE_CREDIBILITY: dict[str, float] = {
     "space.com": 0.75,
     "liveuamap": 0.82,
     "clash report": 0.80,
+    "clashreport": 0.80,
+    "trt world": 0.86,
+    "trtworld": 0.86,
+    "middle east spectator": 0.78,
+    "rerum novarum intel": 0.78,
+    "rnintel": 0.78,
     "rawafid": 0.76,
     "aurora intel": 0.80,
     "osinttechnical": 0.80,

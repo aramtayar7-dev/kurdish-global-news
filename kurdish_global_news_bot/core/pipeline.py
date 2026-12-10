@@ -622,11 +622,13 @@ class ArticlePipeline:
                 article.image_url = og_image
 
         is_verified_tg = _is_verified_telegram_dispatch(article.original_url)
-        min_detail_len = (
-            int(getattr(config, "TELEGRAM_MIN_ARTICLE_DETAIL_CHARS", 55))
-            if is_verified_tg
-            else int(getattr(config, "MIN_ARTICLE_DETAIL_CHARS", 160))
-        )
+        has_tg_video = bool(is_verified_tg and getattr(article, "video_url", None))
+        if has_tg_video:
+            min_detail_len = int(getattr(config, "TELEGRAM_VIDEO_MIN_DETAIL_CHARS", 30))
+        elif is_verified_tg:
+            min_detail_len = int(getattr(config, "TELEGRAM_MIN_ARTICLE_DETAIL_CHARS", 55))
+        else:
+            min_detail_len = int(getattr(config, "MIN_ARTICLE_DETAIL_CHARS", 160))
         max_detail_similarity = 101.0 if is_verified_tg else 70.0
 
         if full_text and len(full_text) >= min_detail_len:

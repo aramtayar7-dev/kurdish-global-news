@@ -832,6 +832,33 @@ class QuotaBalancer:
                     _admit(art, bucket_name)
                     taken += 1
 
+        # Pass 1b: When X video discovery is empty/short (e.g., HTTP 429 on GitHub Actions IPs),
+        # backfill unfilled video slots from eligible public Telegram / web candidates that carry `video_url`
+        # before filling remaining slots with text-only stories.
+        unfilled_x_video_slots = max(0, int(mix.get("x", 0)) - len(picked_by_bucket["x"]))
+        if unfilled_x_video_slots > 0 and len(selected) < effective_limit:
+            video_backfill_pool = sorted(
+                [
+                    a
+                    for a in unique_candidates
+                    if id(a) not in selected_ids and bool(getattr(a, "video_url", None))
+                ],
+                key=lambda a: (
+                    0 if classify_topic_bucket(a) == "politics_war" else 1,
+                    0 if (bashur_selected_count < bashur_budget and is_bashur_article(a)) else 1,
+                    0 if _get_region(a) != "global" else 1,
+                    get_source_priority_rank(getattr(a, "source_name", "") or ""),
+                    *article_selection_sort_key(a),
+                ),
+            )
+            taken_video_backfill = 0
+            for art in video_backfill_pool:
+                if taken_video_backfill >= unfilled_x_video_slots or len(selected) >= effective_limit:
+                    break
+                if _can_admit(art, allow_tier12_scarcity_overflow=False):
+                    _admit(art, get_source_bucket(art))
+                    taken_video_backfill += 1
+
         # Pass 2: Graceful backfill from remaining highest-priority unique items across all buckets
         # (Strictly rejects global candidates if global cap reached or max_global_in_batch == 0; never pads!)
         if len(selected) < effective_limit:

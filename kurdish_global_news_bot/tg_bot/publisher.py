@@ -360,20 +360,30 @@ class TelegramPublisher:
             branded_video_path = str(pre_branded)
             article._prepared_branded_video_path = None  # type: ignore[attr-defined]
         else:
+            art_url = getattr(article, "original_url", "") or ""
             is_official = is_official_media_source(
                 getattr(article, "source_name", "") or "",
-                getattr(article, "original_url", "") or "",
+                art_url,
             )
-            is_x = is_x_source_url(getattr(article, "original_url", "") or "")
+            is_x = is_x_source_url(art_url)
+            try:
+                from urllib.parse import urlparse as _urlparse
+                from processing.validator import ArticleValidator as _AV
+
+                _p = _urlparse(art_url.strip())
+                _dom = (_p.netloc or "").split(":")[0].lower().removeprefix("www.")
+                is_verified_tg = _AV._is_configured_telegram_post_url(_dom, _p.path or "")
+            except Exception:
+                is_verified_tg = False
             text_hint = (
                 f"{getattr(article, 'original_title', '') or ''} "
                 f"{getattr(article, 'original_summary', '') or ''} "
-                f"{getattr(article, 'original_url', '') or ''}"
+                f"{art_url}"
             )
             ctx_token = _WATERMARK_POLICY_CTX.set(
                 {
-                    "is_official_media": is_official,
-                    "check_watermarks": bool(is_x or not is_official),
+                    "is_official_media": bool(is_official or is_verified_tg),
+                    "check_watermarks": bool(is_x or is_verified_tg or not is_official),
                     "text_hint": text_hint,
                 }
             )

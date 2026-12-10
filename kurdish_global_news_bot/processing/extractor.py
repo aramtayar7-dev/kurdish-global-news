@@ -177,6 +177,16 @@ class ArticleExtractor:
             logger.debug("Skipping unsafe or non-public scrape URL: %s", str(url)[:80])
             return None, None
 
+        # Skip redundant web-page scraping on Telegram public post URLs (`t.me/...`):
+        # full message text & media are already extracted directly from `t.me/s/{channel}`,
+        # and `t.me/{channel}/{id}` HTML without `?embed=1` only contains Telegram promo UI.
+        try:
+            host_check = (urlparse(url.strip()).hostname or "").lower().removeprefix("www.")
+            if host_check in {"t.me", "telegram.me", "telegram.dog"}:
+                return None, None
+        except Exception:
+            pass
+
         timeout = aiohttp.ClientTimeout(total=10.0)
         current_url = url.strip()
         final_url = current_url

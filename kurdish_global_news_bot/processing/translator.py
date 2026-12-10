@@ -2,7 +2,7 @@
 Kurdish Global News Bot — Gemini Primary Translation & Kurdish Editorial Engine
 
 Single-Pass Gemini Primary Pipeline:
-  - Tier 1: Gemini AI (gemini-2.5-flash with multi-key rotation & HTTP 429 exponential backoff)
+  - Tier 1: Gemini AI (gemini-3.8-flash with gemini-3.5-flash-lite fallback, multi-key rotation & HTTP 429 exponential backoff)
             Performs Translation + Summarization + Journalistic Editing (or Native Kurdish Rewrite)
             in ONE high-quality JSON call (`max_tokens=800`).
   - Tier 2 (Safety Net ONLY if all Gemini keys fail): Keyless Google Translate `ckb` via aiohttp.
@@ -21,10 +21,13 @@ import aiohttp
 
 import config
 from config import (
+    DEFAULT_GEMINI_MODEL,
     ENABLE_TRANSLATION_FALLBACK,
     GEMINI_API_KEY,
+    GEMINI_FALLBACK_MODEL,
     GEMINI_MODEL,
     REQUEST_TIMEOUT,
+    resolve_gemini_model_name,
 )
 from core.url_security import sanitize_untrusted_prompt_text
 from processing.gemini_client import GEMINI_API_BASE_URL, GeminiAPIError, GeminiClient
@@ -581,9 +584,9 @@ def _validate_article_pair(
 # ═══════════════════════════════════════════════════════════
 class GeminiTranslationProvider(TranslationProvider):
     """
-    Tier 1 Primary Engine: Gemini (`gemini-2.5-flash`) with multi-key rotation,
-    strict timeouts, glossary enforcement, post-translation validation, and
-    1x stricter-prompt retry on broken output.
+    Tier 1 Primary Engine: Gemini (`gemini-3.8-flash`, with `gemini-3.5-flash-lite` fast fallback)
+    with multi-key rotation, strict timeouts, glossary enforcement, post-translation validation,
+    and 1x stricter-prompt retry on broken output.
     """
 
     def __init__(
@@ -1371,7 +1374,11 @@ class TranslationEngine:
         resolved_gemini_model = (
             gemini_model
             if gemini_model is not None
-            else (eff_llm_model if (not use_openai_primary and llm_model is not None) else GEMINI_MODEL)
+            else (
+                resolve_gemini_model_name(eff_llm_model, config.GEMINI_MODEL)
+                if (not use_openai_primary and llm_model is not None)
+                else resolve_gemini_model_name(getattr(config, "GEMINI_MODEL", DEFAULT_GEMINI_MODEL), DEFAULT_GEMINI_MODEL)
+            )
         )
 
         self._gemini_provider = GeminiTranslationProvider(

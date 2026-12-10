@@ -56,7 +56,9 @@ def test_openrouter_config_defaults():
     """Verify default Kurdish-capable free models list and priority order."""
     assert "google/gemma-3-27b-it:free" in config.OPENROUTER_KURDISH_FREE_MODELS
     assert "meta-llama/llama-3.3-70b-instruct:free" in config.OPENROUTER_KURDISH_FREE_MODELS
-    assert "deepseek/deepseek-chat-v3-0324:free" in config.OPENROUTER_KURDISH_FREE_MODELS
+    assert "openrouter/free" in config.OPENROUTER_KURDISH_FREE_MODELS
+    assert "deepseek/deepseek-chat-v3-0324:free" not in config.OPENROUTER_KURDISH_FREE_MODELS
+    assert "qwen/qwen3-235b-a22b:free" not in config.OPENROUTER_KURDISH_FREE_MODELS
     # Gemma 3 is first priority for Kurdish Sorani quality
     assert config.OPENROUTER_KURDISH_FREE_MODELS[0] == "google/gemma-3-27b-it:free"
     assert config.OPENROUTER_BASE_URL == "https://openrouter.ai/api/v1/chat/completions"

@@ -77,6 +77,24 @@ _DOWNLOAD_HEADERS = {
     ),
     "Accept": "video/mp4,video/*;q=0.9,*/*;q=0.8",
 }
+_TELEGRAM_VIDEO_CDN_DOMAINS: tuple[str, ...] = (
+    "t.me",
+    "telesco.pe",
+    "telegram-cdn.org",
+    "cdn-telegram.org",
+    "telegram.org",
+)
+
+
+def _is_telegram_video_cdn_url(url: str) -> bool:
+    """Return True if URL points to Telegram public web / CDN hosts requiring `Referer: https://t.me/`."""
+    try:
+        host = (urlparse((url or "").strip()).hostname or "").strip().lower().rstrip(".")
+    except Exception:
+        return False
+    if not host:
+        return False
+    return any(host == dom or host.endswith(f".{dom}") for dom in _TELEGRAM_VIDEO_CDN_DOMAINS)
 
 _ALLOWED_VIDEO_EXTENSIONS = {".mp4", ".mov", ".m4v", ".webm"}
 
@@ -309,7 +327,11 @@ async def _download_video_to_temp(
                     logger.warning("Unsafe video redirect URL rejected: %s", current_url[:90])
                     return None
 
-                async with session.get(current_url, allow_redirects=False) as resp:
+                req_headers = dict(_DOWNLOAD_HEADERS)
+                if _is_telegram_video_cdn_url(current_url):
+                    req_headers["Referer"] = "https://t.me/"
+
+                async with session.get(current_url, headers=req_headers, allow_redirects=False) as resp:
                     if is_redirect_status(resp.status):
                         if hop >= _MAX_VIDEO_REDIRECTS:
                             logger.warning("Video download exceeded max redirects: %s", video_url[:90])
@@ -325,6 +347,15 @@ async def _download_video_to_temp(
 
                     if resp.status != 200:
                         logger.warning("Video download returned HTTP %d: %s", resp.status, current_url[:90])
+                        return None
+
+                    content_type = (resp.headers.get("Content-Type") or "").lower()
+                    if content_type.startswith("text/html"):
+                        logger.warning(
+                            "Video download returned HTML instead of media (%s): %s",
+                            content_type[:40],
+                            current_url[:90],
+                        )
                         return None
 
                     content_length = resp.headers.get("Content-Length")

@@ -21,8 +21,10 @@ from typing import Any, Optional
 import aiohttp
 
 from config import (
+    DEFAULT_GEMINI_MODEL,
     ENABLE_OPENROUTER_FALLBACK,
     GEMINI_API_KEY,
+    GEMINI_FALLBACK_MODEL,
     GEMINI_KEY_COOLDOWN_SECONDS,
     GEMINI_MODEL,
     GEMINI_QUOTA_COOLDOWN_SECONDS,
@@ -103,11 +105,15 @@ class GeminiClient:
         quota_cooldown_seconds: Optional[float] = None,
         pacing_delay: Optional[float] = None,
         timeout_seconds: Optional[float] = None,
+        fallback_model: Optional[str] = None,
     ) -> None:
         raw_key = GEMINI_API_KEY if api_key is None else api_key
         self._api_keys = _parse_api_keys(raw_key)
 
-        self._model = (GEMINI_MODEL if model is None else model).strip() or "gemini-2.5-flash"
+        self._model = (GEMINI_MODEL if model is None else model).strip() or DEFAULT_GEMINI_MODEL
+        self._fallback_model = (
+            GEMINI_FALLBACK_MODEL if fallback_model is None else fallback_model
+        ).strip()
         self._session = session
         self._semaphore = semaphore
         self._timeout_seconds: Optional[float] = (
@@ -176,6 +182,19 @@ class GeminiClient:
     @property
     def model(self) -> str:
         return self._model
+
+    @property
+    def fallback_model(self) -> str:
+        return self._fallback_model
+
+    def _build_model_chain(self) -> list[str]:
+        """Return ordered Gemini models to attempt on HTTP 404 model-not-found responses."""
+        chain: list[str] = []
+        for candidate in (self._model, DEFAULT_GEMINI_MODEL, self._fallback_model):
+            clean = (candidate or "").strip()
+            if clean and clean not in chain:
+                chain.append(clean)
+        return chain or [DEFAULT_GEMINI_MODEL]
 
     @property
     def current_key(self) -> str:
@@ -336,26 +355,59 @@ class GeminiClient:
                     logger.warning("OpenRouter fallback failed after Gemini 429 cooldown: %s", _redact_error(str(exc))[:180])
             raise GeminiQuotaExhaustedError("All Gemini API keys are cooling down after HTTP 429.")
 
-        generation_config: dict[str, Any] = {
-            "temperature": temperature,
-            "maxOutputTokens": max_tokens,
-            "responseMimeType": "application/json",
-        }
-        if "2.5" in self._model:
-            generation_config["thinkingConfig"] = {"thinkingBudget": 0}
+        def _build_payload_for_model(target_model: str) -> dict[str, Any]:
+            gen_cfg: dict[str, Any] = {
+                "temperature": temperature,
+                "maxOutputTokens": max_tokens,
+                "responseMimeType": "application/json",
+            }
+            if "2.5" in target_model:
+                gen_cfg["thinkingConfig"] = {"thinkingBudget": 0}
+            return {
+                "systemInstruction": {"parts": [{"text": resolved_system_prompt}]},
+                "contents": [{"role": "user", "parts": [{"text": user_content}]}],
+                "generationConfig": gen_cfg,
+            }
 
-        payload = {
-            "systemInstruction": {"parts": [{"text": resolved_system_prompt}]},
-            "contents": [{"role": "user", "parts": [{"text": user_content}]}],
-            "generationConfig": generation_config,
-        }
-        endpoint = f"{GEMINI_API_BASE_URL}/{self._model}:generateContent"
+        model_chain = self._build_model_chain()
+
+        async def _run_across_models() -> dict[str, Any]:
+            last_404_err: Optional[GeminiAPIError] = None
+            for idx, active_model in enumerate(model_chain):
+                endpoint = f"{GEMINI_API_BASE_URL}/{active_model}:generateContent"
+                payload = _build_payload_for_model(active_model)
+                try:
+                    result = await self._execute_with_retries(endpoint, payload)
+                    if idx > 0 and self._model != active_model:
+                        logger.info(
+                            "Gemini fast fallback model '%s' succeeded after '%s' returned HTTP 404; "
+                            "promoting '%s' for remaining requests.",
+                            active_model,
+                            self._model,
+                            active_model,
+                        )
+                        self._model = active_model
+                    return result
+                except GeminiAPIError as err:
+                    if "HTTP 404" in str(err) and idx < len(model_chain) - 1:
+                        next_model = model_chain[idx + 1]
+                        logger.warning(
+                            "Gemini model '%s' returned HTTP 404; falling back to '%s'...",
+                            active_model,
+                            next_model,
+                        )
+                        last_404_err = err
+                        continue
+                    raise
+            if last_404_err is not None:
+                raise last_404_err
+            raise GeminiAPIError("No Gemini models available.")
 
         try:
             if self._semaphore is not None:
                 async with self._semaphore:
-                    return await self._execute_with_retries(endpoint, payload)
-            return await self._execute_with_retries(endpoint, payload)
+                    return await _run_across_models()
+            return await _run_across_models()
         except (GeminiQuotaExhaustedError, GeminiAPIError) as gemini_err:
             if openrouter := self._get_openrouter_client():
                 logger.info(

@@ -993,6 +993,21 @@ def select_top_candidates_for_gemini(
             selected.append(art)
             selected_ids.add(id(art))
 
+    # When X returns 0 videos (e.g., HTTP 429 on CI datacenter IPs), reserve unfilled video
+    # candidate slots from public Telegram / RSS articles carrying a direct `video_url`.
+    x_reserve_target = max(int(mix.get("x", 0)), 3)
+    x_reserved = len(by_bucket.get("x", [])[:x_reserve_target])
+    missing_video_reserves = max(0, x_reserve_target - x_reserved)
+    if missing_video_reserves > 0 and len(selected) < max_candidates:
+        taken_vids = 0
+        for art in ordered:
+            if taken_vids >= missing_video_reserves or len(selected) >= max_candidates:
+                break
+            if id(art) not in selected_ids and bool(getattr(art, "video_url", None)):
+                selected.append(art)
+                selected_ids.add(id(art))
+                taken_vids += 1
+
     for art in ordered:
         if len(selected) >= max_candidates:
             break

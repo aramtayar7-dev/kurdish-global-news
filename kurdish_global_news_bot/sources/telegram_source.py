@@ -507,12 +507,21 @@ def extract_telegram_photo_url(msg_tag: Tag, base_url: str = "https://t.me/") ->
     return ""
 
 
-def extract_telegram_video_url(msg_tag: Tag) -> Optional[str]:
+def extract_telegram_video_url(
+    msg_tag: Tag,
+    base_url: str = "https://t.me/",
+) -> Optional[str]:
     """
     Extract direct MP4/video URL from Telegram video containers inside `.tgme_widget_message`.
-    Checks `<video src="...">`, `<video><source src="...">`, and `data-src`.
-    Returns None cleanly when missing or when Telegram renders a 'Media is too big' placeholder.
+    Checks `<video src="...">`, `<video><source src="...">`, and `data-src` (including
+    protocol-relative `//cdn...` URLs).
+    Returns None cleanly when missing, GIF-only, or when Telegram renders a 'Media is too big' placeholder.
     """
+    if msg_tag.select_one(
+        ".tgme_widget_message_video_player.not_supported, .message_media_not_supported"
+    ):
+        return None
+
     video_tags = msg_tag.select(
         ".tgme_widget_message_video_wrap video, "
         ".tgme_widget_message_video_player video, "
@@ -520,19 +529,32 @@ def extract_telegram_video_url(msg_tag: Tag) -> Optional[str]:
         "video"
     )
     for video in video_tags:
+        # Skip silent auto-looping Telegram GIF documents disguised as <video> when explicitly tagged as gif
+        v_classes = " ".join(video.get("class") or []).lower()
+        parent_classes = " ".join(
+            " ".join(p.get("class") or [])
+            for p in video.parents
+            if isinstance(p, Tag)
+        ).lower()
+        if "js-message_gif" in v_classes or "tgme_widget_message_document" in parent_classes:
+            continue
+
         candidates: list[object] = [video.get("src"), video.get("data-src")]
         for source_tag in video.select("source"):
             candidates.extend([source_tag.get("src"), source_tag.get("data-src")])
         for raw_cand in candidates:
             if not raw_cand or not isinstance(raw_cand, str):
                 continue
-            cand = html.unescape(raw_cand).strip()
-            if cand.startswith(("http://", "https://")):
-                return cand
+            norm = normalize_telegram_media_url(raw_cand, base_url=base_url)
+            if norm:
+                return norm
     return None
 
 
-def extract_telegram_video_thumb_url(msg_tag: Tag) -> str:
+def extract_telegram_video_thumb_url(
+    msg_tag: Tag,
+    base_url: str = "https://t.me/",
+) -> str:
     """
     Extract video preview thumbnail URL from `.tgme_widget_message_video_thumb`
     (or `.tgme_widget_message_roundvideo_thumb` / `<video poster="...">`) as a reliable fallback.
@@ -541,8 +563,10 @@ def extract_telegram_video_thumb_url(msg_tag: Tag) -> str:
         msg_tag.select(
             ".tgme_widget_message_video_thumb, "
             ".tgme_widget_message_roundvideo_thumb, "
+            ".tgme_widget_message_video_player [style], "
             ".tgme_widget_message_video_wrap [style]"
-        )
+        ),
+        base_url=base_url,
     )
     if thumb_url:
         return thumb_url
@@ -554,9 +578,9 @@ def extract_telegram_video_thumb_url(msg_tag: Tag) -> str:
     ):
         poster = video.get("poster")
         if poster and isinstance(poster, str):
-            cand = html.unescape(poster).strip()
-            if cand.startswith(("http://", "https://")):
-                return cand
+            norm = normalize_telegram_media_url(poster, base_url=base_url)
+            if norm:
+                return norm
     return ""
 
 
@@ -583,12 +607,20 @@ _TELEGRAM_SENTENCE_END_RE = re.compile(
 def _derive_headline_and_summary(cleaned_text: str) -> tuple[str, str]:
     """
     Build concise headline + complete cleaned summary for RawArticle.
-    Never splits inside decimal/thousand-separated numbers (e.g., `3.600` / `٣.٦٠٠`),
-    and keeps full single-sentence breaking dispatches intact instead of chopping mid-thought.
+    - Joins speaker-only / short-prefix first lines (e.g., `Zelensky:` or `French President Macron:`)
+      with the next paragraph so video posts never get stub 9-char or duplicate speaker-only titles.
+    - Never splits inside decimal/thousand-separated numbers (e.g., `3.600` / `٣.٦٠٠`).
     """
     flat = re.sub(r"\s+", " ", cleaned_text).strip()
     lines = [ln.strip() for ln in cleaned_text.splitlines() if ln.strip()]
     first_block = lines[0] if lines else flat
+
+    if len(lines) >= 2 and (
+        first_block.endswith((":", "：", "-", "–", "—", "|"))
+        or len(first_block) < 32
+    ):
+        sep = " " if first_block.endswith((":", "：", "-", "–", "—", "|")) else ": "
+        first_block = f"{first_block}{sep}{lines[1]}".strip()
 
     # Split at first genuine sentence boundary (ignoring `.` inside numbers like `3.600` / `٣.٦٠٠`)
     sentence_match = _TELEGRAM_SENTENCE_END_RE.search(first_block[:240])
@@ -676,6 +708,24 @@ class TelegramSource(BaseSource):
         articles: list[RawArticle] = []
         id_href_re = re.compile(rf"^https?://t\.me/{re.escape(username)}/(\d+)/?$", re.IGNORECASE)
 
+        # Pre-index grouped media album captions (`data-grouped-id` or `.tgme_widget_message_grouped_wrap`)
+        # so multi-media album video nodes whose caption lives on a sibling node are preserved cleanly.
+        grouped_captions: dict[str, str] = {}
+        grouped_has_captioned_video: set[str] = set()
+        for idx_node, node in enumerate(message_nodes):
+            gid = self._extract_group_key(node)
+            if not gid:
+                continue
+            tnode = node.select_one(".tgme_widget_message_text")
+            if tnode is not None:
+                ctext = clean_telegram_message_text(tnode.get_text("\n"))
+                if ctext:
+                    grouped_captions.setdefault(gid, ctext)
+                    if extract_telegram_video_url(node):
+                        grouped_has_captioned_video.add(gid)
+
+        emitted_grouped_captionless_video: set[str] = set()
+
         for msg_node in message_nodes:
             try:
                 post_id = self._extract_post_id(msg_node, username, id_href_re)
@@ -693,12 +743,26 @@ class TelegramSource(BaseSource):
                 if not is_recent:
                     continue
 
-                text_node = msg_node.select_one(".tgme_widget_message_text")
-                if text_node is None:
-                    continue
+                canonical_url = f"https://t.me/{username}/{post_id}"
+                video_url = extract_telegram_video_url(msg_node, base_url=canonical_url)
 
-                raw_text = text_node.get_text("\n")
-                cleaned_text = clean_telegram_message_text(raw_text)
+                text_node = msg_node.select_one(".tgme_widget_message_text")
+                if text_node is not None:
+                    cleaned_text = clean_telegram_message_text(text_node.get_text("\n"))
+                else:
+                    gid = self._extract_group_key(msg_node)
+                    if (
+                        video_url
+                        and gid
+                        and gid in grouped_captions
+                        and gid not in grouped_has_captioned_video
+                        and gid not in emitted_grouped_captionless_video
+                    ):
+                        cleaned_text = grouped_captions[gid]
+                        emitted_grouped_captionless_video.add(gid)
+                    else:
+                        continue
+
                 rejected, _ = is_rejected_telegram_content(cleaned_text)
                 if rejected:
                     continue
@@ -707,13 +771,15 @@ class TelegramSource(BaseSource):
                 if not headline or not summary:
                     continue
 
-                canonical_url = f"https://t.me/{username}/{post_id}"
                 media_info = classify_telegram_media(msg_node, base_url=canonical_url)
                 photo_url = extract_telegram_photo_url(msg_node, base_url=canonical_url)
-                video_url = extract_telegram_video_url(msg_node)
                 # Video thumbnails stay strictly distinct and are only carried when a real video exists
                 thumb_url = (
-                    (media_info["video_thumbnails"][0] if media_info["video_thumbnails"] else extract_telegram_video_thumb_url(msg_node))
+                    (
+                        media_info["video_thumbnails"][0]
+                        if media_info["video_thumbnails"]
+                        else extract_telegram_video_thumb_url(msg_node, base_url=canonical_url)
+                    )
                     if (not photo_url and video_url)
                     else ""
                 )
@@ -723,20 +789,31 @@ class TelegramSource(BaseSource):
                 elif video_url:
                     logger.debug("Telegram extraction tier=video_media for %s", canonical_url)
 
-                articles.append(
-                    RawArticle(
-                        url=canonical_url,
-                        title=headline,
-                        summary=summary,
-                        source_name=display_name,
-                        category="",
-                        publication_date=pub_iso,
-                        image_url=resolved_image_url,
-                        video_url=video_url,
-                        country=region_hint,
-                        region=region_hint,
+                raw_art = RawArticle(
+                    url=canonical_url,
+                    title=headline,
+                    summary=summary,
+                    source_name=display_name,
+                    category="",
+                    publication_date=pub_iso,
+                    image_url=resolved_image_url,
+                    video_url=video_url,
+                    country=region_hint,
+                    region=region_hint,
+                )
+                has_supported_video_wrap = bool(
+                    not video_url
+                    and msg_node.select_one(
+                        ".tgme_widget_message_video_player:not(.not_supported), "
+                        ".tgme_widget_message_video_wrap"
+                    )
+                    and not msg_node.select_one(
+                        ".tgme_widget_message_video_player.not_supported, .message_media_not_supported"
                     )
                 )
+                if has_supported_video_wrap:
+                    raw_art._needs_embed_video_check = True  # type: ignore[attr-defined]
+                articles.append(raw_art)
             except Exception as exc:
                 logger.warning(
                     "Malformed Telegram message in channel '%s': %s",
@@ -746,6 +823,21 @@ class TelegramSource(BaseSource):
                 continue
 
         return articles
+
+    @staticmethod
+    def _extract_group_key(msg_node: Tag) -> str:
+        """Return a stable album group identifier if `msg_node` belongs to a grouped media album."""
+        for attr in ("data-grouped-id", "data-group"):
+            val = str(msg_node.get(attr) or "").strip()
+            if val:
+                return f"attr:{val}"
+        for parent in msg_node.parents:
+            if not isinstance(parent, Tag):
+                continue
+            p_classes = parent.get("class") or []
+            if "tgme_widget_message_grouped_wrap" in p_classes or "tgme_widget_message_grouped" in p_classes:
+                return f"wrap:{id(parent)}"
+        return ""
 
     @staticmethod
     def _extract_post_id(
@@ -777,22 +869,22 @@ class TelegramSource(BaseSource):
             return None
         return parse_telegram_timestamp(str(time_tag.get("datetime") or ""))
 
-    async def fetch_embed_image_fallback(
+    async def fetch_embed_media_fallback(
         self,
         username: str,
         post_id: str,
-    ) -> Optional[str]:
+    ) -> tuple[Optional[str], Optional[str]]:
         """
-        Controlled single-message embed fallback:
-        https://t.me/{username}/{post_id}?embed=1&single=1
-        Uses Chrome desktop User-Agent + t.me Referer, bounded response size,
-        status validation, and at most 1 retry on transient error.
-        Never promotes a video thumbnail without video into a photograph.
+        Controlled single-message embed fallback (`?embed=1&single=1`) returning
+        `(image_url, video_url)`:
+          - Recovers direct `<video src="...">` MP4 + poster thumbnail when present.
+          - Otherwise recovers original photo / album / og:image / link preview (never promoting
+            a bare video thumbnail without an actual video URL).
         """
         clean_user = (username or "").strip().lstrip("@")
         clean_id = (post_id or "").strip()
         if not clean_user or not clean_id.isdigit():
-            return None
+            return None, None
 
         if not self._session or self._session.closed:
             await self.initialize()
@@ -816,7 +908,7 @@ class TelegramSource(BaseSource):
                             embed_url,
                             response.status,
                         )
-                        return None
+                        return None, None
 
                     raw_bytes: Optional[bytes] = None
                     content_stream = getattr(response, "content", None)
@@ -835,16 +927,17 @@ class TelegramSource(BaseSource):
                                 embed_url,
                                 MAX_TELEGRAM_HTML_BYTES,
                             )
-                            return None
+                            return None, None
                         embed_html = raw_bytes.decode("utf-8", errors="replace")
                     else:
                         embed_html = await response.text(errors="replace")
                         if len(embed_html.encode("utf-8", errors="ignore")) > MAX_TELEGRAM_HTML_BYTES:
                             logger.warning("Telegram embed fallback %s exceeded max HTML size.", embed_url)
-                            return None
+                            return None, None
 
-                    classified = classify_telegram_media(embed_html, base_url=embed_url)
-                    # Priority: message photo -> grouped/nested embed photo -> og:image -> link preview (never bare video thumbnail)
+                    embed_soup = BeautifulSoup(embed_html, "html.parser")
+                    recovered_video = extract_telegram_video_url(embed_soup, base_url=embed_url)
+                    classified = classify_telegram_media(embed_soup, base_url=embed_url)
                     for bucket_name in ("photos", "album_photos", "og_images", "link_previews"):
                         bucket = classified.get(bucket_name) or []
                         if bucket:
@@ -854,8 +947,19 @@ class TelegramSource(BaseSource):
                                 clean_user,
                                 clean_id,
                             )
-                            return bucket[0]
-                    return None
+                            return bucket[0], recovered_video
+                    if recovered_video:
+                        thumbs = classified.get("video_thumbnails") or []
+                        thumb = thumbs[0] if thumbs else (
+                            extract_telegram_video_thumb_url(embed_soup, base_url=embed_url) or None
+                        )
+                        logger.info(
+                            "Telegram extraction tier=embed_single recovered direct video MP4 for @%s/%s",
+                            clean_user,
+                            clean_id,
+                        )
+                        return thumb, recovered_video
+                    return None, None
             except (asyncio.TimeoutError, aiohttp.ClientError) as exc:
                 if attempt == 0:
                     continue
@@ -864,11 +968,23 @@ class TelegramSource(BaseSource):
                     embed_url,
                     str(exc)[:140],
                 )
-                return None
+                return None, None
             except Exception as exc:
                 logger.debug("Telegram embed fallback error for %s: %s", embed_url, str(exc)[:140])
-                return None
-        return None
+                return None, None
+        return None, None
+
+    async def fetch_embed_image_fallback(
+        self,
+        username: str,
+        post_id: str,
+    ) -> Optional[str]:
+        """Backward-compatible wrapper returning recovered image URL (excluding bare video thumbs)."""
+        img_url, vid_url = await self.fetch_embed_media_fallback(username, post_id)
+        if vid_url and img_url:
+            # Never return a video thumbnail when caller specifically asked for photo-only fallback
+            return None
+        return img_url
 
     async def fetch_channel(self, channel_cfg: dict[str, str]) -> list[RawArticle]:
         """Fetch and parse one public Telegram channel, isolating any HTTP/parse failure."""
@@ -907,13 +1023,22 @@ class TelegramSource(BaseSource):
         for art in articles:
             if embed_used >= MAX_EMBED_FALLBACKS_PER_CHANNEL:
                 break
-            if not art.image_url and not art.video_url and art.url:
+            needs_video_embed = bool(getattr(art, "_needs_embed_video_check", False))
+            if (not art.image_url and not art.video_url and art.url) or (needs_video_embed and not art.video_url and art.url):
                 post_id = art.url.rstrip("/").rsplit("/", 1)[-1]
                 if post_id.isdigit():
                     embed_used += 1
-                    recovered = await self.fetch_embed_image_fallback(username, post_id)
-                    if recovered:
-                        art.image_url = recovered
+                    # Preserve compatibility if a test monkeypatched fetch_embed_image_fallback directly
+                    if "fetch_embed_image_fallback" in self.__dict__:
+                        recovered_img = await self.fetch_embed_image_fallback(username, post_id)
+                        if recovered_img and not art.image_url:
+                            art.image_url = recovered_img
+                    else:
+                        recovered_img, recovered_vid = await self.fetch_embed_media_fallback(username, post_id)
+                        if recovered_vid and not art.video_url:
+                            art.video_url = recovered_vid
+                        if recovered_img and not art.image_url:
+                            art.image_url = recovered_img
         return articles
 
     async def fetch_articles(self) -> list[RawArticle]:

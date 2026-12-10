@@ -71,7 +71,7 @@ class TestGeminiTranslationProvider:
         assert summary == payload_data["summary"]
         mock_session.post.assert_called_once()
         call_args, call_kwargs = mock_session.post.call_args
-        assert "gemini-2.5-flash" in call_args[0]
+        assert "gemini-3.8-flash" in call_args[0]
         assert call_kwargs["headers"]["x-goog-api-key"] == "gem_test_123"
         assert call_kwargs["json"]["generationConfig"]["maxOutputTokens"] == 800
         assert call_kwargs["json"]["systemInstruction"]["parts"][0]["text"] == GEMINI_TRANSLATION_SYSTEM_PROMPT

@@ -33,6 +33,7 @@ from rapidfuzz import fuzz
 
 import config
 from core.importance_ranker import is_strict_breaking
+from processing.content_formatter import strip_leading_breaking_prefix
 from storage.database import Database
 from storage.models import Article
 from storage.utils import (
@@ -70,21 +71,38 @@ _STOPWORDS: set[str] = {
     "في", "فی", "من", "على", "علی", "إلى", "الى", "الی", "عن", "مع", "بعد", "قبل", "بين", "بین",
     "أن", "ان", "إن", "الذي", "الذی", "التي", "التی", "هذا", "هذه", "عاجل", "خلال", "حول", "بشان",
     "افادت", "اعلنت", "قالت", "اکدت", "اكدت",
-    # Sorani Kurdish stopwords + frequent journalistic auxiliaries
-    "لە", "بۆ", "کە", "بە", "و", "ئەم", "ئەو", "لەسەر", "لەلایەن", "ڕایگەیاند", "دەڵێت",
+    # Sorani Kurdish stopwords + frequent journalistic auxiliaries & generic breaking/role terms
+    "لە", "بۆ", "کە", "بە", "و", "ئەم", "ئەو", "لەسەر", "لەلایەن", "ڕایگەیاند", "رایگەیاند", "دەڵێت",
     "ئاشکرای", "کرد", "بوو", "هەیە", "دەکات", "دەبێت", "لەگەڵ", "دوای", "پێش",
     "ئەمڕۆ", "دوێنێ", "هەروەها", "بەڵام", "یان", "چونکە", "ئەوە", "ئەوەی", "تێیدا",
     "بەهۆی", "سەبارەت", "ئاشکرا", "کردەوە", "بوون", "نییە", "بێ",
+    "بەپەلە", "بەپەلەی", "بهپهله", "عاجل", "فوری", "urgent",
+    "نوێنەر", "نوێنەری", "نوێنەران", "نوێنەرانی", "نوێنەرێک", "نوێنەرێکی",
+    "سەرۆک", "سەرۆکی", "سەرۆکایەتی",
+    "وەزیر", "وەزیری", "وەزیران", "وەزیرانی", "وەزارەت", "وەزارەتی",
+    "بەرپرس", "بەرپرسی", "بەرپرسێک", "بەرپرسێکی", "بەرپرسان", "بەرپرسانی",
+    "سەرچاوە", "سەرچاوەی", "سەرچاوەیەک", "سەرچاوەیەکی", "سەرچاوەکان", "سەرچاوەکانی",
+    "مراسل", "مراسلی", "پەیامنێر", "پەیامنێری", "گوتەبێژ", "گوتەبێژی", "وتەبێژ", "وتەبێژی",
 }
 
 _SORANI_STOPWORDS: set[str] = {
-    "لە", "بۆ", "کە", "بە", "و", "ئەم", "ئەو", "لەسەر", "لەلایەن", "ڕایگەیاند",
+    "لە", "بۆ", "کە", "بە", "و", "ئەم", "ئەو", "لەسەر", "لەلایەن", "ڕایگەیاند", "رایگەیاند",
     "دەڵێت", "ئاشکرای", "کرد", "بوو", "هەیە", "دەکات", "دەبێت", "لەگەڵ", "دوای",
-    "پێش", "ئەمڕۆ", "دوێنێ", "هەروەها", "بەڵام", "یان", "چونکە", "ئەوەی", "تێیدا",
+    "پێش", "ئەمڕۆ", "دوێنێ", "هەروەها", "بەڵام", "یان", "چونکە", "ئەوە", "ئەوەی", "تێیدا",
     "بەهۆی", "سەبارەت", "ئاشکرا", "کردەوە", "بوون", "نییە", "بێ", "لەم", "بەو",
     "لەلای", "لەنێوان", "بەپێی", "پاش", "دەکرێت", "کراوە", "دەبن", "هەواڵ", "زانیاری",
     "نوێ", "نوێی", "زمانی", "کوردی", "سۆرانی", "پوختە", "پوختەی", "بڵاوکردنەوە",
-    "بڵاوکرایەوە", "بڵاوی", "ڕاپۆرت", "ڕاپۆرتی", "ڕاپۆرتێکی", "ئەنجامدرا", "لێدوان",
+    "بڵاوکرایەوە", "بڵاوی", "ڕاپۆرت", "راپۆرت", "ڕاپۆرتی", "راپۆرتی", "ڕاپۆرتێکی", "راپۆرتێکی",
+    "ئەنجامدرا", "لێدوان",
+    # Breaking markers & generic news/diplomatic/official role stopwords (never count as specific entities)
+    "بەپەلە", "بەپەلەی", "بهپهله", "عاجل", "فوری", "breaking", "urgent",
+    "نوێنەر", "نوێنەری", "نوێنەران", "نوێنەرانی", "نوێنەرێک", "نوێنەرێکی",
+    "سەرۆک", "سەرۆکی", "سەرۆکایەتی",
+    "وەزیر", "وەزیری", "وەزیران", "وەزیرانی", "وەزارەت", "وەزارەتی",
+    "بەرپرس", "بەرپرسی", "بەرپرسێک", "بەرپرسێکی", "بەرپرسان", "بەرپرسانی",
+    "سەرچاوە", "سەرچاوەی", "سەرچاوەیەک", "سەرچاوەیەکی", "سەرچاوەکان", "سەرچاوەکانی",
+    "مراسل", "مراسلی", "پەیامنێر", "پەیامنێری", "گوتەبێژ", "گوتەبێژی", "وتەبێژ", "وتەبێژی",
+    "من", "تۆ", "ئێمە", "ئێوە", "ئەوان", "دەزانم", "دەزانێت", "وتی", "گوتی", "وتیشی", "گوتیشی",
 }
 
 # Broad actors/locations/titles that MUST NOT by themselves merge unrelated stories
@@ -96,10 +114,17 @@ _BROAD_CONTEXT_TOKENS: set[str] = {
     "government", "military", "army", "forces", "official", "officials", "minister",
     "ministry", "president", "leader", "leaders", "cabinet", "talks", "meeting", "news",
     "region", "regional", "security", "report", "statement", "updates", "international",
+    "representative", "envoy", "spokesperson", "correspondent", "source", "sources", "breaking",
     "هەولێر", "بەغدا", "کوردستان", "هەرێم", "هەرێمی", "عێراق", "ئێران", "تاران",
     "ئیسرائیل", "ئەمریکا", "واشنتن", "سووریا", "تورکیا", "ڕووسیا", "رووسیا", "ئۆکرانیا",
-    "حکوومەت", "حکومەت", "حکومەتی", "وەزارەتی", "سەرۆک", "سەرۆکی", "ترەمپ", "بایدن",
-    "نەتەنیاهۆ", "سوپا", "سوپای", "هێز", "هێزەکان", "هێزەکانی", "بەرپرس", "بەرپرسان",
+    "حکوومەت", "حکومەت", "حکومەتی", "وەزارەت", "وەزارەتی", "وەزیر", "وەزیری",
+    "سەرۆک", "سەرۆکی", "ترەمپ", "بایدن",
+    "نەتەنیاهۆ", "سوپا", "سوپای", "هێز", "هێزەکان", "هێزەکانی",
+    "بەرپرس", "بەرپرسی", "بەرپرسێک", "بەرپرسان", "بەرپرسانی",
+    "نوێنەر", "نوێنەری", "نوێنەران", "نوێنەرانی",
+    "سەرچاوە", "سەرچاوەی", "سەرچاوەیەک", "سەرچاوەکان", "سەرچاوەکانی",
+    "مراسل", "پەیامنێر", "پەیامنێری", "گوتەبێژ", "گوتەبێژی", "وتەبێژ", "وتەبێژی",
+    "بەپەلە", "بەپەلەی", "بهپهله", "عاجل",
     "کۆبوونەوە", "دۆخ", "دۆخی", "ناوچە", "ناوچەکە", "ئەمنی", "جیهان", "کەناڵدا", "هەواڵی",
 }
 
@@ -288,9 +313,32 @@ def _normalize_unicode_text(text: str) -> str:
     return normalize_arabic_kurdish_text(text)
 
 
+_EXTRA_DEDUP_BREAKING_PREFIX_RE = re.compile(
+    r"^\s*(?:بهپهله|فوری|بەپەلە|عاجل|breaking(?:\s+news)?|urgent|live)\s*(?:[|:：\-–—•]+|\s+)",
+    re.IGNORECASE,
+)
+
+
+def strip_breaking_prefix_for_dedup(text: str) -> str:
+    """
+    Strip all leading breaking-news prefixes (`🔴`, `بەپەلە |`, `عاجل |`, `BREAKING:`, etc.)
+    before computing title similarity or Sorani deduplication tokens/fuzz scores.
+    """
+    if not text:
+        return ""
+    work = strip_leading_breaking_prefix(text)
+    for _ in range(4):
+        updated = _EXTRA_DEDUP_BREAKING_PREFIX_RE.sub("", work).strip()
+        updated = strip_leading_breaking_prefix(updated)
+        if updated == work:
+            break
+        work = updated
+    return work
+
+
 def _normalize_for_match(text: str) -> str:
-    """Lowercase and normalize Arabic/Kurdish variants + strip punctuation for fast title similarity."""
-    return normalize_arabic_kurdish_text(text)
+    """Lowercase, strip leading breaking prefixes, and normalize Arabic/Kurdish variants for title similarity."""
+    return normalize_arabic_kurdish_text(strip_breaking_prefix_for_dedup(text))
 
 
 def _stem_token(tok: str) -> str:
@@ -309,7 +357,7 @@ def _stem_token(tok: str) -> str:
 
 
 def _tokenize_content(text: str, extra_stopwords: Optional[set[str]] = None) -> set[str]:
-    norm = _normalize_unicode_text(text)
+    norm = _normalize_unicode_text(strip_breaking_prefix_for_dedup(text))
     stops = _STOPWORDS if extra_stopwords is None else (_STOPWORDS | extra_stopwords)
     tokens: set[str] = set()
     for raw in norm.split():
@@ -322,8 +370,8 @@ def _tokenize_content(text: str, extra_stopwords: Optional[set[str]] = None) -> 
 
 
 def _tokenize_sorani(text: str) -> set[str]:
-    """Tokenize Sorani Kurdish text stripped of high-frequency Kurdish stopwords."""
-    norm = normalize_arabic_kurdish_text(text)
+    """Tokenize Sorani Kurdish text stripped of breaking prefixes and generic Kurdish stopwords."""
+    norm = normalize_arabic_kurdish_text(strip_breaking_prefix_for_dedup(text))
     tokens: set[str] = set()
     for raw in norm.split():
         if raw in _SORANI_STOPWORDS or raw in _STOPWORDS or len(raw) <= 2:
@@ -1291,14 +1339,17 @@ class SemanticDeduplicator:
                 )
             ]
             if thread_posts:
-                cand_ku_title = normalize_arabic_kurdish_text(article.translated_title or "")
-                cand_ku_sum = normalize_arabic_kurdish_text((article.translated_summary or "")[:320])
-                cand_nums = _extract_numbers(f"{article.translated_title or ''} {article.translated_summary or ''}")
+                cand_clean_t = strip_breaking_prefix_for_dedup(article.translated_title or "")
+                cand_clean_s = strip_breaking_prefix_for_dedup((article.translated_summary or "")[:320])
+                cand_ku_title = normalize_arabic_kurdish_text(cand_clean_t)
+                cand_ku_sum = normalize_arabic_kurdish_text(cand_clean_s)
+                cand_nums = _extract_numbers(f"{cand_clean_t} {cand_clean_s}")
                 cand_markers, _ = _extract_material_markers(f"{cand_ku_title} {cand_ku_sum}")
-                cand_tokens = _tokenize_sorani(f"{article.translated_title or ''} {article.translated_summary or ''}")
+                cand_tokens = _tokenize_sorani(f"{cand_clean_t} {cand_clean_s}")
 
                 prior_sorani_text = " ".join(
-                    f"{p.get('translated_title') or ''} {p.get('translated_summary') or ''}"
+                    f"{strip_breaking_prefix_for_dedup(p.get('translated_title') or '')} "
+                    f"{strip_breaking_prefix_for_dedup(p.get('translated_summary') or '')}"
                     for p in thread_posts
                 )
                 prior_nums = _extract_numbers(prior_sorani_text)
@@ -1306,11 +1357,13 @@ class SemanticDeduplicator:
                 has_sorani_delta = bool((cand_nums - prior_nums) or (cand_markers - prior_markers))
 
                 for p in thread_posts:
-                    p_title = normalize_arabic_kurdish_text(p.get("translated_title") or "")
-                    p_sum = normalize_arabic_kurdish_text((p.get("translated_summary") or "")[:320])
+                    p_clean_t = strip_breaking_prefix_for_dedup(p.get("translated_title") or "")
+                    p_clean_s = strip_breaking_prefix_for_dedup((p.get("translated_summary") or "")[:320])
+                    p_title = normalize_arabic_kurdish_text(p_clean_t)
+                    p_sum = normalize_arabic_kurdish_text(p_clean_s)
                     if not p_title and not p_sum:
                         continue
-                    p_tokens = _tokenize_sorani(f"{p.get('translated_title') or ''} {p.get('translated_summary') or ''}")
+                    p_tokens = _tokenize_sorani(f"{p_clean_t} {p_clean_s}")
                     shared = cand_tokens & p_tokens
                     contain = len(shared) / max(1, min(len(cand_tokens), len(p_tokens))) if (cand_tokens and p_tokens) else 0.0
                     t_fuzz = fuzz.ratio(cand_ku_title, p_title) / 100.0 if (cand_ku_title and p_title) else 0.0
@@ -1351,18 +1404,20 @@ class SemanticDeduplicator:
                 allow_pending_cooldown=False,
             )
 
-        # 3. Compare stopword-stripped Kurdish title & summary
-        cand_ku_title = normalize_arabic_kurdish_text(article.translated_title or "")
-        cand_ku_sum = normalize_arabic_kurdish_text((article.translated_summary or "")[:320])
+        # 3. Compare breaking-prefix-stripped & stopword-stripped Kurdish title & summary
+        cand_clean_title = strip_breaking_prefix_for_dedup(article.translated_title or "")
+        cand_clean_sum = strip_breaking_prefix_for_dedup((article.translated_summary or "")[:320])
+        cand_ku_title = normalize_arabic_kurdish_text(cand_clean_title)
+        cand_ku_sum = normalize_arabic_kurdish_text(cand_clean_sum)
         if not cand_ku_title and not cand_ku_sum:
             return DedupResult(is_duplicate=False, stage="post_translation_sorani", classification=OUTCOME_NEW_STORY)
 
-        cand_title_tokens = _tokenize_sorani(article.translated_title or "")
-        cand_all_tokens = _tokenize_sorani(f"{article.translated_title or ''} {article.translated_summary or ''}")
+        cand_title_tokens = _tokenize_sorani(cand_clean_title)
+        cand_all_tokens = _tokenize_sorani(f"{cand_clean_title} {cand_clean_sum}")
         cand_title_clean_str = " ".join(sorted(cand_title_tokens))
         cand_4grams = _char_ngrams(" ".join(cand_title_tokens), n=4)
         cand_places, cand_actions, cand_entities = _extract_event_concepts(
-            f"{article.translated_title or ''} {article.translated_summary or ''}"
+            f"{cand_clean_title} {cand_clean_sum}"
         )
 
         best_score = 0.0
@@ -1373,8 +1428,8 @@ class SemanticDeduplicator:
             if article.id is not None and item.get("id") == article.id:
                 continue
 
-            ref_raw_title = (item.get("translated_title") or "").strip()
-            ref_raw_sum = (item.get("translated_summary") or "").strip()[:320]
+            ref_raw_title = strip_breaking_prefix_for_dedup((item.get("translated_title") or "").strip())
+            ref_raw_sum = strip_breaking_prefix_for_dedup((item.get("translated_summary") or "").strip()[:320])
             if not ref_raw_title and not ref_raw_sum:
                 continue
 
@@ -1386,21 +1441,27 @@ class SemanticDeduplicator:
 
             shared_all = cand_all_tokens & ref_all_tokens
             shared_title = cand_title_tokens & ref_title_tokens
-            shared_specific = shared_all - _BROAD_CONTEXT_TOKENS
+            shared_specific = shared_all - _BROAD_CONTEXT_TOKENS - _SORANI_STOPWORDS - _STOPWORDS
 
             tok_jaccard = len(shared_all) / max(1, len(cand_all_tokens | ref_all_tokens))
             tok_contain = len(shared_all) / max(1, min(len(cand_all_tokens), len(ref_all_tokens)))
 
             ref_title_clean_str = " ".join(sorted(ref_title_tokens))
-            title_fuzz = (
-                max(
+            if cand_ku_title and ref_ku_title and cand_title_clean_str and ref_title_clean_str:
+                base_fuzz = max(
                     fuzz.ratio(cand_ku_title, ref_ku_title),
-                    fuzz.token_set_ratio(cand_title_clean_str, ref_title_clean_str),
+                    fuzz.token_sort_ratio(cand_title_clean_str, ref_title_clean_str),
                 )
-                / 100.0
-                if (cand_ku_title and ref_ku_title and cand_title_clean_str and ref_title_clean_str)
-                else 0.0
-            )
+                # Guard token_set_ratio against 1-2 word stub headlines producing 1.00 on 1 shared word
+                if min(len(cand_title_tokens), len(ref_title_tokens)) >= 3 and len(shared_title) >= 2:
+                    base_fuzz = max(
+                        base_fuzz,
+                        fuzz.token_set_ratio(cand_title_clean_str, ref_title_clean_str),
+                    )
+                title_fuzz = base_fuzz / 100.0
+            else:
+                title_fuzz = 0.0
+
             ref_4grams = _char_ngrams(" ".join(ref_title_tokens), n=4)
             gram_jaccard = (
                 len(cand_4grams & ref_4grams) / max(1, len(cand_4grams | ref_4grams))
@@ -1417,7 +1478,11 @@ class SemanticDeduplicator:
             shared_concept_actions = cand_actions & ref_actions
             shared_concept_places = (cand_places & ref_places) | (cand_entities & ref_entities)
 
-            direct_title_dup = bool(len(shared_specific) >= 1 and title_fuzz >= 0.72)
+            direct_title_dup = bool(
+                len(shared_specific) >= 1
+                and title_fuzz >= 0.72
+                and (tok_jaccard >= 0.18 or tok_contain >= 0.45 or len(shared_specific) >= 2)
+            )
             rephrased_sorani_dup = bool(
                 len(shared_specific) >= 2
                 and (
