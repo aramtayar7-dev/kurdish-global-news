@@ -575,24 +575,38 @@ def parse_telegram_timestamp(raw_datetime: str) -> Optional[datetime]:
     return dt.astimezone(timezone.utc)
 
 
+_TELEGRAM_SENTENCE_END_RE = re.compile(
+    r"(?<![0-9\u0660-\u0669\u06F0-\u06F9])[.!؟](?![0-9\u0660-\u0669\u06F0-\u06F9])"
+)
+
+
 def _derive_headline_and_summary(cleaned_text: str) -> tuple[str, str]:
-    """Build concise headline + complete cleaned summary for RawArticle."""
+    """
+    Build concise headline + complete cleaned summary for RawArticle.
+    Never splits inside decimal/thousand-separated numbers (e.g., `3.600` / `٣.٦٠٠`),
+    and keeps full single-sentence breaking dispatches intact instead of chopping mid-thought.
+    """
     flat = re.sub(r"\s+", " ", cleaned_text).strip()
     lines = [ln.strip() for ln in cleaned_text.splitlines() if ln.strip()]
     first_block = lines[0] if lines else flat
 
-    # Split at first sentence boundary inside first line if long
-    sentence_match = re.search(r"[.!؟]", first_block[:130])
+    # Split at first genuine sentence boundary (ignoring `.` inside numbers like `3.600` / `٣.٦٠٠`)
+    sentence_match = _TELEGRAM_SENTENCE_END_RE.search(first_block[:240])
     if sentence_match and sentence_match.start() >= 25:
         headline = first_block[: sentence_match.start() + 1].strip()
-    elif len(first_block) <= 120:
+    elif len(first_block) <= 240:
         headline = first_block
     else:
-        cut = first_block.rfind(" ", 0, 120)
-        headline = first_block[: (cut if cut > 40 else 120)].strip()
+        cut = first_block.rfind(" ", 0, 220)
+        headline = first_block[: (cut if cut > 40 else 220)].rstrip(" :؛،,-–—")
 
-    # Keep summary <= 1500 chars cleanly (matching RSSSource truncation cap)
-    return headline[:200], flat[:1500]
+    # Keep summary <= 1500 chars cleanly at word boundary (never mid-word or mid-number)
+    if len(flat) <= 1500:
+        summary_out = flat
+    else:
+        sum_cut = flat.rfind(" ", 0, 1500)
+        summary_out = flat[: (sum_cut if sum_cut > 1000 else 1500)].strip()
+    return headline, summary_out
 
 
 class TelegramSource(BaseSource):

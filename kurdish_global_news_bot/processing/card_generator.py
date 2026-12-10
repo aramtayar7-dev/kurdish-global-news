@@ -637,15 +637,22 @@ class NewsCardGenerator:
         max_width: int,
     ) -> tuple[list[str], ImageFont.FreeTypeFont | ImageFont.ImageFont, int]:
         """
-        Wrap Sorani headline cleanly into at most 3 lines, stepping down font size
-        (50 -> 44 -> 38) if needed to prevent truncation.
+        Wrap Sorani headline cleanly at word boundaries, stepping down font size
+        (50 -> 44 -> 38 for <=3 lines, then 34 -> 30 for <=4 lines) to prevent
+        mid-word/mid-number truncation.
         """
         words = headline.split()
         if not words:
             font = self._load_font(46)
             return [""], font, 62
 
-        for font_size in (50, 44, 38):
+        for font_size, max_lines, line_mult in (
+            (50, 3, 1.42),
+            (44, 3, 1.42),
+            (38, 3, 1.40),
+            (34, 4, 1.36),
+            (30, 4, 1.34),
+        ):
             font = self._load_font(font_size)
             lines: list[str] = []
             current = ""
@@ -663,13 +670,19 @@ class NewsCardGenerator:
             if current:
                 lines.append(current)
 
-            if len(lines) <= 3:
-                return lines, font, int(font_size * 1.42)
+            if len(lines) <= max_lines:
+                return lines, font, int(font_size * line_mult)
 
-        # Still >3 lines even at 38px: keep first 3 balanced lines
-        font = self._load_font(38)
-        lines = lines[:3]
-        return lines, font, int(38 * 1.42)
+        # Still >4 lines even at 30px: keep first 4 word-boundary lines and clean trailing dangling connector/colon
+        font = self._load_font(30)
+        capped = list(lines[:4])
+        if capped:
+            last_line = capped[-1].rstrip(" :؛،,-–—|")
+            last_parts = last_line.rsplit(" ", 1)
+            if len(last_parts) == 2 and last_parts[1] in {"و", "بۆ", "لە", "بە", "کە", "نزیکەی"}:
+                last_line = last_parts[0].rstrip(" :؛،,-–—|")
+            capped[-1] = last_line
+        return capped, font, int(30 * 1.34)
 
     def _resolve_article_flag_path(self, article: Article) -> Optional[Path]:
         """Resolve local PNG flag icon strictly from headline/title only (never body or source)."""
@@ -730,6 +743,41 @@ class NewsCardGenerator:
             width=1,
         )
 
+    @staticmethod
+    def _resolve_card_headline_text(article: Article, *, effective_breaking: bool = False) -> str:
+        """
+        Resolve clean card overlay headline:
+          - Strips leading breaking prefixes (`بەپەلە |`, `عاجل |`, `🔴`, etc.) so the text
+            never visually duplicates the red `بەپەلە` pill badge on breaking cards.
+          - Heals mid-word / mid-number truncated headlines (e.g. `... نزیکەی ٣.`) from the
+            complete first sentence of `translated_summary` when available.
+        """
+        from processing.content_formatter import (
+            _normalize_for_duplicate_check,
+            _split_sentences_number_safe,
+            strip_leading_breaking_prefix,
+        )
+
+        raw_head = (article.translated_title or article.original_title or "").strip()
+        cleaned_head = strip_leading_breaking_prefix(raw_head) if (effective_breaking or raw_head) else raw_head
+
+        raw_sum = (article.translated_summary or "").strip()
+        if raw_sum and cleaned_head:
+            first_sents = _split_sentences_number_safe(strip_leading_breaking_prefix(raw_sum))
+            if first_sents:
+                first_sent = strip_leading_breaking_prefix(first_sents[0])
+                norm_h = _normalize_for_duplicate_check(cleaned_head)
+                norm_f = _normalize_for_duplicate_check(first_sent)
+                if (
+                    len(norm_h) >= 18
+                    and norm_f.startswith(norm_h)
+                    and len(first_sent) > len(cleaned_head)
+                    and len(first_sent) <= 260
+                ):
+                    return first_sent
+
+        return cleaned_head
+
     def render_card_sync(
         self,
         article: Article,
@@ -764,7 +812,9 @@ class NewsCardGenerator:
         kurdish_cat, _ = resolve_category_display(canonical_cat)
         pill_color = CATEGORY_COLORS.get(canonical_cat, (37, 99, 235))
 
-        headline_text = (article.translated_title or article.original_title or "").strip()
+        headline_text = self._resolve_card_headline_text(
+            article, effective_breaking=effective_breaking
+        )
         lines, headline_font, line_height = self._wrap_headline(
             draw, headline_text, max_width=CONTENT_MAX_WIDTH
         )

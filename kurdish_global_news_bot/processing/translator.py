@@ -449,22 +449,64 @@ def is_native_sorani_article(title: str, summary: str = "") -> bool:
     return True
 
 
+_NUMBER_SAFE_SENTENCE_END_RE = re.compile(
+    r"(?<![0-9\u0660-\u0669\u06F0-\u06F9])[.!؟](?![0-9\u0660-\u0669\u06F0-\u06F9])"
+)
+_DANGLING_TAIL_WORDS: frozenset[str] = frozenset({
+    "و", "بۆ", "لە", "بە", "کە", "یان", "لەگەڵ", "لەسەر", "بەهۆی", "بەپێی",
+    "دەڵێت", "ڕایگەیاند", "رایگەیاند", "گوتی", "وتیشی", "نزیکەی",
+    "في", "من", "إلى", "على", "عن", "نحو", "قرب",
+    "and", "or", "to", "in", "of", "for", "with", "by", "about", "around",
+})
+
+
+def _clean_dangling_tail(fragment: str) -> str:
+    """Strip trailing broken colons/commas and dangling conjunctions/prepositions before adding a period."""
+    work = (fragment or "").strip()
+    while work:
+        stripped = work.rstrip(" \t\r\n:؛،,-–—|")
+        if stripped != work:
+            work = stripped
+            continue
+        parts = work.rsplit(" ", 1)
+        last_word = parts[-1].strip(".:؛،,")
+        if len(parts) == 2 and (
+            last_word.lower() in _DANGLING_TAIL_WORDS
+            or re.fullmatch(r"[0-9\u0660-\u0669\u06F0-\u06F9]+", last_word) is not None
+        ):
+            work = parts[0].strip()
+            continue
+        break
+    return work
+
+
 def trim_at_sentence_boundary(text: str, max_len: int = 650) -> str:
-    """Trim text cleanly at the last full sentence boundary (., ؟, !) without mid-sentence ellipsis."""
+    """
+    Trim text cleanly at the last full sentence boundary (., ؟, !) without
+    mid-sentence ellipsis and NEVER splitting inside decimal/thousand-separated
+    numbers (e.g., `3.600` or `٣.٦٠٠`) or leaving dangling `:.` / `و.` tails.
+    """
     clean = (text or "").strip()
     if len(clean) <= max_len:
         return clean
 
     window = clean[:max_len]
-    cut_point = max(window.rfind("."), window.rfind("؟"), window.rfind("!"))
-    if cut_point > 0:
-        return window[: cut_point + 1].strip()
+    matches = list(_NUMBER_SAFE_SENTENCE_END_RE.finditer(window))
+    if matches:
+        cut_point = matches[-1].start()
+        if cut_point > 0:
+            candidate = window[: cut_point + 1].strip()
+            # Clean broken `:.` if source itself had colon before period
+            candidate = re.sub(r"[:؛،]+\s*([.!؟])$", r"\1", candidate)
+            return candidate
 
-    # No sentence punctuation within limit: clean word boundary without '...'
+    # No sentence punctuation within limit: clean word boundary without '...' or dangling connectors
     last_space = window.rfind(" ")
     if last_space > max_len // 2:
-        return window[:last_space].strip() + "."
-    return window.strip()
+        trimmed = _clean_dangling_tail(window[:last_space])
+        if trimmed:
+            return trimmed if trimmed[-1] in ".!؟" else f"{trimmed}."
+    return _clean_dangling_tail(window) or window.strip()
 
 
 class TranslationProvider(ABC):

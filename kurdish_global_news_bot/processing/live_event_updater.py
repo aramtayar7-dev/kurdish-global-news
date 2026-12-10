@@ -39,7 +39,10 @@ from core.source_verifier import (
     get_source_tier,
     is_official_media_source,
 )
-from processing.content_formatter import upsert_corroboration_badge
+from processing.content_formatter import (
+    strip_leading_breaking_prefix,
+    upsert_corroboration_badge,
+)
 from processing.deduplicator import resolve_article_canonical_event_key
 from storage.models import Article, PublishedEvent
 from storage.utils import dedupe_source_domains, parse_utc_timestamp
@@ -144,18 +147,23 @@ def format_local_hhmm(
 
 def promote_text_to_breaking(text: str) -> str:
     """
-    Promote a formatted HTML post/caption header to include `🔴 بەپەلە`.
-    Idempotent: leaves text unchanged if `🔴 بەپەلە` is already present.
+    Promote a formatted HTML post/caption header to include `🔴 بەپەلە | ` AT MOST ONCE.
+    Strips any pre-existing `بەپەلە |` / `عاجل |` inside `<b>...</b>` so promoting
+    never produces `🔴 بەپەلە | بەپەلە | ...`.
     """
     if not text:
         return ""
+    bold_match = re.search(r"<b>(.*?)</b>", text, flags=re.DOTALL)
+    if bold_match:
+        inner_raw = bold_match.group(1)
+        inner_unescaped = html.unescape(inner_raw)
+        inner_clean = strip_leading_breaking_prefix(inner_unescaped)
+        new_bold = f"<b>{BREAKING_HEADER_BADGE} | {html.escape(inner_clean, quote=False)}</b>"
+        return f"{text[:bold_match.start()]}{new_bold}{text[bold_match.end():]}"
     if BREAKING_HEADER_BADGE in text:
         return text
-    bold_match = re.search(r"<b>", text)
-    if bold_match:
-        idx = bold_match.end()
-        return f"{text[:idx]}{BREAKING_HEADER_BADGE} | {text[idx:]}"
-    return f"<b>{BREAKING_HEADER_BADGE}</b>\n{text}"
+    cleaned_plain = strip_leading_breaking_prefix(text)
+    return f"<b>{BREAKING_HEADER_BADGE}</b>\n{cleaned_plain}"
 
 
 def build_live_update_block(
@@ -167,7 +175,7 @@ def build_live_update_block(
 ) -> str:
     """Build a concise timestamped Sorani Kurdish update block (`🔄 نوێکرایەوە (HH:MM): ...`)."""
     hhmm = format_local_hhmm(tz_name=tz_name, now=now)
-    clean_body = re.sub(r"\s+", " ", (update_text or "").strip())
+    clean_body = strip_leading_breaking_prefix(re.sub(r"\s+", " ", (update_text or "").strip()))
     if len(clean_body) > 220:
         cut = clean_body[:220]
         last_dot = max(cut.rfind("."), cut.rfind("؟"), cut.rfind("!"))

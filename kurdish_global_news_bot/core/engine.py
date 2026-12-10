@@ -345,6 +345,17 @@ class NewsEngine:
                 )
                 return False
 
+            # Backfill missing telegram_message_id from published_events when available
+            if hasattr(self._db, "get_published_event"):
+                for cand in candidates:
+                    if not getattr(cand, "telegram_message_id", None) and getattr(cand, "event_fingerprint", ""):
+                        try:
+                            pe = await self._db.get_published_event(cand.event_fingerprint)
+                            if pe is not None and getattr(pe, "telegram_message_id", 0):
+                                cand.telegram_message_id = int(pe.telegram_message_id)
+                        except Exception:
+                            pass
+
             digest = await digest_gen.generate_digest(candidates, digest_date=digest_date)
             if not digest:
                 return False

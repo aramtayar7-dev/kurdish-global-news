@@ -522,33 +522,92 @@ def sanitize_neutral_sorani_text(text: str) -> str:
 
 
 _DUPLICATE_PREFIX_RE = re.compile(
-    r"^\s*(?:(?:🔴|🔄)\s*)?(?:بەپەلە|نوێکردنەوە|عاجل|breaking|urgent)\s*(?:\||:|[-–—])+\s*",
+    r"^\s*(?:(?:🔴|⚡|🚨|🔄|⚠️|🔥)\ufe0f?\s*)?(?:بەپەلە|نوێکردنەوە|عاجل|فوری|breaking\s+news|breaking|urgent|flash)\s*(?:\||:|[-–—•»/])+\s*",
     re.IGNORECASE,
 )
+_DIRECTIONAL_CONTROL_PREFIX_RE = re.compile(r"^[\s\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]+")
+_EMOJI_PLUS_BREAKING_NO_SEP_RE = re.compile(
+    r"^(?:(?:🔴|⚡|🚨|🔄|⚠️|🔥)\ufe0f?\s*)+"
+    r"(?:بەپەلە|نوێکردنەوە|عاجل|فوری|breaking\s+news|breaking|urgent|flash)"
+    r"(?![A-Za-z0-9_\u0621-\u064A\u0671-\u06D5])"
+    r"\s*(?:[\|:\-–—•»/]+\s*)?",
+    re.IGNORECASE,
+)
+_BARE_WIRE_BREAKING_PREFIX_RE = re.compile(
+    r"^(?:عاجل|فوری|breaking\s+news)"
+    r"(?![A-Za-z0-9_\u0621-\u064A\u0671-\u06D5])"
+    r"\s+(?:[\|:\-–—•»/]+\s*)?",
+    re.IGNORECASE,
+)
+_LEADING_ALERT_EMOJI_ONLY_RE = re.compile(r"^(?:(?:🔴|⚡|🚨)\ufe0f?\s*)+")
+_LEADING_PIPE_SEP_RE = re.compile(r"^[\|•»]+\s*")
 _DUPLICATE_PUNCT_RE = re.compile(r"[.!؟?،,؛;:\"'«»“”‘’()\[\]{}\-–—_|/\\]+")
+_ALL_DIGITS_TO_ASCII = str.maketrans("٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹", "01234567890123456789")
+_SAFE_SENTENCE_SPLIT_RE = re.compile(
+    r"(?<![0-9\u0660-\u0669\u06F0-\u06F9])[.!؟]+(?![0-9\u0660-\u0669\u06F0-\u06F9])\s+"
+)
+
+
+def strip_leading_breaking_prefix(text: str) -> str:
+    """
+    Idempotently strip repeated leading breaking/urgent prefixes and alert emojis
+    (`🔴`, `⚡`, `بەپەلە |`, `عاجل |`, `BREAKING:`, `URGENT —`, `🔄 نوێکردنەوە |`, etc.)
+    in a loop until only the clean headline/body remains.
+    """
+    if not isinstance(text, str) or not text:
+        return ""
+    work = text
+    for _ in range(8):
+        prev = work
+        work = _DIRECTIONAL_CONTROL_PREFIX_RE.sub("", work)
+        work = _EMOJI_PLUS_BREAKING_NO_SEP_RE.sub("", work)
+        work = _DUPLICATE_PREFIX_RE.sub("", work)
+        work = _BARE_WIRE_BREAKING_PREFIX_RE.sub("", work)
+        work = _LEADING_ALERT_EMOJI_ONLY_RE.sub("", work)
+        work = _LEADING_PIPE_SEP_RE.sub("", work)
+        if work == prev:
+            break
+    return work.strip()
 
 
 def _normalize_for_duplicate_check(text: str) -> str:
-    """Normalize headline or summary for duplicate detection (strip emojis, prefixes, orthography, punctuation, whitespace)."""
+    """Normalize headline or summary for duplicate detection (strip emojis, prefixes, digits, orthography, punctuation)."""
     if not isinstance(text, str) or not text.strip():
         return ""
     work = html.unescape(text)
+    work = strip_leading_breaking_prefix(work)
     work = EMOJI_PATTERN.sub(" ", work)
     work = normalize_sorani_orthography(work)
-    for _ in range(2):
-        updated = _DUPLICATE_PREFIX_RE.sub("", work)
-        if updated == work:
-            break
-        work = updated
+    work = strip_leading_breaking_prefix(work)
+    work = work.translate(_ALL_DIGITS_TO_ASCII)
     work = _DUPLICATE_PUNCT_RE.sub(" ", work)
     return re.sub(r"\s+", " ", work).strip().lower()
+
+
+def _split_sentences_number_safe(text: str) -> list[str]:
+    """Split text into complete sentences without breaking on `.` inside numbers like `3.600`."""
+    clean = (text or "").strip()
+    if not clean:
+        return []
+    sentences: list[str] = []
+    start = 0
+    for match in _SAFE_SENTENCE_SPLIT_RE.finditer(clean):
+        end_idx = match.end()
+        seg = clean[start:end_idx].strip()
+        if seg:
+            sentences.append(seg)
+        start = end_idx
+    tail = clean[start:].strip()
+    if tail:
+        sentences.append(tail)
+    return sentences
 
 
 def _is_duplicate_summary(headline: str, summary: str) -> bool:
     """
     Return True when `summary` adds no distinct detail beyond `headline`
-    (empty, identical, substring of headline, SequenceMatcher ratio >= 0.85,
-    token overlap >= 0.90, or single-sentence near-repeat of headline).
+    (empty, identical, substring/prefix containment, SequenceMatcher ratio >= 0.75,
+    token overlap >= 0.80, or single-sentence near-repeat of headline).
     """
     norm_summary = _normalize_for_duplicate_check(summary)
     if not norm_summary:
@@ -561,21 +620,28 @@ def _is_duplicate_summary(headline: str, summary: str) -> bool:
     if norm_summary == norm_headline or norm_summary in norm_headline:
         return True
 
-    if SequenceMatcher(None, norm_headline, norm_summary).ratio() >= 0.85:
+    # Single-sentence summary where headline is a truncated prefix of the same sentence
+    sentences = _split_sentences_number_safe(strip_leading_breaking_prefix(summary))
+    is_single_sentence = len(sentences) <= 1
+    if is_single_sentence and len(norm_headline) >= 20 and norm_summary.startswith(norm_headline):
+        return True
+
+    ratio = SequenceMatcher(None, norm_headline, norm_summary).ratio()
+    if ratio >= 0.82 or (is_single_sentence and ratio >= 0.75):
         return True
 
     h_tokens = norm_headline.split()
     s_tokens = norm_summary.split()
-    summary_body = re.sub(r"[.!?؟\s]+$", "", EMOJI_PATTERN.sub("", summary or "").strip())
-    is_single_sentence = not bool(re.search(r"[.!؟]", summary_body))
-    if is_single_sentence and norm_headline in norm_summary and len(s_tokens) <= len(h_tokens) + 4:
+    if is_single_sentence and norm_headline in norm_summary and len(s_tokens) <= len(h_tokens) + 6:
         return True
 
     if h_tokens and s_tokens:
         h_set = set(h_tokens)
         s_set = set(s_tokens)
         overlap = len(h_set & s_set)
-        if (overlap / len(s_set)) >= 0.90 and (overlap / len(h_set)) >= 0.90:
+        if (overlap / len(s_set)) >= 0.85 and (overlap / len(h_set)) >= 0.80:
+            return True
+        if is_single_sentence and (overlap / max(1, min(len(h_set), len(s_set)))) >= 0.85 and ratio >= 0.68:
             return True
         if (overlap / len(s_set)) >= 0.90 and len(s_tokens) <= len(h_tokens) + 2:
             return True
@@ -583,25 +649,90 @@ def _is_duplicate_summary(headline: str, summary: str) -> bool:
     return False
 
 
+def reconcile_headline_and_summary(raw_title: str, raw_summary: str) -> tuple[str, str]:
+    """
+    Clean leading breaking prefixes from `(raw_title, raw_summary)`, heal mid-word or
+    mid-number truncated headlines (e.g. `... نزیکەی ٣.` vs `... نزیکەی 3600 خێزان ...`)
+    using the complete first sentence of `raw_summary`, and strip any duplicated first
+    sentence from the body so single-sentence dispatches appear ONCE in full.
+    """
+    clean_title = strip_leading_breaking_prefix(sanitize_neutral_sorani_text((raw_title or "").strip()))
+    clean_summary = strip_leading_breaking_prefix(
+        sanitize_neutral_sorani_text(strip_news_dateline((raw_summary or "").strip()))
+    )
+
+    if not clean_summary:
+        return clean_title, ""
+    if not clean_title:
+        sentences = _split_sentences_number_safe(clean_summary)
+        if sentences:
+            first = strip_leading_breaking_prefix(sentences[0])
+            rest = " ".join(sentences[1:]).strip()
+            return first, rest
+        return clean_summary, ""
+
+    sentences = _split_sentences_number_safe(clean_summary)
+    first_sent = strip_leading_breaking_prefix(sentences[0]) if sentences else clean_summary
+    rest_summary = " ".join(sentences[1:]).strip() if len(sentences) > 1 else ""
+
+    norm_title = _normalize_for_duplicate_check(clean_title)
+    norm_first = _normalize_for_duplicate_check(first_sent)
+
+    if norm_title and norm_first:
+        # Case 1: Headline is a truncated prefix of the first sentence (e.g. `نزیکەی ٣.` vs `نزیکەی 3600 خێزان...`)
+        is_truncated_prefix = (
+            len(norm_title) >= 18
+            and norm_first.startswith(norm_title)
+            and len(norm_first) >= len(norm_title)
+        )
+        first_ratio = SequenceMatcher(None, norm_title, norm_first).ratio()
+        h_set = set(norm_title.split())
+        f_set = set(norm_first.split())
+        first_containment = (
+            len(h_set & f_set) / max(1, min(len(h_set), len(f_set)))
+            if (h_set and f_set)
+            else 0.0
+        )
+
+        if is_truncated_prefix or first_ratio >= 0.78 or (first_containment >= 0.85 and first_ratio >= 0.65):
+            # Heal truncated/shorter headline to the full complete first sentence when reasonable length
+            if (is_truncated_prefix or len(first_sent) > len(clean_title)) and len(first_sent) <= 320:
+                clean_title = first_sent
+            clean_summary = rest_summary
+
+    if not clean_summary or _is_duplicate_summary(clean_title, clean_summary):
+        return clean_title, ""
+
+    return clean_title, clean_summary
+
+
 class ContentFormatter:
     """Formats articles for Telegram publication in Kurdish Sorani."""
 
-    def _format_headline(self, article: Article) -> str:
+    def _format_headline_from_clean(self, clean_title: str, article: Article) -> str:
         """
-        Escape the headline from strict Sorani translation only (never raw source text).
-        Prepends breaking badge (`🔴 بەپەلە | `) first when active, or threaded update
-        tag (`🔄 نوێکردنەوە | `) for non-breaking live event updates.
+        Format a prefix-stripped Sorani headline with AT MOST ONE breaking/update prefix:
+        `🔴 بەپەلە | ` when breaking, or `🔄 نوێکردنەوە | ` for non-breaking live thread updates.
         """
-        raw_title = sanitize_neutral_sorani_text(
-            (article.translated_title or "").strip()
-        )
+        base_title = strip_leading_breaking_prefix(clean_title)
         if getattr(article, "is_breaking", False):
             prefix = "🔴 بەپەلە | "
         elif getattr(article, "is_thread_update", False) or getattr(article, "thread_root_message_id", None):
             prefix = "🔄 نوێکردنەوە | "
         else:
             prefix = ""
-        return self._escape_html(f"{prefix}{raw_title}")
+        return self._escape_html(f"{prefix}{base_title}")
+
+    def _format_headline(self, article: Article) -> str:
+        """
+        Escape the headline from strict Sorani translation only (never raw source text).
+        Strips any source breaking prefixes first so `🔴 بەپەلە | ` appears AT MOST ONCE.
+        """
+        clean_title, _ = reconcile_headline_and_summary(
+            article.translated_title or "",
+            article.translated_summary or "",
+        )
+        return self._format_headline_from_clean(clean_title, article)
 
     def format_telegram_message(
         self,
@@ -621,17 +752,18 @@ class ContentFormatter:
             display_cat = "military_conflict" if is_politics_or_war(article) else "politics_world"
 
         kurdish_cat, emoji = resolve_category_display(display_cat)
-        headline = self._format_headline(article)
+        clean_title, summary = reconcile_headline_and_summary(
+            article.translated_title or "",
+            article.translated_summary or "",
+        )
+        headline = self._format_headline_from_clean(clean_title, article)
         parts.append(f"{emoji} <b>{headline}</b>")
 
-        summary = sanitize_neutral_sorani_text(
-            strip_news_dateline(article.translated_summary or "")
-        )
-        if summary and not _is_duplicate_summary(headline, summary):
-            trimmed = sanitize_neutral_sorani_text(
-                self._truncate_summary(summary, max_len=650)
+        if summary and not _is_duplicate_summary(clean_title, summary):
+            trimmed = strip_leading_breaking_prefix(
+                sanitize_neutral_sorani_text(self._truncate_summary(summary, max_len=650))
             )
-            if trimmed and not _is_duplicate_summary(headline, trimmed):
+            if trimmed and not _is_duplicate_summary(clean_title, trimmed):
                 parts.append(f"\n{self._escape_html(trimmed)}")
 
         parts.append("\n━━━━━━━━━━━━━━━")
@@ -675,7 +807,11 @@ class ContentFormatter:
             display_cat = "military_conflict" if is_politics_or_war(article) else "politics_world"
 
         kurdish_cat, emoji = resolve_category_display(display_cat)
-        headline = self._format_headline(article)
+        clean_title, summary = reconcile_headline_and_summary(
+            article.translated_title or "",
+            article.translated_summary or "",
+        )
+        headline = self._format_headline_from_clean(clean_title, article)
         header = f"{emoji} <b>{headline}</b>"
 
         footer_parts = [
@@ -696,23 +832,28 @@ class ContentFormatter:
                 footer_parts.append(f'🔗 <a href="{safe_url}">سەرچاوە</a>')
         footer = "\n".join(footer_parts)
 
-        summary = sanitize_neutral_sorani_text(
-            strip_news_dateline(article.translated_summary or "")
-        )
-        if not summary or _is_duplicate_summary(headline, summary):
+        if not summary or _is_duplicate_summary(clean_title, summary):
             caption = f"{header}\n{footer}"
-            return caption if len(caption) <= 1024 else f"{header[:900]}</b>\n{footer}"[:1024]
+            if len(caption) <= 1024:
+                return caption
+            safe_head = self._truncate_summary(clean_title, max_len=max(120, 960 - len(footer)))
+            return f"{emoji} <b>{self._format_headline_from_clean(safe_head, article)}</b>\n{footer}"[:1024]
 
         # Compute exact budget for the summary inside Telegram's 1024-char caption limit
         fixed_overhead = len(header) + len(footer) + 4  # spacing newlines
         max_summary_budget = min(650, max(120, 1024 - fixed_overhead))
 
-        candidate_summary = sanitize_neutral_sorani_text(
-            self._truncate_summary(summary, max_len=max_summary_budget)
+        candidate_summary = strip_leading_breaking_prefix(
+            sanitize_neutral_sorani_text(
+                self._truncate_summary(summary, max_len=max_summary_budget)
+            )
         )
-        if not candidate_summary or _is_duplicate_summary(headline, candidate_summary):
+        if not candidate_summary or _is_duplicate_summary(clean_title, candidate_summary):
             caption = f"{header}\n{footer}"
-            return caption if len(caption) <= 1024 else f"{header[:900]}</b>\n{footer}"[:1024]
+            if len(caption) <= 1024:
+                return caption
+            safe_head = self._truncate_summary(clean_title, max_len=max(120, 960 - len(footer)))
+            return f"{emoji} <b>{self._format_headline_from_clean(safe_head, article)}</b>\n{footer}"[:1024]
         escaped_summary = self._escape_html(candidate_summary)
         result = f"{header}\n\n{escaped_summary}\n{footer}"
 
