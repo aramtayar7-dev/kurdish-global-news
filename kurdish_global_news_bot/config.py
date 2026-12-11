@@ -107,6 +107,14 @@ ENABLE_IMAGES: bool = _bool(os.getenv("ENABLE_IMAGES"), True)
 ALLOW_WATERMARKED_MEDIA: bool = _bool(os.getenv("ALLOW_WATERMARKED_MEDIA"), True)
 # Minimum substantive characters required when replacing a bare speaker-stub Telegram headline (e.g. "Netanyahu:")
 TELEGRAM_MIN_HEADLINE_BODY_CHARS: int = max(15, _int(os.getenv("TELEGRAM_MIN_HEADLINE_BODY_CHARS"), 25))
+# Hard Telegram Bot API character limit for photo/video captions
+TELEGRAM_CAPTION_MAX_CHARS: int = 1024
+# Hard Telegram Bot API character limit for text-only messages
+TELEGRAM_MESSAGE_MAX_CHARS: int = 4096
+# Maximum translated body characters preserved before fitting inside Telegram's 1,024-char caption budget
+TELEGRAM_SUMMARY_MAX_CHARS: int = max(650, min(1000, _int(os.getenv("TELEGRAM_SUMMARY_MAX_CHARS"), 900)))
+# Maximum unique country/region flag emojis prepended to a Telegram headline
+TELEGRAM_MAX_HEADLINE_FLAGS: int = max(1, min(5, _int(os.getenv("TELEGRAM_MAX_HEADLINE_FLAGS"), 3)))
 ENABLE_RSS: bool = _bool(os.getenv("ENABLE_RSS"), True)
 ENABLE_DDG: bool = _bool(os.getenv("ENABLE_DDG"), True)
 ENABLE_GDELT: bool = _bool(os.getenv("ENABLE_GDELT"), True)
@@ -142,21 +150,17 @@ def _load_gemini_keys() -> list[str]:
 GEMINI_API_KEYS: list[str] = _load_gemini_keys()
 GEMINI_API_KEY: str = ",".join(GEMINI_API_KEYS)
 ENABLE_GEMINI_PROOFREAD: bool = _bool(os.getenv("ENABLE_GEMINI_PROOFREAD"), True)
-DEFAULT_GEMINI_MODEL: str = "gemini-3.8-flash"
-GEMINI_FALLBACK_MODEL: str = (
-    os.getenv("GEMINI_FALLBACK_MODEL", "gemini-3.5-flash-lite").strip()
-    or "gemini-3.5-flash-lite"
-)
+DEFAULT_GEMINI_MODEL: str = "gemini-3.5-flash-lite"
 GEMINI_SUPPORTED_MODELS: tuple[str, ...] = (
-    "gemini-3.8-flash",
     "gemini-3.5-flash-lite",
+    "gemini-3.8-flash",
 )
 _DEPRECATED_GEMINI_MODEL_UPGRADES: dict[str, str] = {
     "gemini-2.5-flash": DEFAULT_GEMINI_MODEL,
     "gemini-2.5-flash-preview": DEFAULT_GEMINI_MODEL,
-    "gemini-2.5-flash-lite": "gemini-3.5-flash-lite",
+    "gemini-2.5-flash-lite": DEFAULT_GEMINI_MODEL,
     "gemini-2.0-flash": DEFAULT_GEMINI_MODEL,
-    "gemini-2.0-flash-lite": "gemini-3.5-flash-lite",
+    "gemini-2.0-flash-lite": DEFAULT_GEMINI_MODEL,
     "gemini-1.5-flash": DEFAULT_GEMINI_MODEL,
     "gemini-1.5-pro": DEFAULT_GEMINI_MODEL,
 }
@@ -166,7 +170,7 @@ def resolve_gemini_model_name(
     raw_model: str | None,
     default: str = DEFAULT_GEMINI_MODEL,
 ) -> str:
-    """Normalize Gemini model ID and auto-upgrade retired 1.5/2.0/2.5 defaults to 3.8/3.5."""
+    """Normalize Gemini model ID and auto-upgrade retired 1.5/2.0/2.5 defaults to 3.5-flash-lite."""
     cleaned = (raw_model or "").strip()
     if not cleaned:
         return default
@@ -181,7 +185,33 @@ def resolve_gemini_model_name(
     return cleaned
 
 
-GEMINI_MODEL: str = resolve_gemini_model_name(os.getenv("GEMINI_MODEL"), DEFAULT_GEMINI_MODEL)
+def resolve_default_gemini_model(
+    gemini_model_env: str | None = None,
+    llm_model_env: str | None = None,
+    llm_base_url_env: str | None = None,
+    default: str = DEFAULT_GEMINI_MODEL,
+) -> str:
+    """Resolve primary Gemini model: GEMINI_MODEL -> Gemini-compatible LLM_MODEL -> gemini-3.5-flash-lite."""
+    raw_gemini = (gemini_model_env or "").strip()
+    if raw_gemini:
+        return resolve_gemini_model_name(raw_gemini, default)
+    raw_llm = (llm_model_env or "").strip()
+    raw_base = (llm_base_url_env or "").strip()
+    if raw_llm and not raw_base:
+        return resolve_gemini_model_name(raw_llm, default)
+    return default
+
+
+GEMINI_FALLBACK_MODEL: str = resolve_gemini_model_name(
+    os.getenv("GEMINI_FALLBACK_MODEL"),
+    DEFAULT_GEMINI_MODEL,
+)
+GEMINI_MODEL: str = resolve_default_gemini_model(
+    os.getenv("GEMINI_MODEL"),
+    os.getenv("LLM_MODEL"),
+    os.getenv("LLM_BASE_URL"),
+    DEFAULT_GEMINI_MODEL,
+)
 MAX_GEMINI_CANDIDATES_PER_CYCLE: int = _int(os.getenv("MAX_GEMINI_CANDIDATES_PER_CYCLE"), 25)
 GEMINI_RANK_BATCH_SIZE: int = max(1, min(15, _int(os.getenv("GEMINI_RANK_BATCH_SIZE"), 12)))
 GEMINI_KEY_COOLDOWN_SECONDS: float = _float(os.getenv("GEMINI_KEY_COOLDOWN_SECONDS"), 60.0)

@@ -83,30 +83,30 @@ async def temp_db(tmp_path):
 # ═══════════════════════════════════════════════════════════════════════════
 class TestGemini38DefaultsAndOpenRouterJson:
     def test_gemini_38_flash_default_and_deprecated_25_auto_upgrade(self):
-        assert DEFAULT_GEMINI_MODEL == "gemini-3.8-flash"
+        assert DEFAULT_GEMINI_MODEL == "gemini-3.5-flash-lite"
         assert GEMINI_FALLBACK_MODEL == "gemini-3.5-flash-lite"
-        assert config.GEMINI_MODEL == "gemini-3.8-flash"
+        assert config.GEMINI_MODEL == "gemini-3.5-flash-lite"
         assert "gemini-3.8-flash" in config.GEMINI_SUPPORTED_MODELS
         assert "gemini-3.5-flash-lite" in config.GEMINI_SUPPORTED_MODELS
 
         # Auto-upgrade legacy/deprecated CI env values so HTTP 404 never recurs
-        assert resolve_gemini_model_name("gemini-2.5-flash") == "gemini-3.8-flash"
+        assert resolve_gemini_model_name("gemini-2.5-flash") == "gemini-3.5-flash-lite"
         assert resolve_gemini_model_name("gemini-2.5-flash-lite") == "gemini-3.5-flash-lite"
-        assert resolve_gemini_model_name("") == "gemini-3.8-flash"
+        assert resolve_gemini_model_name("") == "gemini-3.5-flash-lite"
         assert resolve_gemini_model_name("gemini-3.5-flash-lite") == "gemini-3.5-flash-lite"
 
         client = GeminiClient(api_key="test_key")
-        assert client.model == "gemini-3.8-flash"
+        assert client.model == "gemini-3.5-flash-lite"
         assert client.fallback_model == "gemini-3.5-flash-lite"
 
         provider = GeminiTranslationProvider(api_key="test_key")
-        assert provider.model == "gemini-3.8-flash"
+        assert provider.model == "gemini-3.5-flash-lite"
 
         engine = TranslationEngine(gemini_api_key="test_key", llm_model="gemini-2.5-flash")
-        assert engine.gemini_provider.model == "gemini-3.8-flash"
+        assert engine.gemini_provider.model == "gemini-3.5-flash-lite"
 
         ranker = ImportanceRanker(api_key="test_key")
-        assert ranker._gemini.model == "gemini-3.8-flash"
+        assert ranker._gemini.model == "gemini-3.5-flash-lite"
 
     @pytest.mark.asyncio
     async def test_gemini_client_falls_back_to_35_flash_lite_on_http_404(self):

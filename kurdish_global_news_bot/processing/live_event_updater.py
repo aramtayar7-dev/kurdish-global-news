@@ -149,17 +149,28 @@ def promote_text_to_breaking(text: str) -> str:
     """
     Promote a formatted HTML post/caption header to include `🔴 بەپەلە | ` AT MOST ONCE.
     Strips any pre-existing `بەپەلە |` / `عاجل |` inside `<b>...</b>` so promoting
-    never produces `🔴 بەپەلە | بەپەلە | ...`.
+    never produces `🔴 بەپەلە | بەپەلە | ...`, and cleanly places any leading country
+    flag prefix directly after `🔴 بەپەلە | `.
     """
     if not text:
         return ""
     bold_match = re.search(r"<b>(.*?)</b>", text, flags=re.DOTALL)
     if bold_match:
+        prefix_before = text[: bold_match.start()]
         inner_raw = bold_match.group(1)
         inner_unescaped = html.unescape(inner_raw)
+        # Preserve any leading flag prefix positioned before <b>...</b> (e.g. `🇰🇵🇺🇸🇰🇷 <b>...</b>`)
+        lead_flags_match = re.match(
+            r"^\s*((?:[\U0001F1E6-\U0001F1FF]{2})+)\s*$",
+            prefix_before,
+        )
         inner_clean = strip_leading_breaking_prefix(inner_unescaped)
+        if lead_flags_match:
+            flags_str = lead_flags_match.group(1)
+            new_bold = f"<b>{BREAKING_HEADER_BADGE} | {flags_str} {html.escape(inner_clean, quote=False)}</b>"
+            return f"{new_bold}{text[bold_match.end():]}"
         new_bold = f"<b>{BREAKING_HEADER_BADGE} | {html.escape(inner_clean, quote=False)}</b>"
-        return f"{text[:bold_match.start()]}{new_bold}{text[bold_match.end():]}"
+        return f"{prefix_before}{new_bold}{text[bold_match.end():]}"
     if BREAKING_HEADER_BADGE in text:
         return text
     cleaned_plain = strip_leading_breaking_prefix(text)

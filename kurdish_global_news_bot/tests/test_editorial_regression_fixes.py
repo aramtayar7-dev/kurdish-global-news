@@ -423,4 +423,5 @@ class TestBugTartousSyriaNotClassifiedAsKurdistan:
         caption = formatter.format_caption(art)
         assert "📂 کوردستان" not in caption
         assert "شەڕ و سەربازی" in caption
-        assert "⚔️" in caption
+        assert "☀️" not in caption
+        assert "🇸🇾" in caption

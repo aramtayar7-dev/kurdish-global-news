@@ -177,7 +177,7 @@ def test_yemen_double_breaking_prefix_never_duplicated_in_message_live_update_or
     for rendered in (caption, msg):
         assert "بەپەلە | بەپەلە" not in rendered
         assert rendered.count("بەپەلە") == 1
-        assert "🔴 بەپەلە | هێزەکانی حکوو" in rendered or "🔴 بەپەلە | هێزەکانی حکومەتی" in rendered
+        assert "🔴 بەپەلە | 🇾🇪 هێزەکانی حکوو" in rendered or "🔴 بەپەلە | 🇾🇪 هێزەکانی حکومەتی" in rendered
 
     # LivePostUpdater promotion on a post that already had plain `بەپەلە |` inside <b>...</b>
     pre_existing = "⚔️ <b>بەپەلە | هێزەکانی حکومەتی یەمەن: بەرپەرچی هێرشێکمان دایەوە</b>\n\nوردەکاری."

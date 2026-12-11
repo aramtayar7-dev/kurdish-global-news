@@ -31,6 +31,7 @@ from config import (
     GEMINI_REQUEST_PACING_SECONDS,
     OPENROUTER_API_KEY,
     REQUEST_TIMEOUT,
+    resolve_gemini_model_name,
 )
 from processing.openrouter_client import (
     NEUTRAL_EDITORIAL_SYSTEM_INSTRUCTION,
@@ -110,7 +111,10 @@ class GeminiClient:
         raw_key = GEMINI_API_KEY if api_key is None else api_key
         self._api_keys = _parse_api_keys(raw_key)
 
-        self._model = (GEMINI_MODEL if model is None else model).strip() or DEFAULT_GEMINI_MODEL
+        self._model = resolve_gemini_model_name(
+            GEMINI_MODEL if model is None else model,
+            DEFAULT_GEMINI_MODEL,
+        )
         self._fallback_model = (
             GEMINI_FALLBACK_MODEL if fallback_model is None else fallback_model
         ).strip()
