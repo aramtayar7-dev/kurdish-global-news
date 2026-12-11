@@ -12,6 +12,7 @@ from config import (
     GEMINI_FALLBACK_MODEL,
     GEMINI_MODEL,
     GEMINI_SUPPORTED_MODELS,
+    resolve_default_gemini_model,
     resolve_gemini_model_name,
 )
 from processing.gemini_client import (
@@ -31,6 +32,7 @@ __all__ = [
     "GeminiAPIError",
     "GeminiClient",
     "GeminiQuotaExhaustedError",
+    "resolve_default_gemini_model",
     "resolve_gemini_model_name",
     "resolve_gemini_system_instruction",
 ]

@@ -215,7 +215,7 @@ def _detect_active_translator_label() -> str:
     has_base_url = bool(str(getattr(config, "LLM_BASE_URL", "") or "").strip())
     has_gemini_key = bool(str(getattr(config, "GEMINI_API_KEY", "") or "").strip())
     model_name = str(
-        getattr(config, "LLM_MODEL", "") or getattr(config, "GEMINI_MODEL", "gemini-3.8-flash")
+        getattr(config, "LLM_MODEL", "") or getattr(config, "GEMINI_MODEL", "gemini-3.5-flash-lite")
     ).strip()
 
     if not llm_enabled:

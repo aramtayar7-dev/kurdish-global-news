@@ -34,11 +34,27 @@ DEFAULT_SORANI_GLOSSARY: dict[str, str] = {
     "NATO": "ناتۆ",
     "European Union": "یەکێتیی ئەورووپا",
     "Kremlin": "کرێملین",
+    "U.S. State Department": "وەزارەتی دەرەوەی ئەمریکا",
+    "US State Department": "وەزارەتی دەرەوەی ئەمریکا",
     "State Department": "وەزارەتی دەرەوەی ئەمریکا",
     "Ministry of Defense": "وەزارەتی بەرگری",
     "Kurdistan Regional Government": "حکوومەتی هەرێمی کوردستان",
     "Kurdistan Region": "هەرێمی کوردستان",
+    "Kurdistan Parliament": "پەرلەمانی کوردستان",
     "Peshmerga": "پێشمەرگە",
+    # Parliamentary & legislative bodies (explicit country qualification required)
+    "Council of Representatives of Iraq": "پەرلەمانی عێراق",
+    "Iraqi Parliament": "پەرلەمانی عێراق",
+    "Iraq's Parliament": "پەرلەمانی عێراق",
+    "European Parliament": "پەرلەمانی ئەورووپا",
+    "Italian parliament": "پەرلەمانی ئیتاڵیا",
+    "British parliament": "پەرلەمانی بەریتانیا",
+    "French parliament": "پەرلەمانی فەڕەنسا",
+    "German parliament": "پەرلەمانی ئەڵمانیا",
+    "Turkish parliament": "پەرلەمانی تورکیا",
+    "Iranian parliament": "پەرلەمانی ئێران",
+    "House of Representatives": "پەرلەمان",
+    "parliament": "پەرلەمان",
     # Military & conflict terms
     "airstrikes": "هێرشە ئاسمانییەکان",
     "airstrike": "هێرشی ئاسمانی",
@@ -72,6 +88,11 @@ _FOREIGN_VARIANT_TO_SORANI: dict[str, str] = {
     "حلف الناتو": "ناتۆ",
     "الناتو": "ناتۆ",
     "الاتحاد الأوروبي": "یەکێتیی ئەورووپا",
+    "مجلس النواب العراقي": "پەرلەمانی عێراق",
+    "البرلمان العراقي": "پەرلەمانی عێراق",
+    "البرلمان الأوروبي": "پەرلەمانی ئەورووپا",
+    "البرلمان الإيطالي": "پەرلەمانی ئیتاڵیا",
+    "البرلمان": "پەرلەمان",
     "آتش‌بس": "ئاگربەست",
     "آتش بس": "ئاگربەست",
     "تحریم‌ها": "سزاکان",
@@ -102,6 +123,28 @@ _RTL_COMMA_RE = re.compile(rf"({_KURDISH_CHAR})\s*,")
 _RTL_SEMICOLON_RE = re.compile(rf"({_KURDISH_CHAR})\s*;")
 _SPACE_BEFORE_PUNCT_RE = re.compile(r"[ \t]+([،؛؟.!])")
 _MISSING_SPACE_AFTER_PUNCT_RE = re.compile(rf"([،؛؟])({_KURDISH_CHAR}|[A-Za-z0-9])")
+
+# Guard against over-broad Iraq-specific parliament substitution on non-Iraq stories
+_GENERIC_PARLIAMENT_KEYS: frozenset[str] = frozenset({
+    "parliament",
+    "house of representatives",
+    "البرلمان",
+    "مجلس النواب",
+})
+_IRAQ_CONTEXT_RE = re.compile(
+    r"(\biraq(?:i|'s)?\b|\bbaghdad\b|\bmosul\b|\bbasra\b|عێراق|العراق|بەغدا|بغداد)",
+    re.IGNORECASE,
+)
+_IRAQI_PARLIAMENT_SORANI_RE = re.compile(
+    rf"{_BOUNDARY_LEFT}(?:پەرلەمانی\s+عێراق|ئەنجوو?مەنی\s+نوێنەرانی\s+عێراق){_BOUNDARY_RIGHT}"
+)
+
+
+def _sanitize_override_value(key: str, value: str) -> str:
+    """Prevent bare generic legislative keys from being overridden to Iraq-specific Sorani."""
+    if key.strip().lower() in _GENERIC_PARLIAMENT_KEYS and _IRAQI_PARLIAMENT_SORANI_RE.search(value):
+        return "پەرلەمان"
+    return value
 
 
 def _protect_urls(text: str) -> tuple[str, list[str]]:
@@ -179,13 +222,14 @@ class SoraniGlossary:
         merged: dict[str, str] = dict(DEFAULT_SORANI_GLOSSARY) if include_defaults else {}
         if load_env_overrides:
             env_raw = getattr(config, "TRANSLATION_GLOSSARY_OVERRIDES", "")
-            merged.update(_parse_env_glossary_overrides(env_raw))
+            for k, v in _parse_env_glossary_overrides(env_raw).items():
+                merged[k] = _sanitize_override_value(k, v)
         if overrides:
             for k, v in overrides.items():
                 ks = str(k).strip()
                 vs = str(v).strip()
                 if ks and vs:
-                    merged[ks] = vs
+                    merged[ks] = _sanitize_override_value(ks, vs)
 
         self._terms: dict[str, str] = merged
         self._version: str = self._compute_version(merged)
@@ -279,6 +323,11 @@ class SoraniGlossary:
 
         for calque_re, replacement in _LITERAL_CALQUE_REPAIRS:
             result = calque_re.sub(replacement, result)
+
+        # Strip hallucinated/over-broad "پەرلەمانی عێراق" when the source text is not about Iraq
+        if source_text and source_text.strip() and not _IRAQ_CONTEXT_RE.search(source_text):
+            if _IRAQI_PARLIAMENT_SORANI_RE.search(result):
+                result = _IRAQI_PARLIAMENT_SORANI_RE.sub("پەرلەمان", result)
 
         result = _restore_urls(result, urls)
         result = normalize_rtl_punctuation(result)

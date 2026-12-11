@@ -16,7 +16,7 @@ from typing import Any, Optional
 from urllib.parse import urljoin, urlparse
 
 import aiohttp
-from bs4 import BeautifulSoup, Tag
+from bs4 import BeautifulSoup, NavigableString, Tag
 from dateutil import parser as dt_parser
 
 from config import MAX_ARTICLE_AGE_HOURS, REQUEST_TIMEOUT, TELEGRAM_SOURCE_CHANNELS
@@ -109,38 +109,79 @@ _ALLOWED_IMAGE_SCHEMES = frozenset({"http", "https"})
 _MEANINGFUL_CHAR_RE = re.compile(r"[A-Za-z0-9\u0621-\u064A\u0671-\u06D5]")
 
 
+def _extract_telegram_node_text(node: Tag) -> str:
+    """
+    Extract text from a `.tgme_widget_message_text` DOM node while preserving
+    explicit `<br><br>` and block-tag (`<p>`, `<div>`, `<blockquote>`) paragraph
+    breaks as `\\n\\n` (which `Tag.get_text('\\n')` otherwise collapses into single `\\n`).
+    """
+    parts: list[str] = []
+
+    def _walk(el: object) -> None:
+        if isinstance(el, NavigableString):
+            parts.append(str(el))
+            return
+        if not isinstance(el, Tag):
+            return
+        tag_name = (el.name or "").lower()
+        if tag_name == "br":
+            parts.append("\n")
+            return
+        is_block = tag_name in ("p", "div", "blockquote", "li")
+        if is_block and parts and not parts[-1].endswith("\n\n"):
+            parts.append("\n\n")
+        for child in el.children:
+            _walk(child)
+        if is_block and parts and not parts[-1].endswith("\n\n"):
+            parts.append("\n\n")
+
+    for child in node.children:
+        _walk(child)
+    return "".join(parts)
+
+
 def clean_telegram_message_text(raw_text: str) -> str:
     """
     Clean raw Telegram message text by removing irrelevant @handles, t.me URLs,
     promotional hashtags, forwarded signatures, watermarks, and decorative emojis
-    while preserving factual sentences, names, locations, dates, and numbers.
+    while preserving factual sentences, multi-paragraph breaks (`\\n\\n`), names,
+    locations, dates, and numbers.
     """
     if not raw_text:
         return ""
 
-    text = html.unescape(raw_text)
+    text = html.unescape(raw_text).replace("\r\n", "\n").replace("\r", "\n")
     cleaned_lines: list[str] = []
+    pending_para_break = False
 
     for line in text.splitlines():
-        work = line.strip()
-        if not work:
+        raw_stripped = line.strip()
+        if not raw_stripped:
+            if cleaned_lines:
+                pending_para_break = True
             continue
-        if _HASHTAG_ONLY_LINE_RE.match(work):
+        if _HASHTAG_ONLY_LINE_RE.match(raw_stripped):
             continue
 
-        work = _TME_URL_RE.sub("", work)
+        work = _TME_URL_RE.sub("", raw_stripped)
         work = _GENERIC_URL_RE.sub("", work)
         work = _HANDLE_RE.sub("", work)
         work = _DECORATIVE_ARTIFACTS_RE.sub(" ", work)
         # Turn inline topical hashtags like #بغداد into plain words while dropping # symbol
         work = _INLINE_HASHTAG_RE.sub(r"\1", work)
-        work = re.sub(r"\s+", " ", work).strip(" \t\r-–—|")
+        work = re.sub(r"[ \t]+", " ", work).strip(" \t\r-–—|")
 
         if not work:
             continue
         if any(sig.match(work) for sig in _SIGNATURE_LINE_PATTERNS):
             continue
+        if pending_para_break and cleaned_lines and cleaned_lines[-1] != "":
+            cleaned_lines.append("")
+        pending_para_break = False
         cleaned_lines.append(work)
+
+    while cleaned_lines and cleaned_lines[-1] == "":
+        cleaned_lines.pop()
 
     result = "\n".join(cleaned_lines).strip()
     return re.sub(r"\n{3,}", "\n\n", result)
@@ -663,12 +704,25 @@ def _derive_headline_and_summary(cleaned_text: str) -> tuple[str, str]:
         else:
             headline = flat[:240].strip()
 
-    # Keep summary <= 1500 chars cleanly at word boundary (never mid-word or mid-number)
-    if len(flat) <= 1500:
-        summary_out = flat
+    # Preserve clean multi-paragraph spacing (`\n\n`) in summary_out instead of flattening paragraphs
+    raw_paragraphs = [
+        re.sub(r"[ \t]+", " ", " ".join(ln.strip() for ln in para.splitlines() if ln.strip())).strip()
+        for para in re.split(r"\n\s*\n", cleaned_text.strip())
+    ]
+    paragraphs = [p for p in raw_paragraphs if p]
+    preserved_body = "\n\n".join(paragraphs) if paragraphs else flat
+
+    # Keep summary <= 1500 chars cleanly at sentence/word boundary (never mid-word or mid-number)
+    if len(preserved_body) <= 1500:
+        summary_out = preserved_body
     else:
-        sum_cut = flat.rfind(" ", 0, 1500)
-        summary_out = flat[: (sum_cut if sum_cut > 1000 else 1500)].strip()
+        window = preserved_body[:1500]
+        sent_matches = list(_TELEGRAM_SENTENCE_END_RE.finditer(window))
+        if sent_matches and sent_matches[-1].start() > 900:
+            summary_out = window[: sent_matches[-1].start() + 1].strip()
+        else:
+            sum_cut = max(window.rfind(" "), window.rfind("\n"))
+            summary_out = window[: (sum_cut if sum_cut > 1000 else 1500)].strip()
     return headline, summary_out
 
 
@@ -749,7 +803,7 @@ class TelegramSource(BaseSource):
                 continue
             tnode = node.select_one(".tgme_widget_message_text")
             if tnode is not None:
-                ctext = clean_telegram_message_text(tnode.get_text("\n"))
+                ctext = clean_telegram_message_text(_extract_telegram_node_text(tnode))
                 if ctext:
                     grouped_captions.setdefault(gid, ctext)
                     if extract_telegram_video_url(node):
@@ -785,7 +839,7 @@ class TelegramSource(BaseSource):
 
                 text_node = msg_node.select_one(".tgme_widget_message_text")
                 if text_node is not None:
-                    cleaned_text = clean_telegram_message_text(text_node.get_text("\n"))
+                    cleaned_text = clean_telegram_message_text(_extract_telegram_node_text(text_node))
                 else:
                     gid = self._extract_group_key(msg_node)
                     if (

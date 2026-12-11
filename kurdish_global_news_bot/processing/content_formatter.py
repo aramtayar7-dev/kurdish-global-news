@@ -13,6 +13,7 @@ import logging
 import re
 from typing import Optional
 
+import config
 from config import CATEGORY_EMOJIS, CATEGORY_META
 from processing.translator import (
     is_valid_kurdish_sorani,
@@ -533,6 +534,416 @@ _BARE_WIRE_BREAKING_PREFIX_RE = re.compile(
 )
 _LEADING_ALERT_EMOJI_ONLY_RE = re.compile(r"^(?:(?:🔴|⚡|🚨)\ufe0f?\s*)+")
 _LEADING_PIPE_SEP_RE = re.compile(r"^[\|•»]+\s*")
+_LEADING_FLAG_EMOJI_RE = re.compile(
+    r"^(?:(?:[\U0001F1E6-\U0001F1FF]{2}|🏳️‍🌈|🏴‍☠️|🏴[\U000E0061-\U000E007A]+\U000E007F|☀️|☀)\ufe0f?\s*)+"
+)
+_FLAG_OUTLET_DATELINE_STRIP_RE = re.compile(
+    r"(?:"
+    r"هەولێر\s*[-–—:|]+\s*کوردستان\s*(?:24|٢٤)?|"
+    r"Erbil\s*[-–—:|]+\s*Kurdistan\s*(?:24)?|"
+    r"کوردستان\s*(?:24|٢٤)|"
+    r"Kurdistan\s*24|"
+    r"\bRudaw\b|"
+    r"(?:ڕووداو|رووداو)|"
+    r"Sabereen\s+(?:News|Plus)|"
+    r"North\s+Press(?:\s+Agency)?"
+    r")",
+    re.IGNORECASE,
+)
+
+# Multi-language (English, Arabic, Sorani) country & international bloc flag table.
+# Tuples: (flag_emoji, case_insensitive_terms, case_sensitive_acronyms)
+_COUNTRY_FLAG_EMOJI_SPECS: tuple[tuple[str, tuple[str, ...], tuple[str, ...]], ...] = (
+    # North Korea & South Korea first so compound "North/South Korea" phrases match cleanly
+    (
+        "🇰🇵",
+        (
+            "North Korea", "North Korean", "Pyongyang", "Kim Jong Un", "Kim Jong-un",
+            "کۆریای باکوور", "کۆریای باکور", "پیۆنگ یانگ", "پیۆنگیانگ", "کیم جۆنگ ئون",
+            "كوريا الشمالية", "بيونغ يانغ", "كيم جونغ أون",
+        ),
+        ("DPRK", "KCNA"),
+    ),
+    (
+        "🇰🇷",
+        (
+            "South Korea", "South Korean", "Seoul",
+            "کۆریای باشوور", "کۆریای باشور", "سیۆل", "سیئۆل", "سێئول",
+            "كوريا الجنوبية", "سيول", "سيئول",
+        ),
+        ("ROK",),
+    ),
+    (
+        "🇺🇸",
+        (
+            "United States", "U.S.A.", "U.S.", "American", "Washington", "White House",
+            "Pentagon", "Trump",
+            "ئەمریکا", "ئەمەریکا", "ویلایەتە یەکگرتووەکان", "واشنتۆن", "واشنتن",
+            "کۆشکی سپی", "پنتاگۆن", "پێنتاگۆن", "ترەمپ",
+            "الولايات المتحدة", "أمريكا", "أميركا", "واشنطن", "البيت الأبيض", "البنتاغون", "ترامب",
+        ),
+        ("USA", "US", "CENTCOM"),
+    ),
+    (
+        "🇮🇱",
+        (
+            "Israel", "Israeli", "Tel Aviv", "Netanyahu",
+            "ئیسرائیل", "تەلئەبیب", "تەلئەڤیڤ", "نەتەنیاهۆ",
+            "إسرائيل", "تل أبيب", "نتنياهو",
+        ),
+        ("IDF",),
+    ),
+    (
+        "🇮🇷",
+        (
+            "Iran", "Iranian", "Tehran", "Isfahan",
+            "ئێران", "تاران", "تەهران", "سپای پاسداران", "ئەسفەهان",
+            "إيران", "طهران", "الحرس الثوري",
+        ),
+        ("IRGC",),
+    ),
+    (
+        "🇮🇶",
+        (
+            "Iraq", "Iraqi", "Baghdad", "Basra", "Mosul", "Anbar", "Najaf", "Karbala",
+            "عێراق", "بەغدا", "بەسرە", "مووسڵ", "موسڵ", "ئەنبار", "نەجەف", "کەربەلا",
+            "العراق", "بغداد", "البصرة", "الموصل",
+        ),
+        (),
+    ),
+    (
+        "🇷🇺",
+        (
+            "Russia", "Russian", "Moscow", "Kremlin", "Putin",
+            "ڕووسیا", "روسیا", "مۆسکۆ", "کرێملین", "پوتین", "پووتین",
+            "روسيا", "موسكو", "الكرملين", "بوتين",
+        ),
+        (),
+    ),
+    (
+        "🇺🇦",
+        (
+            "Ukraine", "Ukrainian", "Kyiv", "Kiev", "Zelensky", "Zelenskyy",
+            "ئۆکراینا", "ئۆکرانیا", "کیێڤ", "زێلێنسکی", "زیلینسکی",
+            "أوكرانيا", "كييف", "زيلينسكي",
+        ),
+        (),
+    ),
+    (
+        "🇹🇷",
+        (
+            "Turkey", "Türkiye", "Turkish", "Ankara", "Istanbul", "Erdogan",
+            "تورکیا", "ئەنقەرە", "ئەنکەرە", "ئیستەنبوڵ", "ئەردۆغان",
+            "تركيا", "أنقرة", "إسطنبول", "أردوغان",
+        ),
+        (),
+    ),
+    (
+        "🇸🇾",
+        (
+            "Syria", "Syrian", "Damascus", "Aleppo", "Tartous", "Tartus", "Latakia",
+            "سووریا", "سوریا", "دیمەشق", "حەلەب", "حومس", "تەرتووس", "تەرتوس",
+            "سوريا", "دمشق", "حلب", "طرطوس", "اللاذقية",
+        ),
+        (),
+    ),
+    (
+        "🇱🇧",
+        (
+            "Lebanon", "Lebanese", "Beirut", "Hezbollah",
+            "لوبنان", "بەیروت", "بەیرووت", "حیزبوڵڵا", "حزبوڵڵا",
+            "لبنان", "بيروت", "حزب الله",
+        ),
+        (),
+    ),
+    (
+        "🇵🇸",
+        (
+            "Palestine", "Palestinian", "Gaza", "West Bank", "Ramallah", "Rafah", "Hamas",
+            "فەلەستین", "غەززە", "غەزە", "کەرتی غەززە", "کەرتی ڕۆژئاوا", "ڕامەڵڵا", "ڕەفەح", "حەماس",
+            "فلسطين", "غزة", "الضفة الغربية", "رام الله", "رفح", "حماس",
+        ),
+        (),
+    ),
+    (
+        "🇾🇪",
+        (
+            "Yemen", "Yemeni", "Sanaa", "Houthi", "Houthis", "Ansarallah",
+            "یەمەن", "سەنعا", "حووسی", "حوسی", "حووسییەکان", "ئەنساروڵڵا",
+            "اليمن", "صنعاء", "الحوثي", "الحوثيون", "الحوثيين",
+        ),
+        (),
+    ),
+    (
+        "🇨🇳",
+        (
+            "China", "Chinese", "Beijing",
+            "چین", "پەکین", "بێیجینگ",
+            "الصين", "بكين",
+        ),
+        (),
+    ),
+    (
+        "🇬🇧",
+        (
+            "United Kingdom", "Britain", "British", "London",
+            "بەریتانیا", "شانشینی یەکگرتوو", "لەندەن",
+            "بريطانيا", "المملكة المتحدة", "لندن",
+        ),
+        ("UK",),
+    ),
+    (
+        "🇫🇷",
+        (
+            "France", "French", "Paris", "Macron",
+            "فەرەنسا", "فەڕەنسا", "پاریس", "ماکرۆن",
+            "فرنسا", "باريس", "ماكرون",
+        ),
+        (),
+    ),
+    (
+        "🇩🇪",
+        (
+            "Germany", "German", "Berlin",
+            "ئەڵمانیا", "بەرلین",
+            "ألمانيا", "برلين",
+        ),
+        (),
+    ),
+    (
+        "🇮🇹",
+        (
+            "Italy", "Italian", "Rome", "Meloni",
+            "ئیتاڵیا", "ئیتاڵی", "ڕۆما", "مێلۆنی",
+            "إيطاليا", "روما", "ميلوني",
+        ),
+        (),
+    ),
+    (
+        "🇪🇺",
+        (
+            "European Union", "European Parliament", "Brussels",
+            "یەکێتیی ئەورووپا", "یەکێتی ئەورووپا", "یەکێتیی ئەوروپا", "یەکێتی ئەوروپا",
+            "پەرلەمانی ئەورووپا", "برۆکسل",
+            "الاتحاد الأوروبي", "البرلمان الأوروبي", "بروكسل",
+        ),
+        ("EU",),
+    ),
+    (
+        "🇺🇳",
+        (
+            "United Nations", "UN Security Council",
+            "نەتەوە یەکگرتووەکان", "ئەنجوومەنی ئاسایشی نەتەوە یەکگرتووەکان",
+            "الأمم المتحدة", "مجلس الأمن الدولي",
+        ),
+        ("UN", "UNSC"),
+    ),
+    (
+        "🇸🇦",
+        (
+            "Saudi Arabia", "Saudi", "Riyadh",
+            "سعوودیە", "سعودیە", "عەرەبستانی سعوودی", "ڕیاز",
+            "السعودية", "الرياض",
+        ),
+        (),
+    ),
+    (
+        "🇦🇪",
+        (
+            "United Arab Emirates", "Abu Dhabi", "Dubai",
+            "ئیمارات", "ئەبوزەبی", "ئەبووزەبی", "دوبەی",
+            "الإمارات", "أبوظبي", "دبي",
+        ),
+        ("UAE",),
+    ),
+    (
+        "🇶🇦",
+        (
+            "Qatar", "Qatari", "Doha",
+            "قەتەر", "دەوحە",
+            "قطر", "الدوحة",
+        ),
+        (),
+    ),
+    (
+        "🇪🇬",
+        (
+            "Egypt", "Egyptian", "Cairo",
+            "میسر", "قاهیرە",
+            "مصر", "القاهرة",
+        ),
+        (),
+    ),
+    (
+        "🇯🇴",
+        (
+            "Jordan", "Jordanian", "Amman",
+            "ئوردن", "عەممان",
+            "الأردن", "عمان",
+        ),
+        (),
+    ),
+    # Kurdistan: strictly explicit Kurdistan/Kurdish entities (never bare باشوور/ڕۆژئاوا/هەرێم)
+    (
+        "☀️",
+        (
+            "Kurdistan Region", "Iraqi Kurdistan", "Kurdistan", "Kurdish", "Erbil", "Hewler",
+            "Sulaymaniyah", "Duhok", "Halabja", "Kirkuk", "Peshmerga", "Rojava", "Qamishli", "Kobani",
+            "هەرێمی کوردستان", "کوردستان", "هەولێر", "سلێمانی", "دهۆک", "هەڵەبجە", "کەرکووک", "کەرکوک",
+            "پێشمەرگە", "قامیشلۆ", "کۆبانێ",
+            "إقليم كردستان", "كردستان", "أربيل", "السليمانية", "دهوك", "كركوك", "البيشمركة",
+        ),
+        ("KRG", "SDF"),
+    ),
+    # Additional key international countries for global coverage
+    ("🇦🇫", ("Afghanistan", "Afghan", "Kabul", "Taliban", "ئەفغانستان", "کابول", "کابوڵ", "تالیبان", "أفغانستان", "كابل"), ()),
+    ("🇸🇩", ("Sudan", "Sudanese", "Khartoum", "Darfur", "سوودان", "سودان", "خەرتووم", "دارفور", "السودان", "الخرطوم", "دارفور"), ()),
+    ("🇸🇴", ("Somalia", "Somali", "Mogadishu", "Baidoa", "سۆماڵ", "مۆگادیشۆ", "بەیدۆوا", "الصومال", "مقديشو"), ()),
+    ("🇱🇾", ("Libya", "Libyan", "Tripoli", "لیبیا", "تەرابلوس", "ليبيا", "طرابلس"), ()),
+    ("🇵🇰", ("Pakistan", "Pakistani", "Islamabad", "پاکستان", "ئیسلامئاباد", "باكستان"), ()),
+    ("🇮🇳", ("India", "Indian", "New Delhi", "هیندستان", "نیودەلهی", "الهند"), ()),
+    ("🇯🇵", ("Japan", "Japanese", "Tokyo", "ژاپۆن", "تۆکیۆ", "اليابان", "طوكيو"), ()),
+    ("🇹🇼", ("Taiwan", "Taiwanese", "Taipei", "تایوان", "تایپێ", "تايوان"), ()),
+    ("🇨🇦", ("Canada", "Canadian", "Ottawa", "کەنەدا", "ئۆتاوا", "كندا"), ()),
+    ("🇪🇸", ("Spain", "Spanish", "Madrid", "ئیسپانیا", "مەدرید", "إسبانيا"), ()),
+    ("🇵🇱", ("Poland", "Polish", "Warsaw", "پۆڵەندا", "وارسۆ", "بولندا"), ()),
+    ("🇻🇪", ("Venezuela", "Venezuelan", "Caracas", "ڤەنزوێلا", "کاراکاس", "فنزويلا"), ()),
+)
+
+_KURDISH_SCRIPT_WORD_RE = re.compile(r"[\u0621-\u064A\u0671-\u06D5]")
+# Allow common Sorani/Arabic attached inflectional suffixes (ی، یی، ەکان، ان، دا، ش، ...) on non-Latin terms
+_RTL_TERM_RIGHT = r"(?:(?:ی|یی|ییەکان|ەکان|ان|انی|دا|ش|یش|ە)?)(?![A-Za-z0-9_\u0621-\u064A\u0660-\u0669\u0671-\u06D5\u06F0-\u06F9\u200C])"
+
+
+def _compile_flag_emoji_matchers() -> list[tuple[str, re.Pattern[str]]]:
+    matchers: list[tuple[str, re.Pattern[str]]] = []
+    for flag, ci_terms, cs_terms in _COUNTRY_FLAG_EMOJI_SPECS:
+        ci_parts: list[str] = []
+        for term in sorted(ci_terms, key=len, reverse=True):
+            esc = re.escape(term).replace(r"\ ", r"\s+")
+            if _KURDISH_SCRIPT_WORD_RE.search(term):
+                ci_parts.append(rf"{_BOUNDARY_LEFT}(?:[وبلف])?(?:ال|بە|لە)?{esc}{_RTL_TERM_RIGHT}")
+            elif term.endswith("."):
+                ci_parts.append(rf"(?<![A-Za-z0-9_]){esc}(?![A-Za-z0-9_])")
+            else:
+                ci_parts.append(rf"\b{esc}\b")
+        if ci_parts:
+            matchers.append((flag, re.compile("|".join(ci_parts), re.IGNORECASE)))
+        if cs_terms:
+            cs_parts = [rf"\b{re.escape(ac)}\b" for ac in sorted(cs_terms, key=len, reverse=True)]
+            matchers.append((flag, re.compile("|".join(cs_parts))))
+    return matchers
+
+
+_COMPILED_FLAG_EMOJI_MATCHERS: list[tuple[str, re.Pattern[str]]] = _compile_flag_emoji_matchers()
+
+
+def strip_leading_flag_emojis(text: str) -> str:
+    """Strip any raw leading country/bloc flag emojis and trailing separator pipes/spaces."""
+    if not isinstance(text, str) or not text:
+        return ""
+    work = text
+    for _ in range(4):
+        prev = work
+        work = _DIRECTIONAL_CONTROL_PREFIX_RE.sub("", work)
+        work = _LEADING_FLAG_EMOJI_RE.sub("", work)
+        work = _LEADING_PIPE_SEP_RE.sub("", work)
+        if work == prev:
+            break
+    return work.strip()
+
+
+def _extract_flags_from_text(text: str, max_flags: int = 3) -> list[str]:
+    """Return up to `max_flags` unique flag emojis ordered strictly by appearance in `text`."""
+    cleaned = _FLAG_OUTLET_DATELINE_STRIP_RE.sub(" ", text or "")
+    if not cleaned.strip():
+        return []
+
+    raw_hits: list[tuple[int, int, str]] = []
+    for flag, pat in _COMPILED_FLAG_EMOJI_MATCHERS:
+        for m in pat.finditer(cleaned):
+            raw_hits.append((m.start(), m.end(), flag))
+
+    if not raw_hits:
+        return []
+
+    # Sort by earliest start position, preferring longer spans when two terms start at the same offset
+    raw_hits.sort(key=lambda item: (item[0], -(item[1] - item[0])))
+
+    flags: list[str] = []
+    used_spans: list[tuple[int, int]] = []
+    for start, end, flag in raw_hits:
+        if any(not (end <= s or start >= e) for s, e in used_spans):
+            continue
+        used_spans.append((start, end))
+        if flag not in flags:
+            flags.append(flag)
+            if len(flags) >= max_flags:
+                break
+    return flags
+
+
+def extract_country_flags(
+    headline: str,
+    body: str = "",
+    *,
+    max_flags: Optional[int] = None,
+) -> str:
+    """
+    Extract up to `max_flags` (default 3) unique country/bloc flag emojis ordered by
+    their appearance in `headline` first, falling back to `body` only when none appear
+    in `headline`. Returns an empty string when no country/region is detected.
+    """
+    cap = int(getattr(config, "TELEGRAM_MAX_HEADLINE_FLAGS", 3)) if max_flags is None else max(1, int(max_flags))
+    headline_flags = _extract_flags_from_text(headline, max_flags=cap)
+    if headline_flags:
+        return "".join(headline_flags)
+    if body:
+        body_flags = _extract_flags_from_text(body, max_flags=cap)
+        if body_flags:
+            return "".join(body_flags)
+    return ""
+
+
+def extract_article_country_flags(
+    article: Article,
+    *,
+    clean_title: str = "",
+    clean_summary: str = "",
+    max_flags: Optional[int] = None,
+) -> str:
+    """
+    Extract up to `max_flags` unique country/region flag emojis for an Article:
+      1. Prefer translated Sorani headline (`clean_title`), then `original_title`.
+      2. Fall back to `clean_summary`, then `original_summary` only when headlines match nothing.
+      3. Never emit `☀️` when the article fails `is_genuine_kurdistan_event` and targets a foreign country.
+    """
+    cap = int(getattr(config, "TELEGRAM_MAX_HEADLINE_FLAGS", 3)) if max_flags is None else max(1, int(max_flags))
+    allow_kurdistan_flag = True
+    try:
+        from core.importance_ranker import _is_foreign_headline_without_kurdistan
+
+        if _is_foreign_headline_without_kurdistan(article):
+            allow_kurdistan_flag = False
+    except Exception:
+        pass
+
+    def _filter_flags(found: list[str]) -> list[str]:
+        if allow_kurdistan_flag:
+            return found[:cap]
+        return [f for f in found if f != "☀️"][:cap]
+
+    for candidate_headline in (clean_title, getattr(article, "original_title", "") or ""):
+        found = _filter_flags(_extract_flags_from_text(candidate_headline, max_flags=cap + 1))
+        if found:
+            return "".join(found)
+
+    for candidate_body in (clean_summary, getattr(article, "original_summary", "") or ""):
+        found = _filter_flags(_extract_flags_from_text(candidate_body, max_flags=cap + 1))
+        if found:
+            return "".join(found)
+
+    return ""
 _DUPLICATE_PUNCT_RE = re.compile(r"[.!؟?،,؛;:\"'«»“”‘’()\[\]{}\-–—_|/\\]+")
 _ALL_DIGITS_TO_ASCII = str.maketrans("٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹", "01234567890123456789")
 _SAFE_SENTENCE_SPLIT_RE = re.compile(
@@ -542,9 +953,9 @@ _SAFE_SENTENCE_SPLIT_RE = re.compile(
 
 def strip_leading_breaking_prefix(text: str) -> str:
     """
-    Idempotently strip repeated leading breaking/urgent prefixes and alert emojis
-    (`🔴`, `⚡`, `بەپەلە |`, `عاجل |`, `BREAKING:`, `URGENT —`, `🔄 نوێکردنەوە |`, etc.)
-    in a loop until only the clean headline/body remains.
+    Idempotently strip repeated leading breaking/urgent prefixes, leading flag emojis,
+    and alert emojis (`🔴`, `⚡`, `بەپەلە |`, `عاجل |`, `BREAKING:`, `URGENT —`,
+    `🔄 نوێکردنەوە |`, `🇰🇵🇺🇸`, etc.) in a loop until only the clean headline/body remains.
     """
     if not isinstance(text, str) or not text:
         return ""
@@ -552,6 +963,7 @@ def strip_leading_breaking_prefix(text: str) -> str:
     for _ in range(8):
         prev = work
         work = _DIRECTIONAL_CONTROL_PREFIX_RE.sub("", work)
+        work = _LEADING_FLAG_EMOJI_RE.sub("", work)
         work = _EMOJI_PLUS_BREAKING_NO_SEP_RE.sub("", work)
         work = _DUPLICATE_PREFIX_RE.sub("", work)
         work = _BARE_WIRE_BREAKING_PREFIX_RE.sub("", work)
@@ -643,29 +1055,44 @@ def _is_duplicate_summary(headline: str, summary: str) -> bool:
 
 def reconcile_headline_and_summary(raw_title: str, raw_summary: str) -> tuple[str, str]:
     """
-    Clean leading breaking prefixes from `(raw_title, raw_summary)`, heal mid-word or
-    mid-number truncated headlines (e.g. `... نزیکەی ٣.` vs `... نزیکەی 3600 خێزان ...`)
-    using the complete first sentence of `raw_summary`, and strip any duplicated first
-    sentence from the body so single-sentence dispatches appear ONCE in full.
+    Clean leading breaking prefixes and raw flag emojis from `(raw_title, raw_summary)`,
+    heal mid-word or mid-number truncated headlines (e.g. `... نزیکەی ٣.` vs
+    `... نزیکەی 3600 خێزان ...`) using the complete first sentence of `raw_summary`,
+    and strip any duplicated first sentence from the body while preserving multi-paragraph
+    breaks (`\\n\\n`) in remaining paragraphs.
     """
-    clean_title = strip_leading_breaking_prefix(sanitize_neutral_sorani_text((raw_title or "").strip()))
+    clean_title = strip_leading_breaking_prefix(
+        strip_leading_flag_emojis(sanitize_neutral_sorani_text((raw_title or "").strip()))
+    )
     clean_summary = strip_leading_breaking_prefix(
-        sanitize_neutral_sorani_text(strip_news_dateline((raw_summary or "").strip()))
+        strip_leading_flag_emojis(
+            sanitize_neutral_sorani_text(strip_news_dateline((raw_summary or "").strip()))
+        )
     )
 
     if not clean_summary:
         return clean_title, ""
-    if not clean_title:
-        sentences = _split_sentences_number_safe(clean_summary)
-        if sentences:
-            first = strip_leading_breaking_prefix(sentences[0])
-            rest = " ".join(sentences[1:]).strip()
-            return first, rest
-        return clean_summary, ""
 
-    sentences = _split_sentences_number_safe(clean_summary)
-    first_sent = strip_leading_breaking_prefix(sentences[0]) if sentences else clean_summary
-    rest_summary = " ".join(sentences[1:]).strip() if len(sentences) > 1 else ""
+    paragraphs = [p.strip() for p in re.split(r"\n\s*\n", clean_summary) if p.strip()]
+    if not paragraphs:
+        return clean_title, ""
+
+    first_para_sentences = _split_sentences_number_safe(paragraphs[0])
+    first_sent = (
+        strip_leading_breaking_prefix(first_para_sentences[0])
+        if first_para_sentences
+        else paragraphs[0]
+    )
+    first_para_rest = (
+        " ".join(first_para_sentences[1:]).strip()
+        if len(first_para_sentences) > 1
+        else ""
+    )
+    remaining_paras = ([first_para_rest] if first_para_rest else []) + paragraphs[1:]
+    rest_summary = "\n\n".join(remaining_paras).strip()
+
+    if not clean_title:
+        return first_sent, rest_summary
 
     norm_title = _normalize_for_duplicate_check(clean_title)
     norm_first = _normalize_for_duplicate_check(first_sent)
@@ -691,6 +1118,10 @@ def reconcile_headline_and_summary(raw_title: str, raw_summary: str) -> tuple[st
             if (is_truncated_prefix or len(first_sent) > len(clean_title)) and len(first_sent) <= 320:
                 clean_title = first_sent
             clean_summary = rest_summary
+        else:
+            clean_summary = "\n\n".join(paragraphs)
+    else:
+        clean_summary = "\n\n".join(paragraphs)
 
     if not clean_summary or _is_duplicate_summary(clean_title, clean_summary):
         return clean_title, ""
@@ -701,19 +1132,57 @@ def reconcile_headline_and_summary(raw_title: str, raw_summary: str) -> tuple[st
 class ContentFormatter:
     """Formats articles for Telegram publication in Kurdish Sorani."""
 
-    def _format_headline_from_clean(self, clean_title: str, article: Article) -> str:
+    def _format_headline_from_clean(
+        self,
+        clean_title: str,
+        article: Article,
+        *,
+        flags: str = "",
+    ) -> str:
         """
         Format a prefix-stripped Sorani headline with AT MOST ONE breaking/update prefix:
         `🔴 بەپەلە | ` when breaking, or `🔄 نوێکردنەوە | ` for non-breaking live thread updates.
+        When `flags` is provided on a breaking/thread headline, inserts `flags` right after
+        the breaking prefix (`🔴 بەپەلە | 🇰🇵🇺🇸🇰🇷 ...`).
         """
-        base_title = strip_leading_breaking_prefix(clean_title)
+        base_title = strip_leading_breaking_prefix(strip_leading_flag_emojis(clean_title))
+        flag_part = f"{flags} " if flags else ""
         if getattr(article, "is_breaking", False):
-            prefix = "🔴 بەپەلە | "
+            prefix = f"🔴 بەپەلە | {flag_part}"
         elif getattr(article, "is_thread_update", False) or getattr(article, "thread_root_message_id", None):
-            prefix = "🔄 نوێکردنەوە | "
+            prefix = f"🔄 نوێکردنەوە | {flag_part}"
         else:
             prefix = ""
         return self._escape_html(f"{prefix}{base_title}")
+
+    def _build_header(
+        self,
+        clean_title: str,
+        article: Article,
+        *,
+        fallback_emoji: str,
+        flags: str,
+    ) -> str:
+        """
+        Build the Telegram HTML headline line:
+          - Country flags detected (normal): `🇰🇵🇺🇸🇰🇷 <b>...</b>`
+          - Country flags detected (breaking): `<b>🔴 بەپەلە | 🇰🇵🇺🇸🇰🇷 ...</b>`
+          - No country flags detected: `{fallback_emoji} <b>...</b>` (or `{fallback_emoji} <b>🔴 بەپەلە | ...</b>`)
+        """
+        is_flagged_alert = bool(
+            flags
+            and (
+                getattr(article, "is_breaking", False)
+                or getattr(article, "is_thread_update", False)
+                or getattr(article, "thread_root_message_id", None)
+            )
+        )
+        if is_flagged_alert:
+            headline = self._format_headline_from_clean(clean_title, article, flags=flags)
+            return f"<b>{headline}</b>"
+        headline = self._format_headline_from_clean(clean_title, article)
+        lead = flags if flags else fallback_emoji
+        return f"{lead} <b>{headline}</b>"
 
     def _format_headline(self, article: Article) -> str:
         """
@@ -732,11 +1201,10 @@ class ContentFormatter:
         has_inline_source_button: bool = False,
     ) -> str:
         """
-        Format an article as a Telegram HTML text message.
+        Format an article as a Telegram HTML text message (up to 4,096 chars),
+        preserving full multi-paragraph bodies and prepending detected country flags.
         Omits the bottom text URL line when `has_inline_source_button=True`.
         """
-        parts: list[str] = []
-
         from core.importance_ranker import is_genuine_kurdistan_event, is_politics_or_war
 
         display_cat = article.category
@@ -748,39 +1216,49 @@ class ContentFormatter:
             article.translated_title or "",
             article.translated_summary or "",
         )
-        headline = self._format_headline_from_clean(clean_title, article)
-        parts.append(f"{emoji} <b>{headline}</b>")
+        flags = extract_article_country_flags(
+            article,
+            clean_title=clean_title,
+            clean_summary=summary,
+        )
+        header = self._build_header(clean_title, article, fallback_emoji=emoji, flags=flags)
 
-        if summary and not _is_duplicate_summary(clean_title, summary):
-            trimmed = strip_leading_breaking_prefix(
-                sanitize_neutral_sorani_text(self._truncate_summary(summary, max_len=650))
-            )
-            if trimmed and not _is_duplicate_summary(clean_title, trimmed):
-                parts.append(f"\n{self._escape_html(trimmed)}")
-
-        parts.append("\n━━━━━━━━━━━━━━━")
+        footer_parts: list[str] = ["\n━━━━━━━━━━━━━━━"]
         corrob_badge = format_corroboration_badge(
             int(getattr(article, "corroborated_source_count", 0) or 0)
         )
         if corrob_badge:
-            parts.append(corrob_badge)
-        parts.append(f"📂 {self._escape_html(kurdish_cat)}")
+            footer_parts.append(corrob_badge)
+        footer_parts.append(f"📂 {self._escape_html(kurdish_cat)}")
 
         if article.source_name:
-            parts.append(f"📡 {self._escape_html(article.source_name)}")
+            footer_parts.append(f"📡 {self._escape_html(article.source_name)}")
 
         if article.publication_date:
             date_str = self._format_date(article.publication_date)
             if date_str:
-                parts.append(f"🕐 {date_str}")
+                footer_parts.append(f"🕐 {date_str}")
 
         if not has_inline_source_button and article.original_url:
             raw_url = article.original_url.strip()
             if raw_url.lower().startswith(("http://", "https://")):
                 safe_url = self._escape_html(raw_url)
-                parts.append(f'\n🔗 <a href="{safe_url}">سەرچاوە</a>')
+                footer_parts.append(f'\n🔗 <a href="{safe_url}">سەرچاوە</a>')
+        footer = "\n".join(footer_parts)
 
-        return "\n".join(parts)
+        msg_limit = int(getattr(config, "TELEGRAM_MESSAGE_MAX_CHARS", 4096))
+        if summary and not _is_duplicate_summary(clean_title, summary):
+            full_body = strip_leading_breaking_prefix(sanitize_neutral_sorani_text(summary))
+            if full_body and not _is_duplicate_summary(clean_title, full_body):
+                candidate = f"{header}\n\n{self._escape_html(full_body)}\n{footer}"
+                if len(candidate) <= msg_limit:
+                    return candidate
+                max_body = max(200, msg_limit - len(header) - len(footer) - 8)
+                trimmed = sanitize_neutral_sorani_text(self._truncate_summary(full_body, max_len=max_body))
+                if trimmed and not _is_duplicate_summary(clean_title, trimmed):
+                    return f"{header}\n\n{self._escape_html(trimmed)}\n{footer}"
+
+        return f"{header}\n{footer}"
 
     def format_caption(
         self,
@@ -788,12 +1266,14 @@ class ContentFormatter:
         has_inline_source_button: bool = False,
     ) -> str:
         """
-        Format a photo caption guaranteed to fit within Telegram's 1024-character limit
-        without cutting mid-sentence (`...`) or truncating footer tags.
-        Omits the bottom text URL line when an inline source button is attached.
+        Format a photo/video caption guaranteed to fit within Telegram's 1,024-character limit:
+        - Prepends up to 3 unique country/region flag emojis when detected (category emoji fallback).
+        - Preserves full multi-paragraph body text with `\\n\\n` spacing whenever it fits within 1,024 chars.
+        - Trims cleanly at a full sentence boundary ONLY when the full caption exceeds 1,024 chars.
         """
         from core.importance_ranker import is_genuine_kurdistan_event, is_politics_or_war
 
+        caption_limit = int(getattr(config, "TELEGRAM_CAPTION_MAX_CHARS", 1024))
         display_cat = article.category
         if (display_cat or "").strip().lower() in {"kurdistan", "کوردستان", "كردستان"} and not is_genuine_kurdistan_event(article):
             display_cat = "military_conflict" if is_politics_or_war(article) else "politics_world"
@@ -803,8 +1283,12 @@ class ContentFormatter:
             article.translated_title or "",
             article.translated_summary or "",
         )
-        headline = self._format_headline_from_clean(clean_title, article)
-        header = f"{emoji} <b>{headline}</b>"
+        flags = extract_article_country_flags(
+            article,
+            clean_title=clean_title,
+            clean_summary=summary,
+        )
+        header = self._build_header(clean_title, article, fallback_emoji=emoji, flags=flags)
 
         footer_parts = [
             "\n━━━━━━━━━━━━━━━",
@@ -826,47 +1310,59 @@ class ContentFormatter:
 
         if not summary or _is_duplicate_summary(clean_title, summary):
             caption = f"{header}\n{footer}"
-            if len(caption) <= 1024:
+            if len(caption) <= caption_limit:
                 return caption
-            safe_head = self._truncate_summary(clean_title, max_len=max(120, 960 - len(footer)))
-            return f"{emoji} <b>{self._format_headline_from_clean(safe_head, article)}</b>\n{footer}"[:1024]
+            safe_head = self._truncate_summary(clean_title, max_len=max(120, caption_limit - len(footer) - 64))
+            return f"{self._build_header(safe_head, article, fallback_emoji=emoji, flags=flags)}\n{footer}"[:caption_limit]
 
-        # Compute exact budget for the summary inside Telegram's 1024-char caption limit
-        fixed_overhead = len(header) + len(footer) + 4  # spacing newlines
-        max_summary_budget = min(650, max(120, 1024 - fixed_overhead))
+        # Preserve full multi-paragraph summary whenever it fits cleanly within Telegram's 1,024-char limit
+        full_summary = strip_leading_breaking_prefix(sanitize_neutral_sorani_text(summary))
+        if not full_summary or _is_duplicate_summary(clean_title, full_summary):
+            caption = f"{header}\n{footer}"
+            if len(caption) <= caption_limit:
+                return caption
+            safe_head = self._truncate_summary(clean_title, max_len=max(120, caption_limit - len(footer) - 64))
+            return f"{self._build_header(safe_head, article, fallback_emoji=emoji, flags=flags)}\n{footer}"[:caption_limit]
 
-        candidate_summary = strip_leading_breaking_prefix(
-            sanitize_neutral_sorani_text(
-                self._truncate_summary(summary, max_len=max_summary_budget)
-            )
+        full_result = f"{header}\n\n{self._escape_html(full_summary)}\n{footer}"
+        if len(full_result) <= caption_limit:
+            return full_result
+
+        # Only trim when the full caption genuinely exceeds 1,024 characters (always at a full sentence boundary)
+        fixed_overhead = len(header) + len(footer) + 3  # `\n\n` + `\n`
+        max_summary_budget = max(80, caption_limit - fixed_overhead)
+
+        candidate_summary = sanitize_neutral_sorani_text(
+            self._truncate_summary(full_summary, max_len=max_summary_budget)
         )
         if not candidate_summary or _is_duplicate_summary(clean_title, candidate_summary):
             caption = f"{header}\n{footer}"
-            if len(caption) <= 1024:
+            if len(caption) <= caption_limit:
                 return caption
-            safe_head = self._truncate_summary(clean_title, max_len=max(120, 960 - len(footer)))
-            return f"{emoji} <b>{self._format_headline_from_clean(safe_head, article)}</b>\n{footer}"[:1024]
+            safe_head = self._truncate_summary(clean_title, max_len=max(120, caption_limit - len(footer) - 64))
+            return f"{self._build_header(safe_head, article, fallback_emoji=emoji, flags=flags)}\n{footer}"[:caption_limit]
+
         escaped_summary = self._escape_html(candidate_summary)
         result = f"{header}\n\n{escaped_summary}\n{footer}"
 
-        # Iteratively step down by sentence boundary if HTML escaping expanded past 1024 chars
-        while len(result) > 1024 and max_summary_budget > 80:
+        # Iteratively step down by sentence boundary if HTML escaping expanded past 1,024 chars
+        while len(result) > caption_limit and max_summary_budget > 80:
             max_summary_budget -= 60
             candidate_summary = sanitize_neutral_sorani_text(
-                self._truncate_summary(summary, max_len=max_summary_budget)
+                self._truncate_summary(full_summary, max_len=max_summary_budget)
             )
-            if not candidate_summary or _is_duplicate_summary(headline, candidate_summary):
+            if not candidate_summary or _is_duplicate_summary(clean_title, candidate_summary):
                 minimal = f"{header}\n{footer}"
-                return minimal if len(minimal) <= 1024 else f"<b>{headline[:200]}</b>\n{footer}"[:1024]
+                return minimal if len(minimal) <= caption_limit else f"<b>{self._escape_html(clean_title[:200])}</b>\n{footer}"[:caption_limit]
             escaped_summary = self._escape_html(candidate_summary)
             result = f"{header}\n\n{escaped_summary}\n{footer}"
 
-        if len(result) > 1024:
+        if len(result) > caption_limit:
             # Drop optional summary cleanly rather than breaking HTML anchor or cutting mid-sentence
             minimal = f"{header}\n{footer}"
-            if len(minimal) <= 1024:
+            if len(minimal) <= caption_limit:
                 return minimal
-            return f"<b>{headline[:200]}</b>\n{footer}"[:1024]
+            return f"<b>{self._escape_html(clean_title[:200])}</b>\n{footer}"[:caption_limit]
 
         return result
 

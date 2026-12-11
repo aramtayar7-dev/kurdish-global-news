@@ -36,7 +36,7 @@ class TestGeminiTranslationProvider:
     def test_provider_properties(self):
         provider = GeminiTranslationProvider(api_key="gem_k1, gem_k2", model="gemini-2.5-flash")
         assert provider.name == "Gemini"
-        assert provider.model == "gemini-2.5-flash"
+        assert provider.model == "gemini-3.5-flash-lite"
         assert provider.api_keys == ["gem_k1", "gem_k2"]
         assert provider.current_key == "gem_k1"
         assert provider.has_keys is True
@@ -71,7 +71,7 @@ class TestGeminiTranslationProvider:
         assert summary == payload_data["summary"]
         mock_session.post.assert_called_once()
         call_args, call_kwargs = mock_session.post.call_args
-        assert "gemini-3.8-flash" in call_args[0]
+        assert "gemini-3.5-flash-lite" in call_args[0]
         assert call_kwargs["headers"]["x-goog-api-key"] == "gem_test_123"
         assert call_kwargs["json"]["generationConfig"]["maxOutputTokens"] == 800
         assert call_kwargs["json"]["systemInstruction"]["parts"][0]["text"] == GEMINI_TRANSLATION_SYSTEM_PROMPT

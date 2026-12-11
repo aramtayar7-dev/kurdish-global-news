@@ -82,8 +82,10 @@ GEMINI_TRANSLATION_SYSTEM_PROMPT = (
     "  * Strip partisan insults, slurs, or derogatory adjectives against world leaders or officials (e.g., 'المجرم ترامب' -> 'دۆناڵد ترەمپ', 'تاوانبار نەتەنیاهۆ' -> 'بێنیامین نەتەنیاهۆ') and refer to every leader strictly by neutral name and official title.\n"
     "  * Neutralize derogatory labels against Iran, Iraq, Kurdistan Region, or any state/group while preserving independently verifiable facts of real territorial occupation, military presence, or disputed borders.\n\n"
     "Strict Journalistic & Sorani Quality Rules:\n"
-    "1. Informative 3-4 Sentence Body: Write a clear, complete Sorani news report of 3 to 4 complete sentences (350 to 650 characters) "
-    "so the entire post + metadata fits comfortably inside Telegram's 1024-character photo caption limit without cutting off mid-sentence.\n"
+    "1. Full Multi-Paragraph Fidelity: Write a clear, complete Sorani news report of at least 3 to 4 complete sentences "
+    "(typically 350 to 650 characters for brief wire reports, and up to ~850 characters with `\\n\\n` paragraph breaks "
+    "to preserve ALL substantive paragraphs of multi-paragraph Telegram dispatches) "
+    "so the entire post + metadata fits comfortably inside Telegram's 1,024-character media caption limit without over-compressing or cutting off mid-sentence.\n"
     "2. Headline & No Repetition: Write a crisp, punchy, neutral Sorani headline. NEVER repeat the headline verbatim or paraphrase it as the first sentence of the summary.\n"
     "3. 5Ws & Facts: Clearly convey what happened, who is involved, where, why it matters, and exact numbers/facts strictly from the source text. Do NOT invent facts, casualties, victories, or quotations.\n"
     "4. Accurate Terms (No Mistranslation): Translate roles and ages faithfully — NEVER translate 'man', 'official', or an older adult (e.g., a 62-year-old) as 'گەنج'; use accurate Sorani terms such as 'پیاوێکی تەمەن ٦٢ ساڵ' or 'بەرپرسێک'.\n"
@@ -105,7 +107,7 @@ GEMINI_KURDISH_REWRITE_SYSTEM_PROMPT = (
     "Editorial & Neutrality Rules:\n"
     "1. Non-Partisan Objectivity: Remove partisan hype, propaganda slogans, insults, slurs, or emotional epithets toward Iran, US, Israel, Iraq, the Kurdistan Region, or any leader/group (e.g. strip labels like 'تاوانبار'/'المجرم' before leader names), attributing disputed claims to their sources.\n"
     "2. Neutral Terminology: Normalize 'باکووری عێراق'/'باکوری عێراق'/'شمال العراق' -> 'هەرێمی کوردستان'; 'ئەمریکای دوژمن'/'دوژمنی ئەمریکی' -> 'ئەمریکا'; 'قەوارەی زایۆنی'/'دوژمنی زایۆنی' -> 'ئیسرائیل'; 'سووریای داگیرکراو' -> 'سووریا', while preserving documented factual military/territorial realities.\n"
-    "3. Headline & Structure: Craft a concise, neutral Sorani headline and a 3 to 4 complete-sentence news report (350 to 650 characters) that never repeats the headline verbatim.\n"
+    "3. Headline & Structure: Craft a concise, neutral Sorani headline and preserve all substantive paragraphs in the body (using `\\n\\n` between paragraphs, up to ~850 characters) without repeating the headline verbatim or over-compressing multi-paragraph reports.\n"
     "4. Complete Sentences, Orthography & RTL Punctuation: End every sentence with proper punctuation (. or ؟ or !), use Kurdish RTL punctuation (، and ؟), proper Sorani letters (ڕ, ڵ, ۆ, ێ, ە, ه, ک, ی), and preserve proper nouns, numbers, dates, and URLs accurately without Persian/Arabic leakage.\n"
     "5. No Agency Datelines or Boilerplate: Strip any raw news-agency/city datelines (e.g., 'قامیشلی، سوریا (نۆرس پرێس) –', 'هەولێر -', 'واشنتۆن (ڕۆیتەرز) -'), channel signatures, or footers ('زیاتر بخوێنەوە', 'بەردەوام بە لە خوێندنەوە') and avoid broken punctuation such as ', و,' or '، و،'.\n"
     "6. " + _DEFAULT_GLOSSARY_PROMPT_BLOCK + "\n"
@@ -306,8 +308,13 @@ def normalize_sorani_orthography(text: str, *, convert_arabic_ky: bool = True) -
         return ""
 
     cleaned = _HASHTAG_SYMBOL_RE.sub(r"\1", text.strip())
-    lines = [_normalize_sorani_line_tokens(ln, convert_arabic_ky=convert_arabic_ky) for ln in cleaned.splitlines()]
-    joined = "\n".join(ln.strip() for ln in lines if ln.strip() or len(lines) == 1)
+    lines = [
+        _normalize_sorani_line_tokens(ln, convert_arabic_ky=convert_arabic_ky).strip()
+        if ln.strip()
+        else ""
+        for ln in cleaned.splitlines()
+    ]
+    joined = re.sub(r"\n{3,}", "\n\n", "\n".join(lines)).strip()
     for pattern, repl in _SORANI_LEXICAL_CORRECTIONS:
         joined = pattern.sub(repl, joined)
     return joined.strip()
@@ -504,7 +511,7 @@ def trim_at_sentence_boundary(text: str, max_len: int = 650) -> str:
             return candidate
 
     # No sentence punctuation within limit: clean word boundary without '...' or dangling connectors
-    last_space = window.rfind(" ")
+    last_space = max(window.rfind(" "), window.rfind("\n"))
     if last_space > max_len // 2:
         trimmed = _clean_dangling_tail(window[:last_space])
         if trimmed:
@@ -1589,8 +1596,9 @@ class TranslationEngine:
                         )
                     )
                 )
+                summary_cap = int(getattr(config, "TELEGRAM_SUMMARY_MAX_CHARS", 900))
                 clean_summary = sanitize_neutral_sorani_text(
-                    trim_at_sentence_boundary(sanitize_neutral_sorani_text(normalized_sum), max_len=650)
+                    trim_at_sentence_boundary(sanitize_neutral_sorani_text(normalized_sum), max_len=summary_cap)
                 )
             if is_valid_kurdish_sorani(clean_title) and (
                 not has_source_summary or not clean_summary or is_valid_kurdish_sorani(clean_summary)
@@ -1691,14 +1699,27 @@ class TranslationEngine:
 
         fallback_summary = ""
         if has_source_summary:
-            # Keep fallback summary concise so caption stays within Telegram limit
-            trimmed_source = trim_at_sentence_boundary(strip_news_dateline(summary.strip()), max_len=1200)
-            translated_sum = await self._google_fallback.translate(trimmed_source, target_lang=target_lang)
-            cleaned_sum = strip_news_dateline(
-                normalize_sorani_orthography(self._post_process(translated_sum, trimmed_source))
-            )
+            # Keep fallback summary complete with paragraph spacing so full multi-paragraph posts fit Telegram's 1024-char limit
+            summary_cap = int(getattr(config, "TELEGRAM_SUMMARY_MAX_CHARS", 900))
+            trimmed_source = trim_at_sentence_boundary(strip_news_dateline(summary.strip()), max_len=1400)
+            raw_paras = [p.strip() for p in re.split(r"\n\s*\n", trimmed_source) if p.strip()]
+            if len(raw_paras) > 1:
+                translated_paras: list[str] = []
+                for para in raw_paras:
+                    tr_para = await self._google_fallback.translate(para, target_lang=target_lang)
+                    cleaned_para = strip_news_dateline(
+                        normalize_sorani_orthography(self._post_process(tr_para, para))
+                    )
+                    if cleaned_para:
+                        translated_paras.append(cleaned_para)
+                cleaned_sum = "\n\n".join(translated_paras)
+            else:
+                translated_sum = await self._google_fallback.translate(trimmed_source, target_lang=target_lang)
+                cleaned_sum = strip_news_dateline(
+                    normalize_sorani_orthography(self._post_process(translated_sum, trimmed_source))
+                )
             fallback_summary = sanitize_neutral_sorani_text(
-                trim_at_sentence_boundary(cleaned_sum, max_len=650)
+                trim_at_sentence_boundary(cleaned_sum, max_len=summary_cap)
             )
             sum_val = validate_sorani_translation(fallback_summary, trimmed_source, is_headline=False)
             if not fallback_summary or not sum_val.is_valid:
@@ -1748,9 +1769,13 @@ class TranslationEngine:
         if not translated:
             return ""
         from processing.content_formatter import sanitize_neutral_sorani_text
+        normalized_ws = "\n".join(
+            re.sub(r"[ \t]+", " ", ln).strip() for ln in translated.splitlines()
+        )
+        normalized_ws = re.sub(r"\n{3,}", "\n\n", normalized_ws).strip()
         cleaned = self._glossary.enforce(
             normalize_sorani_orthography(
-                normalize_sorani_chars(re.sub(r"\s+", " ", translated).strip())
+                normalize_sorani_chars(normalized_ws)
             ),
             source_text=original,
         )

@@ -317,6 +317,46 @@ TRAFFIC_MUNICIPAL_AD_PATTERN = re.compile(
     re.IGNORECASE,
 )
 
+# Deterministic local filter for Telegram channel self-promotions, podcast/show plugs,
+# livestreams, merch, and donation solicitations (runs BEFORE Gemini so GEMINI_EXHAUSTED
+# fail-open can never let ads slip through).
+PROMOTIONAL_PODCAST_LIVESTREAM_PATTERN = re.compile(
+    r"("
+    r"\bwatch\b.{0,90}\bon\s+(?:rumble|youtube|odysee|bitchute|kick|twitch|locals|patreon|substack|spotify|apple\s+podcasts?)\b|"
+    r"\bwatch\b.{0,80}\b(?:interview|episode|livestream|live\s*stream|podcast|broadcast|discussion)\b.{0,70}\b(?:on\s+.{1,60}\bshow\b|on\s+(?:rumble|youtube|spotify|apple\s+podcasts?)|live\b)|"
+    r"\b(?:new|full|latest)\s+episode\b|"
+    r"\bwatch\s+(?:the\s+)?(?:full\s+|new\s+|latest\s+)?episode\b|"
+    r"\blisten\s+to\s+(?:our|the|this)\s+(?:new\s+|latest\s+|full\s+)?(?:episode|podcast)\b|"
+    r"\btune\s+in\b|"
+    r"\bjoin\s+(?:our|us\s+(?:for|on)\s+(?:our|the))\s+(?:live\s*stream|livestream|podcast|show|spaces?|broadcast)\b|"
+    r"\bjoin\s+us\s+live\b|"
+    r"\bsubscribe\s+to\s+(?:our|my|the\s+(?:channel|show|podcast|newsletter|substack))\b|"
+    r"\bsupport\s+(?:us|our\s+(?:work|channel))\s+on\s+(?:patreon|substack|buymeacoffee|buy\s+me\s+a\s+coffee|ko-fi|kofi|locals|paypal|stripe)\b|"
+    r"\bboost\s+(?:our|this|the)\s+channel\b|"
+    r"\bfollow\s+us\s+on\b|"
+    r"\bmerch\b|"
+    r"\buse\s+(?:promo\s+|discount\s+|coupon\s+)?code\b"
+    r")",
+    re.IGNORECASE | re.DOTALL,
+)
+
+
+def check_promotional_or_podcast_post(text: str) -> Optional[str]:
+    """
+    Deterministically detect Telegram channel self-promotions, podcast/show plugs,
+    livestreams, merch, and donation posts without blocking real news interviews
+    (e.g. 'Zelensky told Politico...' or 'Trump told Channel 12...').
+    Returns a matched reason string if promotional, else None.
+    """
+    cleaned = (text or "").strip()
+    if not cleaned:
+        return None
+    m = PROMOTIONAL_PODCAST_LIVESTREAM_PATTERN.search(cleaned)
+    if not m:
+        return None
+    snippet = re.sub(r"\s+", " ", m.group(0)).strip()[:80]
+    return f"Promotional/podcast post ({snippet})"
+
 # Pre-filter patterns for routine non-political market/consumer-tech/science noise
 # skipped BEFORE sending candidates to Gemini (unless tied to war, sanctions, cyberwar, or Kurdistan).
 _OFFTOPIC_ECONOMY_PATTERN = re.compile(
@@ -541,6 +581,23 @@ def check_blocked_topic(article: Article) -> Optional[str]:
     cat = (getattr(article, "category", "") or "").strip().lower()
     if cat in BLOCKED_CATEGORY_NAMES:
         return f"Blocked category: {article.category}"
+
+    raw_title_summary = " ".join(
+        p.strip()
+        for p in (
+            getattr(article, "original_title", "") or "",
+            getattr(article, "original_summary", "") or "",
+        )
+        if p and p.strip()
+    )
+    promo_reason = check_promotional_or_podcast_post(raw_title_summary)
+    if promo_reason:
+        logger.info(
+            "[FILTERED] Promotional/podcast post: '%s' (%s)",
+            (getattr(article, "original_title", "") or "")[:100],
+            promo_reason,
+        )
+        return promo_reason
 
     if is_multi_story_roundup(article):
         return "Blocked topic: multi-story news roundup or podcast briefing excluded"
