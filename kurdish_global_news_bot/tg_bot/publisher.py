@@ -23,6 +23,7 @@ from telegram.constants import ParseMode
 from telegram.error import BadRequest, NetworkError, RetryAfter, TelegramError, TimedOut
 from telegram.request import HTTPXRequest
 
+import config
 from config import (
     ENABLE_IMAGES,
     MAX_IMAGE_SIZE_BYTES,
@@ -32,7 +33,7 @@ from config import (
     TELEGRAM_CHANNEL_ID,
 )
 from core.importance_ranker import classify_geographic_region, is_strict_breaking
-from core.source_verifier import is_official_media_source, is_x_source_url
+from core.source_verifier import is_official_media_source
 from core.url_security import (
     is_redirect_status,
     is_safe_public_url,
@@ -215,13 +216,18 @@ class TelegramPublisher:
                     (article.original_title or "")[:60],
                 )
                 return None
-            if getattr(article, "_watermark_rejected_reason", None):
+            if getattr(article, "_watermark_rejected_reason", None) and not getattr(
+                config, "ALLOW_WATERMARKED_MEDIA", True
+            ):
                 logger.info(
                     "Publish ABORTED (Watermark gate): %s — skipping card/text fallback.",
                     getattr(article, "_watermark_rejected_reason", ""),
                 )
                 return None
-            logger.info("Video publish/branding failed or unavailable, falling back to branded image card.")
+            logger.warning(
+                "Video download/branding/upload failed for '%s'; falling back to branded image card.",
+                (article.original_title or "")[:60],
+            )
 
         if ENABLE_IMAGES:
             message_id = await self._publish_with_card(article)
@@ -365,7 +371,6 @@ class TelegramPublisher:
                 getattr(article, "source_name", "") or "",
                 art_url,
             )
-            is_x = is_x_source_url(art_url)
             try:
                 from urllib.parse import urlparse as _urlparse
                 from processing.validator import ArticleValidator as _AV
@@ -383,15 +388,22 @@ class TelegramPublisher:
             ctx_token = _WATERMARK_POLICY_CTX.set(
                 {
                     "is_official_media": bool(is_official or is_verified_tg),
-                    "check_watermarks": bool(is_x or is_verified_tg or not is_official),
+                    "check_watermarks": bool(is_verified_tg or not is_official),
                     "text_hint": text_hint,
                 }
             )
             try:
                 branded_video_path = await download_and_brand_video(article.video_url)
             except WatermarkRejectedError as exc:
-                article._watermark_rejected_reason = str(exc)  # type: ignore[attr-defined]
-                logger.info("Video rejected by watermark policy: %s", exc)
+                if getattr(config, "ALLOW_WATERMARKED_MEDIA", True):
+                    logger.debug("Watermark detector notice ignored (ALLOW_WATERMARKED_MEDIA=True): %s", exc)
+                    branded_video_path = None
+                else:
+                    article._watermark_rejected_reason = str(exc)  # type: ignore[attr-defined]
+                    logger.info("Video rejected by watermark policy: %s", exc)
+                    return None
+            except Exception as exc:
+                logger.warning("Video download/branding raised error for '%s': %s", (article.original_title or "")[:60], str(exc)[:180])
                 return None
             finally:
                 _WATERMARK_POLICY_CTX.reset(ctx_token)
@@ -401,12 +413,11 @@ class TelegramPublisher:
                 fb_reason = str(fb_info.get("reason") or "").strip()
                 if fb_thumb and not (getattr(article, "image_url", "") or "").strip():
                     article.image_url = fb_thumb
-                if fb_reason:
-                    logger.info(
-                        "Video unavailable (%s); degrading gracefully to image/card + source link for '%s'.",
-                        fb_reason,
-                        (article.original_title or "")[:60],
-                    )
+                logger.warning(
+                    "Video unavailable (%s); degrading to branded image card for '%s'.",
+                    fb_reason or "download_or_branding_failed",
+                    (article.original_title or "")[:60],
+                )
                 return None
 
         reply_markup = build_source_button_markup(article=article)
@@ -655,13 +666,20 @@ class TelegramPublisher:
                     )
                     has_wm, wm_reason = has_image_corner_watermark(image_bytes, text_hint=img_hint)
                     if has_wm:
-                        logger.info(
-                            "Stripping watermarked image (%s) from unofficial source '%s'; using clean background.",
-                            wm_reason,
-                            getattr(article, "source_name", "Unknown"),
-                        )
-                        image_bytes = None
-                        article.image_url = ""
+                        if getattr(config, "ALLOW_WATERMARKED_MEDIA", True):
+                            logger.debug(
+                                "Image watermark noted (%s) for '%s' but ALLOW_WATERMARKED_MEDIA=True; keeping image.",
+                                wm_reason,
+                                getattr(article, "source_name", "Unknown"),
+                            )
+                        else:
+                            logger.info(
+                                "Stripping watermarked image (%s) from unofficial source '%s'; using clean background.",
+                                wm_reason,
+                                getattr(article, "source_name", "Unknown"),
+                            )
+                            image_bytes = None
+                            article.image_url = ""
 
         article._card_generation_failed = False  # type: ignore[attr-defined]
         reply_markup = build_source_button_markup(article=article)

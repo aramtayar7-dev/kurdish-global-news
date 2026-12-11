@@ -965,10 +965,10 @@ def select_top_candidates_for_gemini(
             )
         return selected, rejected
 
-    # Reserve balanced multi-bucket representation (telegram / x / search) when overflowing
+    # Reserve Telegram-first representation when overflowing
     from core.balancer import get_source_bucket
 
-    by_bucket: dict[str, list[Article]] = {"telegram": [], "x": [], "search": []}
+    by_bucket: dict[str, list[Article]] = {"telegram": [], "search": []}
     for art in ordered:
         b = get_source_bucket(art)
         by_bucket.setdefault(b, []).append(art)
@@ -982,31 +982,23 @@ def select_top_candidates_for_gemini(
             )
         return selected, rejected
 
-    mix = getattr(config, "BATCH_SOURCE_MIX", {"telegram": 2, "x": 2, "search": 1})
+    mix = getattr(config, "BATCH_SOURCE_MIX", {"telegram": 4, "search": 1})
     selected: list[Article] = []
     selected_ids: set[int] = set()
-    for bucket in ("telegram", "x", "search"):
-        reserve = max(int(mix.get(bucket, 0)), 3)
-        for art in by_bucket.get(bucket, [])[:reserve]:
-            if len(selected) >= max_candidates:
-                break
-            selected.append(art)
-            selected_ids.add(id(art))
+    # Reserve Telegram candidates first (preferring video-bearing items within Telegram)
+    tg_reserve = max(int(mix.get("telegram", 4)), max_candidates - max(1, int(mix.get("search", 1))))
+    for art in by_bucket.get("telegram", [])[:tg_reserve]:
+        if len(selected) >= max_candidates:
+            break
+        selected.append(art)
+        selected_ids.add(id(art))
 
-    # When X returns 0 videos (e.g., HTTP 429 on CI datacenter IPs), reserve unfilled video
-    # candidate slots from public Telegram / RSS articles carrying a direct `video_url`.
-    x_reserve_target = max(int(mix.get("x", 0)), 3)
-    x_reserved = len(by_bucket.get("x", [])[:x_reserve_target])
-    missing_video_reserves = max(0, x_reserve_target - x_reserved)
-    if missing_video_reserves > 0 and len(selected) < max_candidates:
-        taken_vids = 0
-        for art in ordered:
-            if taken_vids >= missing_video_reserves or len(selected) >= max_candidates:
-                break
-            if id(art) not in selected_ids and bool(getattr(art, "video_url", None)):
-                selected.append(art)
-                selected_ids.add(id(art))
-                taken_vids += 1
+    search_reserve = max(0, int(mix.get("search", 1)))
+    for art in by_bucket.get("search", [])[:search_reserve]:
+        if len(selected) >= max_candidates:
+            break
+        selected.append(art)
+        selected_ids.add(id(art))
 
     for art in ordered:
         if len(selected) >= max_candidates:

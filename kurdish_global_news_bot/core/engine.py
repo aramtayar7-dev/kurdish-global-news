@@ -38,7 +38,7 @@ from core.importance_ranker import (
 )
 from core.pipeline import ArticlePipeline
 from core.recovery import RecoveryManager
-from core.source_verifier import is_official_media_source, is_x_source_url
+from core.source_verifier import is_official_media_source
 from sources.base import BaseSource, RawArticle
 from sources.duckduckgo_source import DuckDuckGoSource
 from sources.rss_source import RSSSource
@@ -46,8 +46,7 @@ from sources.gdelt_source import GDELTSource
 from sources.official_sources import OfficialSourcesAdapter
 from sources.kurdistan_source import KurdistanNewsSource
 from sources.telegram_source import TelegramSource
-from sources.x_video_source import XVideoSource
-from processing.deduplicator import OUTCOME_THREAD_UPDATE
+from processing.deduplicator import OUTCOME_THREAD_UPDATE, deduplicate_in_batch_clusters
 from processing.extractor import ArticleExtractor
 from processing.card_generator import NewsCardGenerator
 from processing.digest_generator import DIGEST_HEADER_PREFIX, DailyDigestGenerator
@@ -510,11 +509,6 @@ class NewsEngine:
         await kurdistan.initialize()
         self._sources.append(kurdistan)
 
-        if getattr(config, "ENABLE_X_VIDEO_SOURCE", True):
-            x_video_src = XVideoSource(state_store=self._db)
-            await x_video_src.initialize()
-            self._sources.append(x_video_src)
-
         official = OfficialSourcesAdapter()
         await official.initialize()
         self._sources.append(official)
@@ -909,7 +903,6 @@ class NewsEngine:
                 getattr(art, "source_name", "") or "",
                 art_url,
             )
-            is_x = is_x_source_url(art_url)
             from core.pipeline import _is_verified_telegram_dispatch
 
             is_verified_tg = _is_verified_telegram_dispatch(art_url)
@@ -921,7 +914,7 @@ class NewsEngine:
             ctx_token = _WATERMARK_POLICY_CTX.set(
                 {
                     "is_official_media": bool(is_official or is_verified_tg),
-                    "check_watermarks": bool(is_x or is_verified_tg or not is_official),
+                    "check_watermarks": bool(is_verified_tg or not is_official),
                     "text_hint": text_hint,
                 }
             )
@@ -931,6 +924,15 @@ class NewsEngine:
                     art._prepared_branded_video_path = str(branded_path)  # type: ignore[attr-defined]
                 clean.append(art)
             except WatermarkRejectedError as exc:
+                if getattr(config, "ALLOW_WATERMARKED_MEDIA", True):
+                    logger.debug(
+                        "Watermark note ignored (ALLOW_WATERMARKED_MEDIA=True) for %s (%s): %s",
+                        art.source_name,
+                        (art.original_title or "")[:50],
+                        exc,
+                    )
+                    clean.append(art)
+                    continue
                 rejected_count += 1
                 if art.id is not None:
                     await self._db.update_article_status(
@@ -978,7 +980,7 @@ class NewsEngine:
         counts = {"published": 0, "queued": 0, "expired": 0, "rejected": 0}
         target_posts = int(getattr(config, "BATCH_TARGET_POSTS", 5))
         source_mix = dict(
-            getattr(config, "BATCH_SOURCE_MIX", {"telegram": 2, "x": 2, "search": 1})
+            getattr(config, "BATCH_SOURCE_MIX", {"telegram": 4, "search": 1})
         )
 
         # 1. Queue maintenance & validation
@@ -1005,7 +1007,16 @@ class NewsEngine:
             logger.info("%d new articles to process.", len(new_articles))
             if new_articles:
                 self._pipeline.set_cycle_corroboration_pool(new_articles)
-                capped_articles, rej_count = await self._apply_local_prefilter(new_articles)
+                clustered_articles, cluster_dropped = deduplicate_in_batch_clusters(new_articles)
+                for dropped_art, winner_art, cluster_reason in cluster_dropped:
+                    counts["rejected"] += 1
+                    if dropped_art.id is not None:
+                        await self._db.update_article_status(
+                            dropped_art.id,
+                            ArticleStatus.REJECTED_DUPLICATE,
+                            error_message=f"SKIPPED [In-Batch Cluster Duplicate of #{winner_art.id}]: {cluster_reason}"[:450],
+                        )
+                capped_articles, rej_count = await self._apply_local_prefilter(clustered_articles)
                 counts["rejected"] += rej_count
                 if capped_articles:
                     eligible_new, eval_counts = await self._pipeline.evaluate_batch_candidates(
@@ -1029,13 +1040,23 @@ class NewsEngine:
             except Exception as exc:
                 logger.warning("[GLOBAL GUARD] Reconcile sweep warning: %s", str(exc)[:160])
 
-        # 3b. 2:2:1 Paced Batch Selection + Interleaving (5 posts max, 90/10 ME ratio, zero duplicate padding)
+        # 3b. Telegram-first 95/5 Paced Batch Selection + Interleaving (5 posts max, 90/10 ME ratio)
         recent_published = await self._db.get_recent_published_articles(limit=8)
         total_posts_last_24h: Optional[int] = None
         if hasattr(self._db, "get_published_counts_last_24h"):
             global_posts_24h, total_posts_24h = await self._db.get_published_counts_last_24h()
         else:
             global_posts_24h = await self._db.get_global_posts_count_last_24h()
+        search_posts_24h: Optional[int] = None
+        if hasattr(self._db, "get_published_articles_last_24h"):
+            try:
+                published_24h = await self._db.get_published_articles_last_24h(limit=200)
+                if isinstance(published_24h, list):
+                    search_posts_24h = sum(1 for a in published_24h if get_source_bucket(a) == "search")
+                    if total_posts_last_24h is None:
+                        total_posts_last_24h = len(published_24h)
+            except Exception:
+                search_posts_24h = None
         active_reservations_count = (
             await self._db.get_active_global_reservations_count()
             if hasattr(self._db, "get_active_global_reservations_count")
@@ -1049,6 +1070,7 @@ class NewsEngine:
             global_posts_last_24h=global_posts_24h,
             total_posts_last_24h=total_posts_last_24h,
             active_reservations=active_reservations_count,
+            search_posts_last_24h=search_posts_24h,
         )
         logger.info("[BATCH PACING] %s", plan.reason)
 
@@ -1444,7 +1466,16 @@ class NewsEngine:
             logger.info("%d new articles to process.", len(new_articles))
             if new_articles:
                 self._pipeline.set_cycle_corroboration_pool(new_articles)
-                capped_articles, rej_count = await self._apply_local_prefilter(new_articles)
+                clustered_articles, cluster_dropped = deduplicate_in_batch_clusters(new_articles)
+                for dropped_art, winner_art, cluster_reason in cluster_dropped:
+                    counts["rejected"] += 1
+                    if dropped_art.id is not None:
+                        await self._db.update_article_status(
+                            dropped_art.id,
+                            ArticleStatus.REJECTED_DUPLICATE,
+                            error_message=f"SKIPPED [In-Batch Cluster Duplicate of #{winner_art.id}]: {cluster_reason}"[:450],
+                        )
+                capped_articles, rej_count = await self._apply_local_prefilter(clustered_articles)
                 counts["rejected"] += rej_count
                 if capped_articles:
                     eligible_new, eval_counts = await self._pipeline.evaluate_batch_candidates(
@@ -1605,13 +1636,7 @@ class NewsEngine:
 
     @staticmethod
     def _get_source_fetch_timeout(source: BaseSource) -> float:
-        """Return per-source fetch timeout, giving `x_video` its dedicated higher ceiling."""
-        if (
-            getattr(source, "name", "") == "x_video"
-            or getattr(source, "source_type", "") == "x_video"
-            or isinstance(source, XVideoSource)
-        ):
-            return float(getattr(config, "X_VIDEO_SOURCE_TIMEOUT_SECONDS", 35.0) or 35.0)
+        """Return per-source fetch timeout."""
         return float(getattr(config, "SOURCE_FETCH_TIMEOUT_SECONDS", 10.0) or 0.0)
 
     async def _fetch_from_source(self, source: BaseSource) -> list[RawArticle]:

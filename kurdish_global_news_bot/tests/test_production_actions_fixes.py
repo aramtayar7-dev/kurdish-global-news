@@ -50,7 +50,6 @@ from sources.telegram_source import (
     extract_telegram_video_thumb_url,
     extract_telegram_video_url,
 )
-from sources.x_video_source import XVideoSource
 from storage.database import Database
 from storage.models import Article
 from tg_bot.publisher import TelegramPublisher
@@ -337,16 +336,12 @@ class TestSoraniDeduplicationGenericWordFix:
 # 3. Public Telegram Web (`t.me/s/...`) Video Extraction & Pipeline Handoff
 # ═══════════════════════════════════════════════════════════════════════════
 class TestPublicTelegramVideoIngestionAndPipeline:
-    def test_video_rich_telegram_channels_configured_and_x_video_source_preserved(self):
+    def test_video_rich_telegram_channels_configured(self):
         usernames = {ch["username"].lower() for ch in config.TELEGRAM_SOURCE_CHANNELS}
         assert "clashreport" in usernames
         assert "ajanews" in usernames
         assert "kurdistan24news" in usernames
-
-        # Ensure XVideoSource remains completely intact when cookies/proxy are configured
-        x_src = XVideoSource()
-        assert x_src.enabled is True
-        assert len(config.X_VIDEO_SOURCE_ACCOUNTS) >= 16
+        assert not hasattr(config, "X_VIDEO_SOURCE_ACCOUNTS")
 
     def test_parse_clashreport_public_web_html_extracts_mp4_poster_and_merges_speaker_headline(self):
         fresh_dt = _recent_iso(8)
@@ -469,7 +464,7 @@ class TestPublicTelegramVideoIngestionAndPipeline:
         plan = select_paced_batch(
             text_articles + [tg_vid_article],
             target_posts=5,
-            source_mix={"telegram": 2, "x": 2, "search": 1},
+            source_mix={"telegram": 4, "search": 1},
         )
         assert any(a.video_url == "https://cdn4.telesco.pe/file/beirut_strike.mp4" for a in plan.selected)
 

@@ -30,11 +30,6 @@ from core.pipeline import ArticlePipeline
 from monitoring.health import HealthMonitor
 from monitoring.metrics import Metrics
 from sources.kurdistan_source import KURDISTAN_FEEDS
-from sources.x_video_source import (
-    X_ROTATION_CURSOR_STATE_KEY,
-    X_SYNDICATION_COOLDOWN_STATE_KEY,
-    XVideoSource,
-)
 from storage.database import Database
 from storage.migrations import get_db_version, run_migrations
 from storage.models import Article, PublishedEvent
@@ -409,129 +404,6 @@ async def test_pipeline_live_update_runs_on_supabase_database(supabase_pair):
 
 
 # ─────────────────────────────────────────────────────────────
-# E & F. XVideoSource Persistent Rotation & 429 Cooldown Across Restarts
-# ─────────────────────────────────────────────────────────────
-
-
-def _make_16_accounts() -> list[dict[str, Any]]:
-    return [
-        {
-            "handle": f"acct_{i:02d}",
-            "display_name": f"Account {i:02d}",
-            "region": "middle_east" if i < 6 else "global",
-            "credibility_tier": 2,
-            "is_official_media": True,
-        }
-        for i in range(16)
-    ]
-
-
-@pytest.mark.asyncio
-async def test_x_video_rotation_persists_across_restarts_covering_all_16_accounts(
-    sqlite_db: Database,
-):
-    accounts = _make_16_accounts()
-    seen_handles: set[str] = set()
-    batches: list[list[str]] = []
-
-    async def noop_sleep(_: float) -> None:
-        return None
-
-    for _cycle in range(4):
-        # Brand new instance simulates a fresh `--once` GitHub Actions restart
-        src = XVideoSource(
-            accounts=accounts,
-            mirrors=[],
-            batch_size=5,
-            sleep_fn=noop_sleep,
-            rand_uniform_fn=lambda a, b: 0.0,
-            state_store=sqlite_db,
-        )
-        batch_handles: list[str] = []
-
-        async def fake_syndication(acc):
-            batch_handles.append(acc["handle"])
-            return [], False
-
-        src.fetch_channel_syndication = fake_syndication  # type: ignore[method-assign]
-        src.fetch_google_news_rss_fallback = AsyncMock(return_value=[])  # type: ignore[method-assign]
-        src._ddg_fallback_discover = AsyncMock(return_value=[])  # type: ignore[method-assign]
-
-        await src.fetch_articles()
-        batches.append(batch_handles)
-        seen_handles.update(batch_handles)
-
-    # All 16 accounts must be visited fairly across 4 cycles (5+5+5+5 = 20 slots)
-    assert len(seen_handles) == 16
-    assert batches[0] != batches[1] != batches[2]
-    assert await sqlite_db.get_bot_state(X_ROTATION_CURSOR_STATE_KEY) == (20 % 16)
-
-
-@pytest.mark.asyncio
-async def test_x_video_corrupted_cursor_falls_back_cleanly(sqlite_db: Database):
-    await sqlite_db.set_bot_state(X_ROTATION_CURSOR_STATE_KEY, "not-an-integer")
-    src = XVideoSource(accounts=_make_16_accounts(), batch_size=5, state_store=sqlite_db)
-    await src.load_persisted_state()
-    assert src._rotation_cursor == 0
-
-
-@pytest.mark.asyncio
-async def test_x_video_429_cooldown_persists_across_restart_and_resumes_after_expiry(
-    sqlite_db: Database,
-):
-    accounts = _make_16_accounts()[:5]
-    clock = {"epoch": 1_700_000_000.0, "mono": 100.0}
-
-    # Process 1: hits HTTP 429 on syndication
-    src1 = XVideoSource(
-        accounts=accounts,
-        mirrors=[],
-        batch_size=5,
-        cooldown_seconds=300.0,
-        monotonic_fn=lambda: clock["mono"],
-        wall_clock_fn=lambda: clock["epoch"],
-        state_store=sqlite_db,
-    )
-    src1._http_get_with_status = AsyncMock(return_value=(429, None, {"Retry-After": "120"}))  # type: ignore[method-assign]
-
-    items, ok = await src1.fetch_channel_syndication(accounts[0])
-    assert items == [] and ok is False
-    assert src1.is_syndication_cooldown_active() is True
-    persisted_cd = await sqlite_db.get_bot_state(X_SYNDICATION_COOLDOWN_STATE_KEY)
-    assert isinstance(persisted_cd, str) and persisted_cd
-
-    # Process 2 (100 seconds later, fresh instance): cooldown MUST still be active
-    clock["epoch"] += 100.0
-    clock["mono"] = 5.0  # fresh process monotonic clock!
-    src2 = XVideoSource(
-        accounts=accounts,
-        mirrors=[],
-        batch_size=5,
-        cooldown_seconds=300.0,
-        monotonic_fn=lambda: clock["mono"],
-        wall_clock_fn=lambda: clock["epoch"],
-        state_store=sqlite_db,
-    )
-    await src2.load_persisted_state()
-    assert src2.is_syndication_cooldown_active() is True
-
-    # Process 3 (after 305s total): cooldown expired -> resumes syndication cleanly
-    clock["epoch"] += 210.0
-    clock["mono"] = 10.0
-    src3 = XVideoSource(
-        accounts=accounts,
-        mirrors=[],
-        batch_size=5,
-        cooldown_seconds=300.0,
-        monotonic_fn=lambda: clock["mono"],
-        wall_clock_fn=lambda: clock["epoch"],
-        state_store=sqlite_db,
-    )
-    await src3.load_persisted_state()
-    assert src3.is_syndication_cooldown_active() is False
-
-
-# ─────────────────────────────────────────────────────────────
 # G & H. Source Cleanup & Backward Compatibility
 # ─────────────────────────────────────────────────────────────
 
@@ -575,7 +447,7 @@ async def test_sqlite_migration_12_and_sql_migration_file(tmp_path: Path):
     assert "CREATE INDEX IF NOT EXISTS" in sql_text
 
 
-def test_github_actions_workflow_wires_llm_and_x_secrets_safely():
+def test_github_actions_workflow_wires_llm_secrets_safely_without_x():
     wf_path = Path(__file__).resolve().parent.parent.parent / ".github" / "workflows" / "news_bot.yml"
     assert wf_path.is_file()
     wf = wf_path.read_text(encoding="utf-8")
@@ -583,9 +455,8 @@ def test_github_actions_workflow_wires_llm_and_x_secrets_safely():
     assert "LLM_TRANSLATOR_ENABLED" in wf
     assert "LLM_API_KEY: ${{ secrets.LLM_API_KEY }}" in wf
     assert "LLM_MODEL" in wf
-    assert "X_PROXY_URL: ${{ secrets.X_PROXY_URL }}" in wf
-    assert "X_COOKIES_PATH" in wf
-    assert "chmod 600" in wf
+    assert "X_PROXY_URL" not in wf
+    assert "X_COOKIES_PATH" not in wf
+    assert "Cleanup Temporary X Cookies File" not in wf
     assert "python main.py --once" in wf
     assert "workflow_dispatch" in wf
-    assert "Cleanup Temporary X Cookies File" in wf

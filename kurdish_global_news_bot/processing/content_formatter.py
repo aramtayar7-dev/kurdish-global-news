@@ -178,14 +178,6 @@ def prepend_tier3_attribution(translated_summary: str) -> str:
     return _prepend_attribution_with_prefix(translated_summary, TIER3_ATTRIBUTION_PREFIX)
 
 
-def prepend_x_video_attribution(translated_summary: str) -> str:
-    """
-    Prepend neutral Kurdish video-footage attribution (`بەپێی گرتە ڤیدیۆ بڵاوکراوەکان، `)
-    for uncorroborated X eyewitness/Tier-3 video claims.
-    """
-    return _prepend_attribution_with_prefix(translated_summary, X_EYEWITNESS_ATTRIBUTION_PREFIX)
-
-
 def _prepend_attribution_with_prefix(translated_summary: str, prefix_text: str) -> str:
     if not translated_summary or not translated_summary.strip():
         return translated_summary

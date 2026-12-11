@@ -17,6 +17,7 @@ articles per 8 published articles (62.5% Bashur / 37.5% Global) with:
 from __future__ import annotations
 
 import asyncio
+import math
 import threading
 import time
 from dataclasses import dataclass, field
@@ -48,7 +49,7 @@ from core.importance_ranker import (
     is_regional_geopolitics,
     is_strict_breaking,
 )
-from core.source_verifier import get_source_group, get_source_tier, is_x_source_url, TIER_3
+from core.source_verifier import get_source_group, get_source_tier, TIER_3
 from storage.models import Article
 
 _GLOBAL_SELECTION_LOCK = asyncio.Lock()
@@ -76,6 +77,63 @@ def record_global_selection(url_or_id: str) -> None:
     now = time.monotonic()
     with _RESERVATION_LOCK:
         _ACTIVE_GLOBAL_SELECTIONS.append((now, url_or_id))
+
+
+def compute_cycle_search_cap(
+    *,
+    telegram_candidates_count: int,
+    search_posts_last_24h: Optional[int] = None,
+    total_posts_last_24h: Optional[int] = None,
+    max_per_cycle: Optional[int] = None,
+    telegram_sufficient_min: Optional[int] = None,
+    search_max_share: Optional[float] = None,
+) -> int:
+    """
+    Compute the maximum Search/Web posts permitted in this cycle under the 95/5 Telegram/Search policy:
+      - Returns 0 when the cycle has >= `TELEGRAM_SUFFICIENT_CYCLE_MIN` Telegram candidates.
+      - Never exceeds `SEARCH_MAX_PER_CYCLE` (default 1).
+      - Enforces rolling-24h `SEARCH_MAX_SHARE` (default 0.05 = 5%) whenever 24h totals are known.
+      - If Telegram has 0 candidates AND 24h history is empty, allows up to `max_per_cycle` (1) to supplement.
+    """
+    per_cycle_cap = (
+        int(getattr(config, "SEARCH_MAX_PER_CYCLE", 1))
+        if max_per_cycle is None
+        else max(0, int(max_per_cycle))
+    )
+    tg_min = (
+        int(getattr(config, "TELEGRAM_SUFFICIENT_CYCLE_MIN", 5))
+        if telegram_sufficient_min is None
+        else max(1, int(telegram_sufficient_min))
+    )
+    share_cap = (
+        float(getattr(config, "SEARCH_MAX_SHARE", 0.05))
+        if search_max_share is None
+        else max(0.0, min(1.0, float(search_max_share)))
+    )
+
+    if per_cycle_cap <= 0 or share_cap <= 0.0:
+        return 0
+
+    if int(telegram_candidates_count) >= tg_min:
+        return 0
+
+    if search_posts_last_24h is not None and total_posts_last_24h is not None:
+        s24 = max(0, int(search_posts_last_24h))
+        t24 = max(0, int(total_posts_last_24h))
+        if t24 == 0 and int(telegram_candidates_count) == 0:
+            return min(per_cycle_cap, 1)
+        # Allow k search posts only while (s24 + k) / (t24 + k) <= share_cap
+        allowed = 0
+        for k in range(1, per_cycle_cap + 1):
+            projected_total = t24 + k
+            projected_search = s24 + k
+            if projected_search <= math.floor(projected_total * share_cap + 1e-9):
+                allowed = k
+            else:
+                break
+        return allowed
+
+    return per_cycle_cap
 
 
 def can_admit_global_post(
@@ -110,43 +168,18 @@ def can_admit_global_post(
 
 _TELEGRAM_BUCKET_DOMAINS = {"t.me", "telegram.me", "telegram.dog"}
 _TELEGRAM_ONLY_NAMES = {"ajanews", "sabereen", "sabereen news", "sabereen plus", "sabrennewss", "sabren_news1"}
-_X_ONLY_NAMES = {
-    "centcom",
-    "rawafid",
-    "rawafiid",
-    "aurora intel",
-    "auroraintel",
-    "osinttechnical",
-    "faytuks news",
-    "faytuks",
-    "intel crab",
-    "intelcrab",
-    "osintdefender",
-    "sentdefender",
-    "elint news",
-    "elintnews",
-    "rudawkurdish",
-    "rudawenglish",
-    "kurdistan24tv",
-    "kurdistan24_en",
-    "englishbasnews",
-    "shafaqnews",
-}
 
 
 def get_source_bucket(article: Article) -> str:
     """
     Deterministically classify an article into its source mix bucket:
       - "telegram": TelegramSource articles (`t.me/` URLs or `source_type == "telegram"`)
-      - "x": XVideoSource articles (`x.com/` / `twitter.com/` URLs or `source_type in ("x", "x_video")`)
       - "search": DuckDuckGo / GDELT / RSS / web news articles
     Zero Gemini calls.
     """
     src_type = str(getattr(article, "source_type", "") or "").strip().lower()
-    if src_type == "telegram":
+    if src_type in ("telegram", "telegram_web"):
         return "telegram"
-    if src_type in ("x", "x_video", "twitter"):
-        return "x"
     if src_type in ("search", "rss", "duckduckgo", "gdelt"):
         return "search"
 
@@ -159,8 +192,6 @@ def get_source_bucket(article: Article) -> str:
     for u in urls:
         if not u or not isinstance(u, str):
             continue
-        if is_x_source_url(u):
-            return "x"
         try:
             host = (urlparse(u.strip()).hostname or "").lower().removeprefix("www.")
         except Exception:
@@ -175,10 +206,7 @@ def get_source_bucket(article: Article) -> str:
     src_name = str(getattr(article, "source_name", "") or "").strip().lower()
     if src_name in _TELEGRAM_ONLY_NAMES:
         return "telegram"
-    if src_name in _X_ONLY_NAMES:
-        return "x"
 
-    # Web articles (Reuters, BBC, Kurdistan24.net, Rudaw.net, DDG, GDELT) default to "search"
     if has_http_host:
         return "search"
     return "search"
@@ -186,12 +214,9 @@ def get_source_bucket(article: Article) -> str:
 
 def _interleave_buckets(bucket_queues: dict[str, list[Article]]) -> list[Article]:
     """
-    Interleave picked articles across ("telegram", "x", "search") using smooth weighted
-    round-robin so 4:4:2 yields balanced alternating minute-by-minute posts (e.g.,
-    telegram -> x -> search -> telegram -> x -> telegram -> x -> search -> telegram -> x)
-    instead of posting 4 identical sources in a row.
+    Interleave picked articles across ("telegram", "search") prioritizing Telegram first.
     """
-    order = ("telegram", "x", "search")
+    order = ("telegram", "search")
     queues = {b: list(bucket_queues.get(b, [])) for b in order}
     weights = {b: len(queues[b]) for b in order}
     remaining = sum(weights.values())
@@ -209,7 +234,6 @@ def _interleave_buckets(bucket_queues: dict[str, list[Article]]) -> list[Article
         for b in active:
             current[b] += max(1, weights[b])
 
-        # Prefer a bucket different from last_bucket if weights are non-empty and score ties
         chosen = max(
             active,
             key=lambda b: (current[b], 1 if b != last_bucket else 0, -order.index(b)),
@@ -265,7 +289,7 @@ class BalanceSelectionResult:
     politics_war_selected: int = 0
     econ_cyber_selected: int = 0
     bucket_counts: dict[str, int] = field(
-        default_factory=lambda: {"telegram": 0, "x": 0, "search": 0}
+        default_factory=lambda: {"telegram": 0, "search": 0}
     )
     middle_east_selected: int = 0
     global_posts_last_24h: int = 0
@@ -655,6 +679,7 @@ class QuotaBalancer:
         global_posts_last_24h: Optional[int] = None,
         total_posts_last_24h: Optional[int] = None,
         active_reservations: Optional[int] = None,
+        search_posts_last_24h: Optional[int] = None,
     ) -> BalanceSelectionResult:
         """
         Select up to `target_posts` (default 5) unique, non-duplicate articles enforcing:
@@ -682,7 +707,7 @@ class QuotaBalancer:
                 reason="No eligible candidates or zero batch target",
                 politics_war_selected=0,
                 econ_cyber_selected=0,
-                bucket_counts={"telegram": 0, "x": 0, "search": 0},
+                bucket_counts={"telegram": 0, "search": 0},
                 middle_east_selected=0,
                 global_posts_last_24h=int(global_posts_last_24h or 0),
                 global_remaining_today=max(0, int(getattr(config, "MAX_GLOBAL_POSTS_PER_DAY", 4)) - int(global_posts_last_24h or 0)),
@@ -690,7 +715,7 @@ class QuotaBalancer:
             )
 
         mix = dict(
-            getattr(config, "BATCH_SOURCE_MIX", {"telegram": 2, "x": 2, "search": 1})
+            getattr(config, "BATCH_SOURCE_MIX", {"telegram": 4, "search": 1})
             if source_mix is None
             else source_mix
         )
@@ -738,7 +763,7 @@ class QuotaBalancer:
                 seen_urls.add(can_url)
             unique_candidates.append(art)
 
-        bucket_pools: dict[str, list[Article]] = {"telegram": [], "x": [], "search": []}
+        bucket_pools: dict[str, list[Article]] = {"telegram": [], "search": []}
         for art in unique_candidates:
             bucket_pools[get_source_bucket(art)].append(art)
 
@@ -747,7 +772,7 @@ class QuotaBalancer:
 
         selected: list[Article] = []
         selected_ids: set[int] = set()
-        picked_by_bucket: dict[str, list[Article]] = {"telegram": [], "x": [], "search": []}
+        picked_by_bucket: dict[str, list[Article]] = {"telegram": [], "search": []}
         ec_selected_count = 0
         bashur_selected_count = 0
         global_admitted_count = 0
@@ -809,14 +834,29 @@ class QuotaBalancer:
             if grp and grp != "unknown":
                 group_counts[grp] = group_counts.get(grp, 0) + 1
 
-        # Pass 1: Fill explicit bucket targets (preferring Politics/War, Bashur, and Middle East first)
-        for bucket_name in ("telegram", "x", "search"):
-            quota = max(0, int(mix.get(bucket_name, 0)))
-            if quota <= 0 or len(selected) >= effective_limit:
-                continue
-            pool_ordered = sorted(
-                bucket_pools[bucket_name],
+        # Compute 95/5 Telegram-first / Search-capped allowance for this cycle
+        tg_pool_count = len(bucket_pools["telegram"])
+        explicit_search_quota = (
+            max(0, int(mix.get("search", 0))) if source_mix is not None else None
+        )
+        effective_search_cap = compute_cycle_search_cap(
+            telegram_candidates_count=tg_pool_count,
+            search_posts_last_24h=search_posts_last_24h,
+            total_posts_last_24h=total_posts_last_24h,
+            max_per_cycle=(
+                explicit_search_quota
+                if explicit_search_quota is not None
+                else int(getattr(config, "SEARCH_MAX_PER_CYCLE", 1))
+            ),
+        )
+
+        # Pass 1: Rank and select Telegram candidates FIRST up to effective_limit
+        tg_quota = min(effective_limit, max(0, int(mix.get("telegram", effective_limit))))
+        if tg_quota > 0 and bucket_pools["telegram"]:
+            tg_ordered = sorted(
+                bucket_pools["telegram"],
                 key=lambda a: (
+                    0 if bool(getattr(a, "video_url", None)) else 1,
                     0 if classify_topic_bucket(a) == "politics_war" else 1,
                     0 if (bashur_selected_count < bashur_budget and is_bashur_article(a)) else 1,
                     0 if _get_region(a) != "global" else 1,
@@ -824,47 +864,23 @@ class QuotaBalancer:
                     *article_selection_sort_key(a),
                 ),
             )
-            taken = 0
-            for art in pool_ordered:
-                if taken >= quota or len(selected) >= effective_limit:
+            taken_tg = 0
+            for allow_scarcity in (False, True):
+                if taken_tg >= tg_quota or len(selected) >= effective_limit:
                     break
-                if _can_admit(art, allow_tier12_scarcity_overflow=False):
-                    _admit(art, bucket_name)
-                    taken += 1
+                for art in tg_ordered:
+                    if taken_tg >= tg_quota or len(selected) >= effective_limit:
+                        break
+                    if _can_admit(art, allow_tier12_scarcity_overflow=allow_scarcity):
+                        _admit(art, "telegram")
+                        taken_tg += 1
 
-        # Pass 1b: When X video discovery is empty/short (e.g., HTTP 429 on GitHub Actions IPs),
-        # backfill unfilled video slots from eligible public Telegram / web candidates that carry `video_url`
-        # before filling remaining slots with text-only stories.
-        unfilled_x_video_slots = max(0, int(mix.get("x", 0)) - len(picked_by_bucket["x"]))
-        if unfilled_x_video_slots > 0 and len(selected) < effective_limit:
-            video_backfill_pool = sorted(
-                [
-                    a
-                    for a in unique_candidates
-                    if id(a) not in selected_ids and bool(getattr(a, "video_url", None))
-                ],
-                key=lambda a: (
-                    0 if classify_topic_bucket(a) == "politics_war" else 1,
-                    0 if (bashur_selected_count < bashur_budget and is_bashur_article(a)) else 1,
-                    0 if _get_region(a) != "global" else 1,
-                    get_source_priority_rank(getattr(a, "source_name", "") or ""),
-                    *article_selection_sort_key(a),
-                ),
-            )
-            taken_video_backfill = 0
-            for art in video_backfill_pool:
-                if taken_video_backfill >= unfilled_x_video_slots or len(selected) >= effective_limit:
-                    break
-                if _can_admit(art, allow_tier12_scarcity_overflow=False):
-                    _admit(art, get_source_bucket(art))
-                    taken_video_backfill += 1
-
-        # Pass 2: Graceful backfill from remaining highest-priority unique items across all buckets
-        # (Strictly rejects global candidates if global cap reached or max_global_in_batch == 0; never pads!)
-        if len(selected) < effective_limit:
-            remaining_pool = [a for a in unique_candidates if id(a) not in selected_ids]
-            remaining_ordered = sorted(
-                remaining_pool,
+        # Pass 2: Leftover slots ONLY — Search/Web may supplement strictly up to effective_search_cap
+        # (0 when Telegram has >= TELEGRAM_SUFFICIENT_CYCLE_MIN candidates, and bounded by SEARCH_MAX_SHARE <= 5%)
+        search_taken = len(picked_by_bucket["search"])
+        if len(selected) < effective_limit and effective_search_cap > search_taken and bucket_pools["search"]:
+            search_ordered = sorted(
+                [a for a in bucket_pools["search"] if id(a) not in selected_ids],
                 key=lambda a: (
                     0 if classify_topic_bucket(a) == "politics_war" else 1,
                     0 if (bashur_selected_count < bashur_budget and is_bashur_article(a)) else 1,
@@ -874,13 +890,26 @@ class QuotaBalancer:
                 ),
             )
             for allow_scarcity in (False, True):
+                if len(selected) >= effective_limit or search_taken >= effective_search_cap:
+                    break
+                for art in search_ordered:
+                    if len(selected) >= effective_limit or search_taken >= effective_search_cap:
+                        break
+                    if _can_admit(art, allow_tier12_scarcity_overflow=allow_scarcity):
+                        _admit(art, "search")
+                        search_taken += 1
+
+        # Pass 3: If slots still remain and additional Telegram items exist beyond tg_quota, fill with Telegram
+        if len(selected) < effective_limit:
+            remaining_tg = [a for a in bucket_pools["telegram"] if id(a) not in selected_ids]
+            for allow_scarcity in (False, True):
                 if len(selected) >= effective_limit:
                     break
-                for art in remaining_ordered:
+                for art in remaining_tg:
                     if len(selected) >= effective_limit:
                         break
                     if _can_admit(art, allow_tier12_scarcity_overflow=allow_scarcity):
-                        _admit(art, get_source_bucket(art))
+                        _admit(art, "telegram")
 
         # Order items cleanly inside each bucket, then interleave across buckets (e.g. TG -> X -> Search)
         for b_name in picked_by_bucket:
@@ -897,11 +926,11 @@ class QuotaBalancer:
         rem_today = max(0, remaining_global - true_global_count)
         pw_count = sum(1 for a in interleaved if classify_topic_bucket(a) == "politics_war")
         ec_count = sum(1 for a in interleaved if classify_topic_bucket(a) in ("economy", "cybersecurity"))
-        b_counts = {b: len(picked_by_bucket[b]) for b in ("telegram", "x", "search")}
+        b_counts = {b: len(picked_by_bucket[b]) for b in ("telegram", "search")}
 
         reason = (
             f"Paced Batch {total_selected}/{effective_limit} "
-            f"[TG={b_counts['telegram']}, X={b_counts['x']}, Search={b_counts['search']}] | "
+            f"[TG={b_counts['telegram']}, Search={b_counts['search']}] | "
             f"Geo: {me_count} ME ({bashur_count} Bashur) + {true_global_count} Global "
             f"(24h={global_24h}, rem={rem_today}) | "
             f"Topics: {pw_count} Politics/War + {ec_count} Econ/Cyber"
@@ -931,8 +960,9 @@ def select_paced_batch(
     global_posts_last_24h: Optional[int] = None,
     total_posts_last_24h: Optional[int] = None,
     active_reservations: Optional[int] = None,
+    search_posts_last_24h: Optional[int] = None,
 ) -> BalanceSelectionResult:
-    """Module-level helper to select an interleaved 2:2:1 paced batch up to `target_posts`."""
+    """Module-level helper to select a Telegram-first (95/5) paced batch up to `target_posts`."""
     limit = (
         int(getattr(config, "BATCH_TARGET_POSTS", 5))
         if target_posts is None
@@ -946,4 +976,5 @@ def select_paced_batch(
         global_posts_last_24h=global_posts_last_24h,
         total_posts_last_24h=total_posts_last_24h,
         active_reservations=active_reservations,
+        search_posts_last_24h=search_posts_last_24h,
     )

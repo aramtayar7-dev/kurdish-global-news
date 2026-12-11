@@ -67,7 +67,8 @@ _STOPWORDS: set[str] = {
     "the", "their", "this", "to", "under", "was", "were", "will", "with", "amid", "after",
     "before", "near", "new", "more", "report", "reported", "reports", "official", "officials",
     "news", "today", "yesterday", "live", "breaking", "update", "latest",
-    # Arabic common function words (written post y->ی and ة->ه normalization too)
+    "just", "urgent", "alert", "flash", "developing", "via", "source",
+    # Arabic common function words (written post y->ی and ة/ه->ە normalization too)
     "في", "فی", "من", "على", "علی", "إلى", "الى", "الی", "عن", "مع", "بعد", "قبل", "بين", "بین",
     "أن", "ان", "إن", "الذي", "الذی", "التي", "التی", "هذا", "هذه", "عاجل", "خلال", "حول", "بشان",
     "افادت", "اعلنت", "قالت", "اکدت", "اكدت",
@@ -75,7 +76,7 @@ _STOPWORDS: set[str] = {
     "لە", "بۆ", "کە", "بە", "و", "ئەم", "ئەو", "لەسەر", "لەلایەن", "ڕایگەیاند", "رایگەیاند", "دەڵێت",
     "ئاشکرای", "کرد", "بوو", "هەیە", "دەکات", "دەبێت", "لەگەڵ", "دوای", "پێش",
     "ئەمڕۆ", "دوێنێ", "هەروەها", "بەڵام", "یان", "چونکە", "ئەوە", "ئەوەی", "تێیدا",
-    "بەهۆی", "سەبارەت", "ئاشکرا", "کردەوە", "بوون", "نییە", "بێ",
+    "بەهۆی", "سەبارەت", "ئاشکرا", "کردەوە", "بوون", "نییە", "بێ", "هەندێک", "هەندێ",
     "بەپەلە", "بەپەلەی", "بهپهله", "عاجل", "فوری", "urgent",
     "نوێنەر", "نوێنەری", "نوێنەران", "نوێنەرانی", "نوێنەرێک", "نوێنەرێکی",
     "سەرۆک", "سەرۆکی", "سەرۆکایەتی",
@@ -89,13 +90,13 @@ _SORANI_STOPWORDS: set[str] = {
     "لە", "بۆ", "کە", "بە", "و", "ئەم", "ئەو", "لەسەر", "لەلایەن", "ڕایگەیاند", "رایگەیاند",
     "دەڵێت", "ئاشکرای", "کرد", "بوو", "هەیە", "دەکات", "دەبێت", "لەگەڵ", "دوای",
     "پێش", "ئەمڕۆ", "دوێنێ", "هەروەها", "بەڵام", "یان", "چونکە", "ئەوە", "ئەوەی", "تێیدا",
-    "بەهۆی", "سەبارەت", "ئاشکرا", "کردەوە", "بوون", "نییە", "بێ", "لەم", "بەو",
+    "بەهۆی", "سەبارەت", "ئاشکرا", "کردەوە", "بوون", "نییە", "بێ", "لەم", "بەو", "هەندێک", "هەندێ",
     "لەلای", "لەنێوان", "بەپێی", "پاش", "دەکرێت", "کراوە", "دەبن", "هەواڵ", "زانیاری",
     "نوێ", "نوێی", "زمانی", "کوردی", "سۆرانی", "پوختە", "پوختەی", "بڵاوکردنەوە",
     "بڵاوکرایەوە", "بڵاوی", "ڕاپۆرت", "راپۆرت", "ڕاپۆرتی", "راپۆرتی", "ڕاپۆرتێکی", "راپۆرتێکی",
     "ئەنجامدرا", "لێدوان",
     # Breaking markers & generic news/diplomatic/official role stopwords (never count as specific entities)
-    "بەپەلە", "بەپەلەی", "بهپهله", "عاجل", "فوری", "breaking", "urgent",
+    "بەپەلە", "بەپەلەی", "بهپهله", "عاجل", "فوری", "breaking", "urgent", "alert",
     "نوێنەر", "نوێنەری", "نوێنەران", "نوێنەرانی", "نوێنەرێک", "نوێنەرێکی",
     "سەرۆک", "سەرۆکی", "سەرۆکایەتی",
     "وەزیر", "وەزیری", "وەزیران", "وەزیرانی", "وەزارەت", "وەزارەتی",
@@ -115,10 +116,11 @@ _BROAD_CONTEXT_TOKENS: set[str] = {
     "ministry", "president", "leader", "leaders", "cabinet", "talks", "meeting", "news",
     "region", "regional", "security", "report", "statement", "updates", "international",
     "representative", "envoy", "spokesperson", "correspondent", "source", "sources", "breaking",
+    "attack", "attacks", "strike", "strikes",
     "هەولێر", "بەغدا", "کوردستان", "هەرێم", "هەرێمی", "عێراق", "ئێران", "تاران",
     "ئیسرائیل", "ئەمریکا", "واشنتن", "سووریا", "تورکیا", "ڕووسیا", "رووسیا", "ئۆکرانیا",
     "حکوومەت", "حکومەت", "حکومەتی", "وەزارەت", "وەزارەتی", "وەزیر", "وەزیری",
-    "سەرۆک", "سەرۆکی", "ترەمپ", "بایدن",
+    "سەرۆک", "سەرۆکی", "ترەمپ", "بایدن", "هێرش", "هەندێک",
     "نەتەنیاهۆ", "سوپا", "سوپای", "هێز", "هێزەکان", "هێزەکانی",
     "بەرپرس", "بەرپرسی", "بەرپرسێک", "بەرپرسان", "بەرپرسانی",
     "نوێنەر", "نوێنەری", "نوێنەران", "نوێنەرانی",
@@ -273,30 +275,54 @@ def normalize_url(url: str) -> str:
     return Article.canonicalize_url(url) if url else ""
 
 
+_DEDUP_URL_RE = re.compile(r"(?:https?://\S+|(?:t|telegram)\.me/\S+)", re.IGNORECASE)
+_DEDUP_HANDLE_RE = re.compile(r"(?<!\w)@[A-Za-z0-9_]{2,}\b")
+_DEDUP_VIA_RE = re.compile(r"(?:[—–\-]+\s*via\b[^\n]*|\(\s*via\b[^)]*\))", re.IGNORECASE)
+_DEDUP_SOURCE_LINE_RE = re.compile(
+    r"(?:^|\n)\s*(?:source|sources|via|سەرچاوە|المصدر)\s*[:：\-–—]\s*[^\n]*",
+    re.IGNORECASE,
+)
+
+
 def normalize_arabic_kurdish_text(text: str) -> str:
     """
-    Normalize Arabic & Central Kurdish (Sorani) text consistently:
-      - Lowercase ASCII letters & normalize Eastern Arabic / Persian numerals to ASCII digits
+    Normalize English, Arabic, Persian & Central Kurdish (Sorani) text consistently:
+      - Strip URLs, @channel handles, '— via ...', and 'Source:' lines
+      - Lowercase ASCII letters & normalize Arabic-Indic / Persian numerals to ASCII digits
       - Strip Arabic diacritics (tashkeel) and tatweel
-      - Unify أ/إ/آ/ٱ -> ا, ة -> ه, ي/ى -> ی, ك -> ک
-      - Strip punctuation and collapse extra whitespace
+      - Unify أ/إ/آ/ٱ -> ا, ة/ه -> ە, ي/ى/ێ -> ی, ك -> ک
+      - Strip emojis/punctuation and collapse extra whitespace
     """
     if not text:
         return ""
-    t = text.lower().translate(_DIGIT_TRANSLATION)
+    t = _DEDUP_SOURCE_LINE_RE.sub(" ", text)
+    t = _DEDUP_VIA_RE.sub(" ", t)
+    t = _DEDUP_URL_RE.sub(" ", t)
+    t = _DEDUP_HANDLE_RE.sub(" ", t)
+    t = t.lower().translate(_DIGIT_TRANSLATION)
     t = _ARABIC_DIACRITICS_RE.sub("", t)
     t = (
         t.replace("أ", "ا")
         .replace("إ", "ا")
         .replace("آ", "ا")
         .replace("ٱ", "ا")
-        .replace("ة", "ه")
+        .replace("ة", "ە")
+        .replace("ه", "ە")
         .replace("ى", "ی")
         .replace("ي", "ی")
+        .replace("ێ", "ی")
         .replace("ك", "ک")
     )
     cleaned = re.sub(r"[^\w\s\u0621-\u064A\u0671-\u06D5]", " ", t)
     return re.sub(r"\s+", " ", cleaned).strip()
+
+
+# Normalize stopword and broad-context sets so post-normalization tokens always match
+_STOPWORDS = {normalize_arabic_kurdish_text(w) for w in _STOPWORDS if normalize_arabic_kurdish_text(w)}
+_SORANI_STOPWORDS = {normalize_arabic_kurdish_text(w) for w in _SORANI_STOPWORDS if normalize_arabic_kurdish_text(w)}
+_BROAD_CONTEXT_TOKENS = {
+    normalize_arabic_kurdish_text(w) for w in _BROAD_CONTEXT_TOKENS if normalize_arabic_kurdish_text(w)
+}
 
 
 _TOKEN_SYNONYM_MAP: dict[str, str] = {}
@@ -314,20 +340,20 @@ def _normalize_unicode_text(text: str) -> str:
 
 
 _EXTRA_DEDUP_BREAKING_PREFIX_RE = re.compile(
-    r"^\s*(?:بهپهله|فوری|بەپەلە|عاجل|breaking(?:\s+news)?|urgent|live)\s*(?:[|:：\-–—•]+|\s+)",
+    r"^\s*(?:[⚡🔴🚨💥🔥⚠️📌]+|\s)*(?:بهپهله|فوری|بەپەلە|عاجل|breaking(?:\s+news)?|just\s+in|urgent|alert|flash|developing|live)\s*(?:[|:：\-–—•]+|\s+)",
     re.IGNORECASE,
 )
 
 
 def strip_breaking_prefix_for_dedup(text: str) -> str:
     """
-    Strip all leading breaking-news prefixes (`🔴`, `بەپەلە |`, `عاجل |`, `BREAKING:`, etc.)
-    before computing title similarity or Sorani deduplication tokens/fuzz scores.
+    Strip all leading breaking-news prefixes (`🔴`, `⚡`, `بەپەلە |`, `عاجل |`, `BREAKING:`, `JUST IN:`,
+    `URGENT:`, `ALERT:`, etc.) before computing title similarity or deduplication tokens/fuzz scores.
     """
     if not text:
         return ""
     work = strip_leading_breaking_prefix(text)
-    for _ in range(4):
+    for _ in range(5):
         updated = _EXTRA_DEDUP_BREAKING_PREFIX_RE.sub("", work).strip()
         updated = strip_leading_breaking_prefix(updated)
         if updated == work:
@@ -560,6 +586,174 @@ def resolve_article_canonical_event_key(article: Article) -> str:
         event_key=getattr(article, "event_key", "") or "",
         event_entities=getattr(article, "event_entities", None),
     )
+
+
+def _article_cluster_winner_key(article: Article) -> tuple:
+    """
+    Deterministic winner ranking within an in-batch near-duplicate cluster:
+      1. Prefer a candidate with a valid `video_url`
+      2. Highest media quality (video > image > text-only)
+      3. Richest cleaned text length
+      4. Earliest publication / discovery timestamp
+    """
+    has_video = bool((getattr(article, "video_url", "") or "").strip())
+    has_image = bool((getattr(article, "image_url", "") or "").strip())
+    media_rank = 0 if has_video else (1 if has_image else 2)
+    text_len = len((getattr(article, "original_title", "") or "").strip()) + len(
+        (getattr(article, "original_summary", "") or "").strip()
+    )
+    dt = parse_utc_timestamp(
+        getattr(article, "publication_date", None) or getattr(article, "discovered_at", None)
+    )
+    ts = dt.timestamp() if dt is not None else float("inf")
+    return (0 if has_video else 1, media_rank, -text_len, ts, int(getattr(article, "id", 0) or 0))
+
+
+def _are_in_batch_duplicates(art_a: Article, art_b: Article) -> tuple[bool, str]:
+    """
+    Compare two candidate articles in the same batch across channels/languages.
+    Requires either:
+      - Matching non-empty canonical event key (`compute_canonical_event_key`), OR
+      - At least `DEDUP_MIN_SPECIFIC_SIGNALS` (2) distinct specific signals (entity, number, place, action)
+        with concept/token overlap, OR
+      - High normalized lexical similarity (`>= DEDUP_HIGH_TEXT_SIMILARITY_THRESHOLD`) with >= 1 specific token.
+    Never merges two stories on a single generic word like "سەرۆک" or "president".
+    """
+    min_signals = int(getattr(config, "DEDUP_MIN_SPECIFIC_SIGNALS", 2))
+    sim_thresh = float(getattr(config, "DEDUP_IN_BATCH_SIMILARITY_THRESHOLD", 0.68))
+    high_sim_thresh = float(getattr(config, "DEDUP_HIGH_TEXT_SIMILARITY_THRESHOLD", 0.80))
+
+    key_a = resolve_article_canonical_event_key(art_a)
+    key_b = resolve_article_canonical_event_key(art_b)
+    if key_a and key_b and key_a == key_b:
+        return True, f"canonical_event_key={key_a}"
+
+    raw_a = " ".join(
+        p for p in (art_a.original_title, art_a.translated_title, (art_a.original_summary or "")[:300]) if p
+    )
+    raw_b = " ".join(
+        p for p in (art_b.original_title, art_b.translated_title, (art_b.original_summary or "")[:300]) if p
+    )
+    norm_title_a = _normalize_for_match(art_a.translated_title or art_a.original_title or "")
+    norm_title_b = _normalize_for_match(art_b.translated_title or art_b.original_title or "")
+    if not norm_title_a or not norm_title_b:
+        return False, ""
+
+    toks_a = _tokenize_content(raw_a) - _SORANI_STOPWORDS - _BROAD_CONTEXT_TOKENS
+    toks_b = _tokenize_content(raw_b) - _SORANI_STOPWORDS - _BROAD_CONTEXT_TOKENS
+    shared_specific_tokens = toks_a & toks_b
+
+    places_a, actions_a, ents_a = _extract_event_concepts(raw_a)
+    places_b, actions_b, ents_b = _extract_event_concepts(raw_b)
+    nums_a = _extract_numbers(raw_a)
+    nums_b = _extract_numbers(raw_b)
+
+    shared_places = places_a & places_b
+    shared_actions = actions_a & actions_b
+    shared_ents = ents_a & ents_b
+    shared_nums = nums_a & nums_b
+
+    specific_places = shared_places - _BROAD_LOCATION_CONCEPTS
+    specific_actions = shared_actions - _BROAD_ACTION_CONCEPTS
+
+    distinct_signals: set[str] = set()
+    distinct_signals.update(specific_places)
+    distinct_signals.update(specific_actions)
+    distinct_signals.update(f"ent:{e}" for e in shared_ents)
+    distinct_signals.update(f"num:{n}" for n in shared_nums)
+    distinct_signals.update(f"tok:{t}" for t in shared_specific_tokens)
+
+    title_sim = max(
+        fuzz.ratio(norm_title_a, norm_title_b),
+        fuzz.token_sort_ratio(norm_title_a, norm_title_b),
+    ) / 100.0
+
+    # High lexical similarity with at least 1 specific token (same language paraphrase)
+    if title_sim >= high_sim_thresh and len(distinct_signals) >= 1:
+        return True, f"high_text_sim={title_sim:.2f}"
+
+    # Moderate similarity + >= 2 distinct specific signals
+    if title_sim >= sim_thresh and len(distinct_signals) >= min_signals:
+        return True, f"sim={title_sim:.2f},signals={len(distinct_signals)}"
+
+    # Cross-language event match: shared place + shared action + >= 2 distinct specific signals
+    if shared_places and shared_actions and len(distinct_signals) >= min_signals:
+        return True, f"cross_lang_signals={','.join(sorted(distinct_signals)[:4])}"
+
+    # Shared concrete number + shared place or action (e.g. "40 cruise missiles" in EN/AR/Sorani)
+    if shared_nums and (shared_places or shared_actions) and len(distinct_signals) >= min_signals:
+        return True, f"num_event={','.join(sorted(shared_nums)[:2])}"
+
+    return False, ""
+
+
+def deduplicate_in_batch_clusters(
+    articles: list[Article],
+) -> tuple[list[Article], list[tuple[Article, Article, str]]]:
+    """
+    Cluster near-duplicate candidates in the same cycle across channels/languages BEFORE
+    translation and publishing. Keeps exactly ONE winner per cluster (video_url > image_url >
+    richest text > earliest post) and returns `(winners, [(dropped, winner, reason), ...])`.
+    Logs every collapsed cluster at INFO with winner + dropped IDs.
+    """
+    n = len(articles)
+    if n <= 1:
+        return list(articles), []
+
+    parent = list(range(n))
+    edge_reasons: dict[tuple[int, int], str] = {}
+
+    def _find(x: int) -> int:
+        while parent[x] != x:
+            parent[x] = parent[parent[x]]
+            x = parent[x]
+        return x
+
+    def _union(x: int, y: int) -> None:
+        rx, ry = _find(x), _find(y)
+        if rx != ry:
+            parent[ry] = rx
+
+    for i in range(n):
+        for j in range(i + 1, n):
+            matched, reason = _are_in_batch_duplicates(articles[i], articles[j])
+            if matched:
+                _union(i, j)
+                edge_reasons[(i, j)] = reason
+                edge_reasons[(j, i)] = reason
+
+    clusters: dict[int, list[int]] = {}
+    for i in range(n):
+        clusters.setdefault(_find(i), []).append(i)
+
+    winners: list[Article] = []
+    dropped_records: list[tuple[Article, Article, str]] = []
+
+    for members in clusters.values():
+        if len(members) == 1:
+            winners.append(articles[members[0]])
+            continue
+        winner_idx = min(members, key=lambda idx: _article_cluster_winner_key(articles[idx]))
+        winner_art = articles[winner_idx]
+        winners.append(winner_art)
+        dropped_ids: list[str] = []
+        for idx in members:
+            if idx == winner_idx:
+                continue
+            dropped_art = articles[idx]
+            reason = edge_reasons.get((winner_idx, idx)) or "in_batch_osint_cluster_duplicate"
+            dropped_records.append((dropped_art, winner_art, reason))
+            dropped_ids.append(str(dropped_art.id if dropped_art.id is not None else dropped_art.source_name))
+        logger.info(
+            "[IN-BATCH DEDUP CLUSTER] Winner=%s (%s, has_video=%s) kept; dropped=%s (%d duplicate(s))",
+            winner_art.id if winner_art.id is not None else winner_art.original_url[:40],
+            winner_art.source_name,
+            bool(getattr(winner_art, "video_url", None)),
+            ",".join(dropped_ids),
+            len(dropped_ids),
+        )
+
+    return winners, dropped_records
 
 
 def _extract_numbers(text: str) -> set[str]:
@@ -1478,10 +1672,23 @@ class SemanticDeduplicator:
             shared_concept_actions = cand_actions & ref_actions
             shared_concept_places = (cand_places & ref_places) | (cand_entities & ref_entities)
 
+            min_signals = int(getattr(config, "DEDUP_MIN_SPECIFIC_SIGNALS", 2))
+            high_sim = float(getattr(config, "DEDUP_HIGH_TEXT_SIMILARITY_THRESHOLD", 0.80))
+            distinct_sorani_signals = (
+                len(shared_specific)
+                + len(shared_concept_places - _BROAD_LOCATION_CONCEPTS)
+                + len(shared_concept_actions - _BROAD_ACTION_CONCEPTS)
+            )
             direct_title_dup = bool(
                 len(shared_specific) >= 1
-                and title_fuzz >= 0.72
-                and (tok_jaccard >= 0.18 or tok_contain >= 0.45 or len(shared_specific) >= 2)
+                and (
+                    (title_fuzz >= high_sim and (tok_jaccard >= 0.18 or tok_contain >= 0.45))
+                    or (
+                        title_fuzz >= 0.72
+                        and distinct_sorani_signals >= min_signals
+                        and (tok_jaccard >= 0.18 or tok_contain >= 0.45)
+                    )
+                )
             )
             rephrased_sorani_dup = bool(
                 len(shared_specific) >= 2

@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import contextvars
+from dataclasses import dataclass
 import json
 import logging
 from pathlib import Path
@@ -33,12 +34,6 @@ from processing.video_watermark_detector import (
     detect_video_watermarks,
     has_third_party_repost_marker,
 )
-from processing.x_video_extractor import (
-    compress_video_for_telegram,
-    extract_x_video,
-    is_x_status_or_short_url,
-    probe_video_file,
-)
 
 logger = logging.getLogger("processing.video_processor")
 _MAX_VIDEO_REDIRECTS = 5
@@ -47,6 +42,114 @@ DEFAULT_MAX_DOWNLOAD_MB = 30
 DEFAULT_TIMEOUT_SEC = 90
 MAX_TELEGRAM_VIDEO_BYTES = 48 * 1024 * 1024  # Strictly under Telegram Bot API 50 MB limit
 _DOWNLOAD_CHUNK_BYTES = 64 * 1024
+
+
+@dataclass
+class VideoProbeResult:
+    """Result of local `ffprobe` validation on a downloaded video file."""
+    valid: bool = False
+    width: int = 0
+    height: int = 0
+    duration: float = 0.0
+    file_size_bytes: int = 0
+    codec_name: str = ""
+    reason: str = ""
+
+
+def _probe_video_file_sync(video_path: Path, timeout_sec: float = 15.0) -> VideoProbeResult:
+    if not video_path.exists():
+        return VideoProbeResult(valid=False, reason="file_missing")
+    file_size = video_path.stat().st_size
+    if file_size <= 0:
+        return VideoProbeResult(valid=False, file_size_bytes=0, reason="empty_file")
+    ffprobe_bin = shutil.which("ffprobe")
+    if not ffprobe_bin:
+        return VideoProbeResult(valid=False, file_size_bytes=file_size, reason="ffprobe_unavailable")
+    try:
+        proc = subprocess.run(
+            [
+                ffprobe_bin,
+                "-v", "error",
+                "-print_format", "json",
+                "-show_format",
+                "-show_streams",
+                str(video_path),
+            ],
+            capture_output=True,
+            text=True,
+            timeout=timeout_sec,
+            check=False,
+        )
+        if proc.returncode != 0 or not proc.stdout:
+            return VideoProbeResult(valid=False, file_size_bytes=file_size, reason=f"ffprobe_failed:{(proc.stderr or '')[:120]}")
+        payload = json.loads(proc.stdout)
+        streams = payload.get("streams") or []
+        v_stream = next((s for s in streams if s.get("codec_type") == "video"), None)
+        if v_stream is None:
+            return VideoProbeResult(valid=False, file_size_bytes=file_size, reason="no_video_stream")
+        width = int(v_stream.get("width") or 0)
+        height = int(v_stream.get("height") or 0)
+        dur_raw = v_stream.get("duration") or (payload.get("format") or {}).get("duration") or "0"
+        try:
+            duration = float(dur_raw)
+        except (TypeError, ValueError):
+            duration = 0.0
+        if width <= 0 or height <= 0 or duration <= 0.0:
+            return VideoProbeResult(valid=False, width=width, height=height, duration=duration, file_size_bytes=file_size, reason="invalid_video_metadata")
+        return VideoProbeResult(valid=True, width=width, height=height, duration=duration, file_size_bytes=file_size, codec_name=str(v_stream.get("codec_name") or ""))
+    except Exception as exc:
+        return VideoProbeResult(valid=False, file_size_bytes=file_size, reason=f"ffprobe_error:{exc}")
+
+
+async def probe_video_file(video_path: Path, timeout_sec: float = 15.0) -> VideoProbeResult:
+    """Async wrapper around `ffprobe` validation."""
+    return await asyncio.to_thread(_probe_video_file_sync, video_path, timeout_sec)
+
+
+async def compress_video_for_telegram(
+    input_path: Path,
+    duration_sec: float,
+    *,
+    target_max_bytes: int = 44 * 1024 * 1024,
+    timeout_sec: float = 90.0,
+) -> Optional[Path]:
+    """Re-encode an oversized video (>48 MB) to fit cleanly under Telegram's 48 MB limit."""
+    ffmpeg_bin = shutil.which("ffmpeg")
+    if not ffmpeg_bin or not input_path.exists():
+        return None
+    dur = max(1.0, float(duration_sec or 1.0))
+    audio_bps = 96_000
+    total_bps = int((target_max_bytes * 8) / dur)
+    video_bps = max(250_000, min(2_500_000, total_bps - audio_bps))
+    with tempfile.NamedTemporaryFile(prefix="kgn_comp_", suffix=".mp4", delete=False) as tmp:
+        out_path = Path(tmp.name)
+    cmd = [
+        ffmpeg_bin, "-y", "-hide_banner", "-loglevel", "error",
+        "-i", str(input_path),
+        "-vf", "scale=trunc(iw*sar/2)*2:trunc(ih/2)*2,setsar=1,scale='min(1280,iw)':'min(720,ih)':force_original_aspect_ratio=decrease,scale=trunc(iw/2)*2:trunc(ih/2)*2,setsar=1",
+        "-c:v", "libx264", "-preset", "veryfast",
+        "-b:v", str(video_bps), "-maxrate", str(int(video_bps * 1.25)), "-bufsize", str(int(video_bps * 2.0)),
+        "-pix_fmt", "yuv420p", "-movflags", "+faststart",
+        "-c:a", "aac", "-b:a", "96k",
+        str(out_path),
+    ]
+    proc: Optional[asyncio.subprocess.Process] = None
+    try:
+        proc = await asyncio.create_subprocess_exec(*cmd, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+        await asyncio.wait_for(proc.communicate(), timeout=timeout_sec)
+        if proc.returncode == 0 and out_path.exists() and out_path.stat().st_size > 0:
+            return out_path
+        cleanup_video_file(out_path)
+        return None
+    except Exception:
+        if proc and proc.returncode is None:
+            try:
+                proc.kill()
+                await proc.wait()
+            except Exception:
+                pass
+        cleanup_video_file(out_path)
+        return None
 
 _WATERMARK_POLICY_CTX: contextvars.ContextVar[Optional[dict[str, object]]] = contextvars.ContextVar(
     "kgn_video_watermark_policy", default=None
@@ -440,9 +543,14 @@ async def download_and_brand_video(
         else bool(ctx.get("check_watermarks", False))
     )
 
-    # Reject obvious third-party repost watermarks before downloading heavy MP4s
+    allow_wm = bool(getattr(config, "ALLOW_WATERMARKED_MEDIA", True))
+
+    # Reject obvious third-party repost watermarks only when watermark blocking is explicitly enabled
     if eff_check and has_third_party_repost_marker(eff_hint):
-        raise WatermarkRejectedError("unofficial_third_party_watermark")
+        if allow_wm:
+            logger.debug("Watermark marker detected (%s) but ALLOW_WATERMARKED_MEDIA=True; proceeding.", video_url[:90])
+        else:
+            raise WatermarkRejectedError("unofficial_third_party_watermark")
 
     ffmpeg_bin = shutil.which("ffmpeg")
     if not ffmpeg_bin:
@@ -456,46 +564,11 @@ async def download_and_brand_video(
 
     max_bytes = max(1, int(max_download_mb)) * 1024 * 1024
     _LAST_VIDEO_FALLBACK_CTX.set(None)
-    raw_path: Optional[Path] = None
-
-    if is_x_status_or_short_url(video_url.strip()):
-        x_res = await extract_x_video(
-            video_url.strip(),
-            timeout_sec=min(float(timeout_sec), float(getattr(config, "X_VIDEO_DOWNLOAD_TIMEOUT_S", 30.0))),
-            max_bytes=MAX_TELEGRAM_VIDEO_BYTES,
-        )
-        if not x_res.success or x_res.local_video_path is None:
-            _LAST_VIDEO_FALLBACK_CTX.set(
-                {
-                    "reason": x_res.failure_reason or "x_video_extraction_failed",
-                    "thumbnail_url": x_res.thumbnail_url or "",
-                    "media_type": x_res.media_type or "unknown",
-                    "strategy": x_res.strategy or "",
-                }
-            )
-            logger.info(
-                "X video extraction did not yield a video (%s, media_type=%s, thumbnail=%s); falling back cleanly.",
-                x_res.failure_reason,
-                x_res.media_type,
-                bool(x_res.thumbnail_url),
-            )
-            return None
-        raw_path = x_res.local_video_path
-        if x_res.thumbnail_url:
-            _LAST_VIDEO_FALLBACK_CTX.set(
-                {
-                    "reason": "",
-                    "thumbnail_url": x_res.thumbnail_url,
-                    "media_type": "video",
-                    "strategy": x_res.strategy,
-                }
-            )
-    else:
-        raw_path = await _download_video_to_temp(
-            video_url.strip(), max_bytes=max_bytes, timeout_sec=float(timeout_sec)
-        )
-        if raw_path is None:
-            return None
+    raw_path = await _download_video_to_temp(
+        video_url.strip(), max_bytes=max_bytes, timeout_sec=float(timeout_sec)
+    )
+    if raw_path is None:
+        return None
 
     output_path: Optional[Path] = None
     proc: Optional[asyncio.subprocess.Process] = None
@@ -503,22 +576,33 @@ async def download_and_brand_video(
         placement_corner = "top_right"
         if eff_check:
             report = await detect_video_watermarks(raw_path, text_hint=eff_hint)
-            if report.has_third_party_repost_marker:
-                raise WatermarkRejectedError("unofficial_third_party_watermark")
-            if not eff_official:
-                if bool(getattr(config, "X_REQUIRE_CLEAN_NO_LOGO_FOR_UNOFFICIAL", True)) and report.has_watermark:
-                    logger.info("Rejected watermarked unofficial video (%s): %s", report.reason, video_url[:90])
-                    raise WatermarkRejectedError(f"unofficial_third_party_watermark ({report.reason})")
-            else:
-                if report.has_watermark and not bool(getattr(config, "X_ALLOW_OFFICIAL_MEDIA_LOGO", True)):
-                    raise WatermarkRejectedError("official_logo_disallowed")
+            if allow_wm:
+                if report.has_watermark or report.has_third_party_repost_marker:
+                    logger.debug(
+                        "Video watermark detector noted (%s, corners=%s) with ALLOW_WATERMARKED_MEDIA=True: %s",
+                        report.reason,
+                        report.occupied_corners,
+                        video_url[:90],
+                    )
                 if report.occupied_corners:
                     placement_corner = choose_kgn_corner(report.occupied_corners)
-                    logger.info(
-                        "Official channel bug detected in %s; placing KGN logo at '%s'.",
-                        report.occupied_corners,
-                        placement_corner,
-                    )
+            else:
+                if report.has_third_party_repost_marker:
+                    raise WatermarkRejectedError("unofficial_third_party_watermark")
+                if not eff_official:
+                    if bool(getattr(config, "X_REQUIRE_CLEAN_NO_LOGO_FOR_UNOFFICIAL", True)) and report.has_watermark:
+                        logger.info("Rejected watermarked unofficial video (%s): %s", report.reason, video_url[:90])
+                        raise WatermarkRejectedError(f"unofficial_third_party_watermark ({report.reason})")
+                else:
+                    if report.has_watermark and not bool(getattr(config, "X_ALLOW_OFFICIAL_MEDIA_LOGO", True)):
+                        raise WatermarkRejectedError("official_logo_disallowed")
+                    if report.occupied_corners:
+                        placement_corner = choose_kgn_corner(report.occupied_corners)
+                        logger.info(
+                            "Official channel bug detected in %s; placing KGN logo at '%s'.",
+                            report.occupied_corners,
+                            placement_corner,
+                        )
 
         output_path = await asyncio.to_thread(_create_temp_path, "kgn_branded_", ".mp4")
         probed_dims = await asyncio.to_thread(_probe_video_display_dimensions, raw_path)

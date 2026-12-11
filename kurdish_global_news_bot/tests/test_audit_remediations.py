@@ -36,7 +36,6 @@ from core.url_security import (
     resolve_safe_redirect_url,
     sanitize_untrusted_prompt_text,
 )
-from core.x_context_enricher import _is_x_mirror_url
 from monitoring.health import HealthMonitor
 from monitoring.logger import SecretRedactingFilter
 from monitoring.metrics import Metrics
@@ -553,7 +552,6 @@ def test_p1_03_www_prefix_does_not_mangle_w_domains():
     # Previously lstrip("www.") stripped 'w' from 'wx.com' -> 'x.com'!
     assert is_x_source_url("https://wx.com/user/status/123456") is False
     assert extract_x_handle_from_url("https://wx.com/user/status/123456") == ""
-    assert _is_x_mirror_url("https://wx.com/user/status/123456") is False
 
     art_wx = Article(
         original_url="https://wx.com/user/status/123456",

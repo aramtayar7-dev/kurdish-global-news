@@ -76,9 +76,14 @@ def _corner_box(width: int, height: int, corner: str) -> tuple[int, int, int, in
     return (max(0, width - cw), max(0, height - ch), width, height)
 
 
+def _get_pixels(img: Image.Image) -> list:
+    """Read flattened pixel sequence using Pillow 12+ `get_flattened_data()` with safe fallback."""
+    return list(getattr(img, "get_flattened_data", img.getdata)())
+
+
 def _mean_abs_diff(gray_a: Image.Image, gray_b: Image.Image) -> float:
-    pa = list(gray_a.getdata())
-    pb = list(gray_b.getdata())
+    pa = _get_pixels(gray_a)
+    pb = _get_pixels(gray_b)
     if not pa or len(pa) != len(pb):
         return 0.0
     total = sum(abs(a - b) for a, b in zip(pa, pb))
@@ -89,7 +94,7 @@ def _edge_density(gray: Image.Image, diff_thresh: int = 25) -> float:
     w, h = gray.size
     if w < 3 or h < 3:
         return 0.0
-    px = list(gray.getdata())
+    px = _get_pixels(gray)
     edges = 0
     samples = 0
     for y in range(h - 1):
@@ -207,7 +212,7 @@ def has_image_corner_watermark(
             for corner in CORNER_PRIORITY:
                 c_crop = gray.crop(_corner_box(norm_w, norm_h, corner))
                 c_edges = _edge_density(c_crop, diff_thresh=32)
-                px = list(c_crop.getdata())
+                px = _get_pixels(c_crop)
                 bright_ratio = sum(1 for v in px if v >= 225) / max(1, len(px))
                 # Distinct high-contrast overlaid badge/logo stamp concentrated in a corner
                 if c_edges >= 0.055 and (c_edges >= max(0.055, center_edges * 1.45) or bright_ratio >= 0.12):

@@ -49,9 +49,7 @@ from core.source_verifier import (
     compute_corroboration,
     get_source_tier,
     is_official_media_source,
-    is_x_source_url,
 )
-from core.x_context_enricher import enrich_x_article_context
 from processing.deduplicator import (
     OUTCOME_DUPLICATE,
     OUTCOME_NEW_STORY,
@@ -74,7 +72,6 @@ from processing.content_formatter import (
     ContentFormatter,
     normalize_neutral_terminology,
     prepend_tier3_attribution,
-    prepend_x_video_attribution,
     sanitize_neutral_sorani_text,
     strip_rss_boilerplate,
 )
@@ -718,27 +715,20 @@ class ArticlePipeline:
                     normalize_neutral_terminology(strip_rss_boilerplate(article.translated_summary))
                 )
 
-            # Uncorroborated Tier-3 & unofficial X eyewitness attribution (only when uncorroborated)
+            # Uncorroborated Tier-3 attribution (only when uncorroborated)
             if getattr(config, "ENABLE_SOURCE_VERIFICATION", True):
                 if not getattr(article, "_verification_checked", False) and (
                     get_source_tier(article.source_name) == TIER_3
-                    or (
-                        is_x_source_url(article.original_url)
-                        and not is_official_media_source(article.source_name, article.original_url)
-                    )
                 ):
                     recent_hist = await self._get_published_history()
                     pool = list(self._cycle_corroboration_pool or [article])
-                    x_extra = list(getattr(article, "_x_context_corroborations", []) or [])
                     corrob = compute_corroboration(
                         article,
                         batch_articles=pool,
-                        recent_history=recent_hist + x_extra,
+                        recent_history=recent_hist,
                     )
                     apply_verification_guard(article, corrob)
-                if getattr(article, "_is_uncorroborated_x_video", False) and article.translated_summary:
-                    article.translated_summary = prepend_x_video_attribution(article.translated_summary)
-                elif getattr(article, "_is_uncorroborated_tier3", False) and article.translated_summary:
+                if getattr(article, "_is_uncorroborated_tier3", False) and article.translated_summary:
                     article.translated_summary = prepend_tier3_attribution(article.translated_summary)
 
             # Final Sorani re-check after terminology normalization
@@ -1476,9 +1466,8 @@ class ArticlePipeline:
         """
         tier = get_source_tier(article.source_name)
         official_rank = 0 if is_official_media_source(article.source_name, article.original_url) else 1
-        x_rank = 1 if is_x_source_url(article.original_url) else 0
         cred_rank = -ArticleExtractor.get_source_credibility(article.source_name)
-        return (tier, official_rank, cred_rank, x_rank, *article_selection_sort_key(article))
+        return (tier, official_rank, cred_rank, *article_selection_sort_key(article))
 
     async def evaluate_batch_candidates(
         self,
@@ -1552,23 +1541,6 @@ class ArticlePipeline:
 
         if not gemini_candidates:
             return [], results
-
-        # Zero-Gemini-cost context enrichment for short/ambiguous X video posts
-        if any(is_x_source_url(a.original_url) for a in gemini_candidates):
-            x_hist = await self._get_published_history()
-            x_pool = list(self._cycle_corroboration_pool or articles)
-            for cand_art in gemini_candidates:
-                if is_x_source_url(cand_art.original_url):
-                    try:
-                        x_corrob = await enrich_x_article_context(
-                            cand_art,
-                            batch_articles=x_pool,
-                            recent_history=x_hist,
-                        )
-                        if x_corrob:
-                            cand_art._x_context_corroborations = x_corrob  # type: ignore[attr-defined]
-                    except Exception as exc:
-                        logger.debug("X context enrichment skipped cleanly: %s", exc)
 
         # Pass 2: Batched Gemini Importance Evaluation (10-15 articles per single JSON call)
         eligible: list[Article] = []

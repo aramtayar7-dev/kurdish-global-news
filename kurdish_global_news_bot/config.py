@@ -44,58 +44,9 @@ NOTIFY_DAILY_DIGEST: bool = _bool(os.getenv("NOTIFY_DAILY_DIGEST"), False)
 # Inline Source URL Button UI
 ENABLE_INLINE_SOURCE_BUTTON: bool = _bool(os.getenv("ENABLE_INLINE_SOURCE_BUTTON"), True)
 ENABLE_TELEGRAM_SOURCE_LINK_BUTTON: bool = _bool(os.getenv("ENABLE_TELEGRAM_SOURCE_LINK_BUTTON"), False)
-ENABLE_X_SOURCE_LINK_BUTTON: bool = _bool(os.getenv("ENABLE_X_SOURCE_LINK_BUTTON"), False)
 INLINE_SOURCE_BUTTON_MAX_LABEL_LEN: int = max(
     16, _int(os.getenv("INLINE_SOURCE_BUTTON_MAX_LABEL_LEN"), 36)
 )
-
-# ═══════════════════════════════════════════════════
-# Free-Tier X (Twitter) Video Discovery & Watermark Policy
-# ═══════════════════════════════════════════════════
-ENABLE_X_VIDEO_SOURCE: bool = _bool(os.getenv("ENABLE_X_VIDEO_SOURCE"), True)
-X_MAX_VIDEO_AGE_HOURS: float = _float(os.getenv("X_MAX_VIDEO_AGE_HOURS"), 6.0)
-X_MIN_VIDEO_DURATION_SEC: int = _int(os.getenv("X_MIN_VIDEO_DURATION_SEC"), 4)
-X_MAX_VIDEO_DURATION_SEC: int = _int(os.getenv("X_MAX_VIDEO_DURATION_SEC"), 120)
-X_MIN_VIDEO_WIDTH: int = _int(os.getenv("X_MIN_VIDEO_WIDTH"), 480)
-X_MAX_VIDEOS_PER_CYCLE: int = max(1, _int(os.getenv("X_MAX_VIDEOS_PER_CYCLE"), 4))
-X_MAX_CANDIDATE_VIDEOS_PER_CYCLE: int = max(
-    2, _int(os.getenv("X_MAX_CANDIDATE_VIDEOS_PER_CYCLE"), 6)
-)
-X_REQUIRE_CLEAN_NO_LOGO_FOR_UNOFFICIAL: bool = _bool(
-    os.getenv("X_REQUIRE_CLEAN_NO_LOGO_FOR_UNOFFICIAL"), True
-)
-X_ALLOW_OFFICIAL_MEDIA_LOGO: bool = _bool(os.getenv("X_ALLOW_OFFICIAL_MEDIA_LOGO"), True)
-
-# Bounded X ingestion rotation, concurrency, jitter, timeout, circuit-breaker, and budget settings
-X_BATCH_SIZE: int = max(1, min(16, _int(os.getenv("X_BATCH_SIZE"), 5)))
-X_BATCH_CONCURRENCY: int = max(1, min(6, _int(os.getenv("X_BATCH_CONCURRENCY"), 3)))
-X_JITTER_MIN: float = max(0.0, min(10.0, _float(os.getenv("X_JITTER_MIN"), 0.25)))
-X_JITTER_MAX: float = max(X_JITTER_MIN, min(30.0, _float(os.getenv("X_JITTER_MAX"), 0.75)))
-X_SYNDICATION_COOLDOWN_S: int = max(1, min(86400, _int(os.getenv("X_SYNDICATION_COOLDOWN_S"), 600)))
-X_REQUEST_TIMEOUT_S: int = max(3, min(120, _int(os.getenv("X_REQUEST_TIMEOUT_S"), 7)))
-X_VIDEO_SOURCE_TIMEOUT_SECONDS: float = max(
-    10.0, min(120.0, _float(os.getenv("X_VIDEO_SOURCE_TIMEOUT_SECONDS"), 35.0))
-)
-X_MAX_RSS_ITEMS_PER_ACCOUNT: int = max(1, min(50, _int(os.getenv("X_MAX_RSS_ITEMS_PER_ACCOUNT"), 5)))
-X_MAX_FALLBACK_RESULTS_PER_CYCLE: int = max(
-    1, min(100, _int(os.getenv("X_MAX_FALLBACK_RESULTS_PER_CYCLE"), 20))
-)
-# Hardened X (Twitter) 3-tier video extractor settings (never hardcode cookies/tokens)
-X_COOKIES_PATH: str = os.getenv("X_COOKIES_PATH", "").strip()
-X_PROXY_URL: str = os.getenv("X_PROXY_URL", "").strip()
-X_VIDEO_DOWNLOAD_TIMEOUT_S: float = max(
-    5.0, min(180.0, _float(os.getenv("X_VIDEO_DOWNLOAD_TIMEOUT_S"), 30.0))
-)
-X_VIDEO_MAX_SIZE_MB: int = max(5, min(48, _int(os.getenv("X_VIDEO_MAX_SIZE_MB"), 45)))
-
-X_NITTER_RSS_MIRRORS: list[str] = [
-    m.strip().rstrip("/")
-    for m in os.getenv(
-        "X_RSS_MIRRORS",
-        "https://rsshub.app/twitter/user/{},https://nitter.net/{}/rss",
-    ).split(",")
-    if m.strip()
-]
 
 OFFICIAL_MEDIA_SOURCE_GROUPS: set[str] = {
     "reuters",
@@ -111,27 +62,6 @@ OFFICIAL_MEDIA_SOURCE_GROUPS: set[str] = {
     "shafaq",
     "nrt",
 }
-
-X_VIDEO_SOURCE_ACCOUNTS: list[dict[str, object]] = [
-    # Official Military & Recognized Official News Channels (is_official_media=True)
-    {"handle": "CENTCOM", "display_name": "CENTCOM", "region": "middle_east", "lang": "en", "credibility_tier": 1, "source_group": "centcom", "is_official_media": True},
-    {"handle": "Rudawkurdish", "display_name": "Rudaw", "region": "kurdistan_bashur", "lang": "ckb", "credibility_tier": 2, "source_group": "rudaw", "is_official_media": True},
-    {"handle": "RudawEnglish", "display_name": "Rudaw", "region": "kurdistan_bashur", "lang": "en", "credibility_tier": 2, "source_group": "rudaw", "is_official_media": True},
-    {"handle": "kurdistan24tv", "display_name": "Kurdistan24", "region": "kurdistan_bashur", "lang": "ckb", "credibility_tier": 2, "source_group": "kurdistan24", "is_official_media": True},
-    {"handle": "Kurdistan24_EN", "display_name": "Kurdistan24", "region": "kurdistan_bashur", "lang": "en", "credibility_tier": 2, "source_group": "kurdistan24", "is_official_media": True},
-    {"handle": "EnglishBasNews", "display_name": "BasNews", "region": "kurdistan_bashur", "lang": "en", "credibility_tier": 2, "source_group": "basnews", "is_official_media": True},
-    {"handle": "ShafaqNews", "display_name": "Shafaq News", "region": "kurdistan_bashur", "lang": "en", "credibility_tier": 2, "source_group": "shafaq", "is_official_media": True},
-    # Unofficial / Social / OSINT / Raw Eyewitness Accounts (is_official_media=False — strict NO-watermark gate)
-    {"handle": "Rawafiid", "display_name": "Rawafid", "region": "kurdistan_bashur", "lang": "ar", "credibility_tier": 2, "source_group": "rawafid", "is_official_media": False},
-    {"handle": "AuroraIntel", "display_name": "Aurora Intel", "region": "middle_east", "lang": "en", "credibility_tier": 2, "source_group": "auroraintel", "is_official_media": False},
-    {"handle": "ClashReport", "display_name": "Clash Report", "region": "middle_east", "lang": "en", "credibility_tier": 2, "source_group": "clashreport", "is_official_media": False},
-    {"handle": "Liveuamap", "display_name": "Liveuamap", "region": "global", "lang": "en", "credibility_tier": 2, "source_group": "liveuamap", "is_official_media": False},
-    {"handle": "OSINTtechnical", "display_name": "OSINTtechnical", "region": "global", "lang": "en", "credibility_tier": 2, "source_group": "osinttechnical", "is_official_media": False},
-    {"handle": "Faytuks", "display_name": "Faytuks News", "region": "global", "lang": "en", "credibility_tier": 2, "source_group": "faytuks", "is_official_media": False},
-    {"handle": "IntelCrab", "display_name": "Intel Crab", "region": "global", "lang": "en", "credibility_tier": 2, "source_group": "intelcrab", "is_official_media": False},
-    {"handle": "sentdefender", "display_name": "OSINTdefender", "region": "global", "lang": "en", "credibility_tier": 2, "source_group": "osintdefender", "is_official_media": False},
-    {"handle": "ELINTNews", "display_name": "ELINT News", "region": "middle_east", "lang": "en", "credibility_tier": 2, "source_group": "elintnews", "is_official_media": False},
-]
 
 # ═══════════════════════════════════════════════════
 # Private Admin Watchdog & Telemetry Alerts
@@ -173,6 +103,10 @@ MIN_GLOBAL_RELEVANCE_SCORE: int = _int(os.getenv("MIN_GLOBAL_RELEVANCE_SCORE"), 
 # Feature Toggles
 # ═══════════════════════════════════════════════════
 ENABLE_IMAGES: bool = _bool(os.getenv("ENABLE_IMAGES"), True)
+# Allow videos/images carrying channel watermarks or corner logos without rejecting them
+ALLOW_WATERMARKED_MEDIA: bool = _bool(os.getenv("ALLOW_WATERMARKED_MEDIA"), True)
+# Minimum substantive characters required when replacing a bare speaker-stub Telegram headline (e.g. "Netanyahu:")
+TELEGRAM_MIN_HEADLINE_BODY_CHARS: int = max(15, _int(os.getenv("TELEGRAM_MIN_HEADLINE_BODY_CHARS"), 25))
 ENABLE_RSS: bool = _bool(os.getenv("ENABLE_RSS"), True)
 ENABLE_DDG: bool = _bool(os.getenv("ENABLE_DDG"), True)
 ENABLE_GDELT: bool = _bool(os.getenv("ENABLE_GDELT"), True)
@@ -400,6 +334,16 @@ TELEGRAM_MIN_ARTICLE_DETAIL_CHARS: int = max(30, _int(os.getenv("TELEGRAM_MIN_AR
 TELEGRAM_VIDEO_MIN_DETAIL_CHARS: int = max(20, _int(os.getenv("TELEGRAM_VIDEO_MIN_DETAIL_CHARS"), 30))
 DEDUP_WINDOW_HOURS: int = _int(os.getenv("DEDUP_WINDOW_HOURS"), 12)
 DEDUP_HISTORY_HOURS: int = _int(os.getenv("DEDUP_HISTORY_HOURS"), 72)
+# Minimum normalized text similarity for in-batch multi-channel OSINT clustering
+DEDUP_IN_BATCH_SIMILARITY_THRESHOLD: float = max(
+    0.45, min(0.95, _float(os.getenv("DEDUP_IN_BATCH_SIMILARITY_THRESHOLD"), 0.68))
+)
+# Minimum distinct specific signals (entity, number, place, or action) before merging stories
+DEDUP_MIN_SPECIFIC_SIGNALS: int = max(2, _int(os.getenv("DEDUP_MIN_SPECIFIC_SIGNALS"), 2))
+# High lexical similarity threshold allowing match even without 2 distinct concept anchors
+DEDUP_HIGH_TEXT_SIMILARITY_THRESHOLD: float = max(
+    0.65, min(0.98, _float(os.getenv("DEDUP_HIGH_TEXT_SIMILARITY_THRESHOLD"), 0.80))
+)
 
 # ═══════════════════════════════════════════════════
 # Live Event Threading (Reply-based Material Updates)
@@ -451,10 +395,17 @@ BATCH_ALIGN_TO_MINUTE_BOUNDARY: bool = _bool(
     os.getenv("BATCH_ALIGN_TO_MINUTE_BOUNDARY"), True
 )
 BATCH_SOURCE_MIX: dict[str, int] = {
-    "telegram": max(0, _int(os.getenv("BATCH_MIX_TELEGRAM"), 2)),
-    "x": max(0, _int(os.getenv("BATCH_MIX_X"), 2)),
+    "telegram": max(0, _int(os.getenv("BATCH_MIX_TELEGRAM"), 5)),
     "search": max(0, _int(os.getenv("BATCH_MIX_SEARCH"), 1)),
 }
+# Target share of published posts coming from Telegram channels (95% Telegram / 5% Search)
+TELEGRAM_TARGET_SHARE: float = max(0.0, min(1.0, _float(os.getenv("TELEGRAM_TARGET_SHARE"), 0.95)))
+# Maximum rolling-24h share of published posts coming from Search/Web (DDG, GDELT, generic RSS)
+SEARCH_MAX_SHARE: float = max(0.0, min(1.0, _float(os.getenv("SEARCH_MAX_SHARE"), 0.05)))
+# Maximum Search/Web posts allowed in a single publishing cycle when Telegram has leftover slots
+SEARCH_MAX_PER_CYCLE: int = max(0, _int(os.getenv("SEARCH_MAX_PER_CYCLE"), 1))
+# Minimum Telegram candidates in a cycle that reduces that cycle's Search/Web cap to 0
+TELEGRAM_SUFFICIENT_CYCLE_MIN: int = max(1, _int(os.getenv("TELEGRAM_SUFFICIENT_CYCLE_MIN"), 5))
 
 # ═══════════════════════════════════════════════════
 # News Prioritization & Balancer (5-of-8 Bashur Quota + 60/40 Category Ratio)
@@ -812,26 +763,55 @@ RSS_FEEDS: list[dict[str, object]] = [
 # ═══════════════════════════════════════════════════
 _DEFAULT_TELEGRAM_SOURCE_CHANNELS: list[dict[str, str]] = [
     # Official International / Middle East Tier-1 Breaking Wire (Arabic — lang="ar", credibility_tier=1)
-    {"username": "AjaNews", "name": "Al Jazeera", "region_hint": "middle_east", "lang": "ar", "credibility_tier": "1", "source_group": "aljazeera"},
+    {"username": "AjaNews", "url": "https://t.me/s/AjaNews", "name": "Al Jazeera", "region_hint": "middle_east", "lang": "ar", "credibility_tier": "1", "source_group": "aljazeera"},
     # Southern Kurdistan (Sorani Kurdish — lang="ckb", credibility_tier=2)
-    {"username": "Kurdistan24news", "name": "Kurdistan24", "region_hint": "kurdistan_bashur", "lang": "ckb", "credibility_tier": "2", "source_group": "kurdistan24"},
-    {"username": "nrttvofficial", "name": "NRT", "region_hint": "kurdistan_bashur", "lang": "ckb", "credibility_tier": "2", "source_group": "nrt"},
+    {"username": "Kurdistan24news", "url": "https://t.me/s/Kurdistan24news", "name": "Kurdistan24", "region_hint": "kurdistan_bashur", "lang": "ckb", "credibility_tier": "2", "source_group": "kurdistan24"},
+    {"username": "nrttvofficial", "url": "https://t.me/s/nrttvofficial", "name": "NRT", "region_hint": "kurdistan_bashur", "lang": "ckb", "credibility_tier": "2", "source_group": "nrt"},
     # Video-Rich Public Breaking News & OSINT Channels (direct <video src="..."> MP4 feeds on t.me/s/...)
-    {"username": "clashreport", "name": "Clash Report", "region_hint": "middle_east", "lang": "en", "credibility_tier": "2", "source_group": "clashreport"},
-    {"username": "TRTWorld", "name": "TRT World", "region_hint": "middle_east", "lang": "en", "credibility_tier": "2", "source_group": "trtworld"},
-    {"username": "OSINTdefender", "name": "OSINTdefender", "region_hint": "middle_east", "lang": "en", "credibility_tier": "2", "source_group": "osintdefender"},
-    {"username": "Middle_East_Spectator", "name": "Middle East Spectator", "region_hint": "middle_east", "lang": "en", "credibility_tier": "2", "source_group": "mespectator"},
-    {"username": "rnintel", "name": "Rerum Novarum Intel", "region_hint": "middle_east", "lang": "en", "credibility_tier": "2", "source_group": "rnintel"},
-    {"username": "liveuamap", "name": "Liveuamap", "region_hint": "global", "lang": "en", "credibility_tier": "2", "source_group": "liveuamap"},
+    {"username": "clashreport", "url": "https://t.me/s/clashreport", "name": "Clash Report", "region_hint": "middle_east", "lang": "en", "credibility_tier": "2", "source_group": "clashreport"},
+    {"username": "TRTWorld", "url": "https://t.me/s/TRTWorld", "name": "TRT World", "region_hint": "middle_east", "lang": "en", "credibility_tier": "2", "source_group": "trtworld"},
+    {"username": "OSINTdefender", "url": "https://t.me/s/OSINTdefender", "name": "OSINTdefender", "region_hint": "middle_east", "lang": "en", "credibility_tier": "2", "source_group": "osintdefender"},
+    {"username": "Middle_East_Spectator", "url": "https://t.me/s/Middle_East_Spectator", "name": "Middle East Spectator", "region_hint": "middle_east", "lang": "en", "credibility_tier": "2", "source_group": "mespectator"},
+    {"username": "intelslava", "url": "https://t.me/s/intelslava", "name": "Intel Slava Z", "region_hint": "global", "lang": "en", "credibility_tier": "2", "source_group": "intelslava"},
+    {"username": "DDGeopolitics", "url": "https://t.me/s/DDGeopolitics", "name": "DD Geopolitics", "region_hint": "middle_east", "lang": "en", "credibility_tier": "2", "source_group": "ddgeopolitics"},
+    {"username": "GeoPWatch", "url": "https://t.me/s/GeoPWatch", "name": "GeoPWatch", "region_hint": "middle_east", "lang": "en", "credibility_tier": "2", "source_group": "geopwatch"},
+    {"username": "rnintel", "url": "https://t.me/s/rnintel", "name": "Rerum Novarum Intel", "region_hint": "middle_east", "lang": "en", "credibility_tier": "2", "source_group": "rnintel"},
+    {"username": "liveuamap", "url": "https://t.me/s/liveuamap", "name": "Liveuamap", "region_hint": "global", "lang": "en", "credibility_tier": "2", "source_group": "liveuamap"},
 ]
 
 
+def _normalize_telegram_channel_url(entry: dict[str, str]) -> str:
+    """Return case-normalized canonical `https://t.me/s/<username>` URL for deduplication."""
+    raw_url = str(entry.get("url") or "").strip().rstrip("/")
+    if raw_url:
+        return raw_url.lower()
+    uname = str(entry.get("username") or "").strip().lstrip("@")
+    return f"https://t.me/s/{uname.lower()}" if uname else ""
+
+
 def _load_telegram_source_channels() -> list[dict[str, str]]:
-    """Build active public Telegram channel roster, merging optional TELEGRAM_EXTRA_CHANNELS."""
+    """Build active public Telegram channel roster, deduplicating channel URLs case-insensitively."""
     import json as _json
 
-    channels = [dict(ch) for ch in _DEFAULT_TELEGRAM_SOURCE_CHANNELS]
-    seen = {ch["username"].strip().lstrip("@").lower() for ch in channels}
+    channels: list[dict[str, str]] = []
+    seen_urls: set[str] = set()
+
+    def _append_unique(item: dict[str, str]) -> None:
+        uname = str(item.get("username") or "").strip().lstrip("@")
+        if not uname:
+            return
+        entry = dict(item)
+        entry["username"] = uname
+        entry.setdefault("url", f"https://t.me/s/{uname}")
+        norm_url = _normalize_telegram_channel_url(entry)
+        if not norm_url or norm_url in seen_urls:
+            return
+        seen_urls.add(norm_url)
+        channels.append(entry)
+
+    for ch in _DEFAULT_TELEGRAM_SOURCE_CHANNELS:
+        _append_unique(ch)
+
     raw_extra = os.getenv("TELEGRAM_EXTRA_CHANNELS", "").strip()
     if not raw_extra:
         return channels
@@ -843,30 +823,29 @@ def _load_telegram_source_channels() -> list[dict[str, str]]:
                 for entry in parsed:
                     if isinstance(entry, dict) and entry.get("username"):
                         uname = str(entry["username"]).strip().lstrip("@")
-                        if uname and uname.lower() not in seen:
-                            seen.add(uname.lower())
-                            channels.append(
-                                {
-                                    "username": uname,
-                                    "name": str(entry.get("name") or uname).strip(),
-                                    "region_hint": str(entry.get("region_hint") or "middle_east").strip(),
-                                    "lang": str(entry.get("lang") or "en").strip(),
-                                    "credibility_tier": str(entry.get("credibility_tier") or "2").strip(),
-                                    "source_group": str(entry.get("source_group") or uname.lower()).strip(),
-                                }
-                            )
+                        _append_unique(
+                            {
+                                "username": uname,
+                                "url": str(entry.get("url") or f"https://t.me/s/{uname}").strip(),
+                                "name": str(entry.get("name") or uname).strip(),
+                                "region_hint": str(entry.get("region_hint") or "middle_east").strip(),
+                                "lang": str(entry.get("lang") or "en").strip(),
+                                "credibility_tier": str(entry.get("credibility_tier") or "2").strip(),
+                                "source_group": str(entry.get("source_group") or uname.lower()).strip(),
+                            }
+                        )
                 return channels
         except Exception:
             pass
 
     for token in raw_extra.split(","):
         uname = token.strip().lstrip("@")
-        if not uname or uname.lower() in seen:
+        if not uname:
             continue
-        seen.add(uname.lower())
-        channels.append(
+        _append_unique(
             {
                 "username": uname,
+                "url": f"https://t.me/s/{uname}",
                 "name": uname,
                 "region_hint": "middle_east",
                 "lang": "en",
@@ -923,6 +902,11 @@ SOURCE_CREDIBILITY: dict[str, float] = {
     "trt world": 0.86,
     "trtworld": 0.86,
     "middle east spectator": 0.78,
+    "intel slava z": 0.72,
+    "intelslava": 0.72,
+    "dd geopolitics": 0.75,
+    "ddgeopolitics": 0.75,
+    "geopwatch": 0.78,
     "rerum novarum intel": 0.78,
     "rnintel": 0.78,
     "rawafid": 0.76,

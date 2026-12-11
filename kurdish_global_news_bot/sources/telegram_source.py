@@ -523,9 +523,12 @@ def extract_telegram_video_url(
         return None
 
     video_tags = msg_tag.select(
+        ".tgme_widget_message_video, "
         ".tgme_widget_message_video_wrap video, "
         ".tgme_widget_message_video_player video, "
         ".tgme_widget_message_roundvideo_wrap video, "
+        ".tgme_widget_message_video_player [src], "
+        ".tgme_widget_message_video_player [data-src], "
         "video"
     )
     for video in video_tags:
@@ -547,6 +550,11 @@ def extract_telegram_video_url(
                 continue
             norm = normalize_telegram_media_url(raw_cand, base_url=base_url)
             if norm:
+                # For non-<video>/<source> elements inside video_player, require a video/mp4-like URL
+                if video.name not in ("video", "source"):
+                    low_path = urlparse(norm).path.lower()
+                    if not low_path.endswith((".mp4", ".mov", ".m4v", ".webm")):
+                        continue
                 return norm
     return None
 
@@ -604,33 +612,56 @@ _TELEGRAM_SENTENCE_END_RE = re.compile(
 )
 
 
+_SPEAKER_STUB_RE = re.compile(r"^[^.!؟?\n]{1,60}[:：]\s*$")
+
+
 def _derive_headline_and_summary(cleaned_text: str) -> tuple[str, str]:
     """
     Build concise headline + complete cleaned summary for RawArticle.
-    - Joins speaker-only / short-prefix first lines (e.g., `Zelensky:` or `French President Macron:`)
-      with the next paragraph so video posts never get stub 9-char or duplicate speaker-only titles.
+    - Never returns a bare speaker stub such as `Netanyahu:` or `Zelensky:` (a short text
+      ending in `:` with no predicate); combines or selects the first full substantive sentence.
     - Never splits inside decimal/thousand-separated numbers (e.g., `3.600` / `٣.٦٠٠`).
     """
+    from config import TELEGRAM_MIN_HEADLINE_BODY_CHARS
+
+    min_body = int(TELEGRAM_MIN_HEADLINE_BODY_CHARS)
     flat = re.sub(r"\s+", " ", cleaned_text).strip()
     lines = [ln.strip() for ln in cleaned_text.splitlines() if ln.strip()]
     first_block = lines[0] if lines else flat
 
-    if len(lines) >= 2 and (
-        first_block.endswith((":", "：", "-", "–", "—", "|"))
-        or len(first_block) < 32
+    # Merge bare speaker stubs (`Netanyahu:`, `Zelensky:`) or very short lead lines with body
+    idx = 1
+    while idx < len(lines) and (
+        bool(_SPEAKER_STUB_RE.match(first_block))
+        or first_block.endswith((":", "：", "-", "–", "—", "|"))
+        or len(first_block) < max(32, min_body)
     ):
+        next_line = lines[idx]
+        idx += 1
+        if not next_line:
+            continue
         sep = " " if first_block.endswith((":", "：", "-", "–", "—", "|")) else ": "
-        first_block = f"{first_block}{sep}{lines[1]}".strip()
+        first_block = f"{first_block}{sep}{next_line}".strip()
+        if not _SPEAKER_STUB_RE.match(first_block) and len(first_block) >= max(32, min_body):
+            break
 
     # Split at first genuine sentence boundary (ignoring `.` inside numbers like `3.600` / `٣.٦٠٠`)
     sentence_match = _TELEGRAM_SENTENCE_END_RE.search(first_block[:240])
-    if sentence_match and sentence_match.start() >= 25:
+    if sentence_match and sentence_match.start() >= min_body:
         headline = first_block[: sentence_match.start() + 1].strip()
     elif len(first_block) <= 240:
         headline = first_block
     else:
         cut = first_block.rfind(" ", 0, 220)
         headline = first_block[: (cut if cut > 40 else 220)].rstrip(" :؛،,-–—")
+
+    # Safety guard: if headline is still a bare speaker stub ending in `:`, fall back to full flat sentence
+    if _SPEAKER_STUB_RE.match(headline) and len(flat) > len(headline):
+        flat_match = _TELEGRAM_SENTENCE_END_RE.search(flat[:240])
+        if flat_match and flat_match.start() >= min_body:
+            headline = flat[: flat_match.start() + 1].strip()
+        else:
+            headline = flat[:240].strip()
 
     # Keep summary <= 1500 chars cleanly at word boundary (never mid-word or mid-number)
     if len(flat) <= 1500:
@@ -745,6 +776,12 @@ class TelegramSource(BaseSource):
 
                 canonical_url = f"https://t.me/{username}/{post_id}"
                 video_url = extract_telegram_video_url(msg_node, base_url=canonical_url)
+                if not video_url and "media is too big" in msg_node.get_text(" ", strip=True).lower():
+                    logger.info(
+                        "Telegram video unavailable ('Media is too big', no direct .mp4 exposed) for @%s/%s",
+                        username,
+                        post_id,
+                    )
 
                 text_node = msg_node.select_one(".tgme_widget_message_text")
                 if text_node is not None:

@@ -66,6 +66,11 @@ _SOURCE_GROUP_MAP: dict[str, str] = {
     "trtworld": "trtworld",
     "middle east spectator": "mespectator",
     "middle_east_spectator": "mespectator",
+    "intel slava z": "intelslava",
+    "intelslava": "intelslava",
+    "dd geopolitics": "ddgeopolitics",
+    "ddgeopolitics": "ddgeopolitics",
+    "geopwatch": "geopwatch",
     "rerum novarum intel": "rnintel",
     "rnintel": "rnintel",
     "centcom": "centcom",
@@ -183,6 +188,9 @@ _GROUP_TIER_MAP: dict[str, int] = {
     "clashreport": TIER_2,
     "trtworld": TIER_2,
     "mespectator": TIER_2,
+    "intelslava": TIER_2,
+    "ddgeopolitics": TIER_2,
+    "geopwatch": TIER_2,
     "rnintel": TIER_2,
     "osinttechnical": TIER_2,
     "faytuks": TIER_2,
@@ -238,30 +246,11 @@ def is_x_source_url(url: str) -> bool:
     ).lower().removeprefix("www.") in _X_HOSTS
 
 
-def get_x_account_meta(handle_or_source: str, url: str = "") -> Optional[dict[str, object]]:
-    """Lookup configured X account metadata by handle or URL."""
-    candidates = [extract_x_handle_from_url(url), (handle_or_source or "").strip().lstrip("@")]
-    cand_lower = {c.lower() for c in candidates if c}
-    for acc in getattr(config, "X_VIDEO_SOURCE_ACCOUNTS", []):
-        if str(acc.get("handle", "")).lower() in cand_lower:
-            return acc
-    return None
-
-
 def is_official_media_source(source_name: str, url: str = "") -> bool:
     """
     Return True ONLY for recognized official news channels / military commands
-    (e.g. CENTCOM, Rudaw, Kurdistan24, BasNews, Shafaq, Reuters, BBC).
-    Ordinary/personal/OSINT accounts (e.g. Rawafid, Clash Report, unknown users)
-    ALWAYS return False and trigger the strict NO-watermark gate.
+    (e.g. CENTCOM, Rudaw, Kurdistan24, BasNews, Shafaq, Reuters, BBC, Al Jazeera).
     """
-    acc = get_x_account_meta(source_name, url=url)
-    if acc is not None:
-        return bool(acc.get("is_official_media", False))
-    handle = extract_x_handle_from_url(url)
-    if handle:
-        # Unknown X handles discovered via fallback are NEVER official media
-        return False
     grp = get_source_group(source_name)
     official_groups = set(getattr(config, "OFFICIAL_MEDIA_SOURCE_GROUPS", set()))
     return grp in official_groups
@@ -451,34 +440,21 @@ def apply_verification_guard(
 ) -> Article:
     """
     Apply the single-source verification guard:
-      - Downgrade breaking status (and CRITICAL priority) for uncorroborated Tier-3
-        or uncorroborated unofficial X eyewitness claims.
-      - Mark article transiently for attribution tagging
-        (`_is_uncorroborated_tier3` and `_is_uncorroborated_x_video`).
+      - Downgrade breaking status (and CRITICAL priority) for uncorroborated Tier-3 claims.
+      - Mark article transiently for attribution tagging (`_is_uncorroborated_tier3`).
     Returns the (mutated) article.
     """
-    is_unofficial_x = (
-        is_x_source_url(getattr(article, "original_url", "") or "")
-        and not is_official_media_source(
-            getattr(article, "source_name", "") or "",
-            getattr(article, "original_url", "") or "",
-        )
-    )
-    is_uncorroborated_x = bool(is_unofficial_x and corroboration.corroboration_count <= 1)
-
     article._verification_checked = True  # type: ignore[attr-defined]
     article._corroboration_result = corroboration  # type: ignore[attr-defined]
     article._is_uncorroborated_tier3 = bool(corroboration.is_uncorroborated_tier3)  # type: ignore[attr-defined]
-    article._is_uncorroborated_x_video = bool(is_uncorroborated_x)  # type: ignore[attr-defined]
 
-    if (corroboration.is_uncorroborated_tier3 or is_uncorroborated_x) and getattr(article, "is_breaking", False):
+    if corroboration.is_uncorroborated_tier3 and getattr(article, "is_breaking", False):
         logger.info(
             "Downgraded breaking alert: uncorroborated single-source claim from %s "
-            "(event_key=%s, corroboration_count=%d, unofficial_x=%s)",
+            "(event_key=%s, corroboration_count=%d)",
             article.source_name,
             getattr(article, "event_key", ""),
             corroboration.corroboration_count,
-            is_uncorroborated_x,
         )
         article.is_breaking = False
         if getattr(article, "priority", "") == "CRITICAL":

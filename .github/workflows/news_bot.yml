@@ -52,30 +52,6 @@ jobs:
           sudo sysctl -w net.ipv6.conf.all.disable_ipv6=1
           sudo sysctl -w net.ipv6.conf.default.disable_ipv6=1
 
-      - name: Prepare Optional X Cookies File
-        shell: bash
-        env:
-          X_COOKIES_CONTENT: ${{ secrets.X_COOKIES_CONTENT }}
-          X_COOKIES_B64: ${{ secrets.X_COOKIES_B64 }}
-          X_COOKIES_PATH_VAR: ${{ vars.X_COOKIES_PATH }}
-        run: |
-          set -euo pipefail
-          if [ -n "${X_COOKIES_B64:-}" ]; then
-            COOKIE_FILE="${RUNNER_TEMP}/x_cookies.txt"
-            umask 077
-            printf '%s' "${X_COOKIES_B64}" | base64 -d > "${COOKIE_FILE}"
-            chmod 600 "${COOKIE_FILE}"
-            echo "X_COOKIES_PATH=${COOKIE_FILE}" >> "${GITHUB_ENV}"
-          elif [ -n "${X_COOKIES_CONTENT:-}" ]; then
-            COOKIE_FILE="${RUNNER_TEMP}/x_cookies.txt"
-            umask 077
-            printf '%s\n' "${X_COOKIES_CONTENT}" > "${COOKIE_FILE}"
-            chmod 600 "${COOKIE_FILE}"
-            echo "X_COOKIES_PATH=${COOKIE_FILE}" >> "${GITHUB_ENV}"
-          elif [ -n "${X_COOKIES_PATH_VAR:-}" ]; then
-            echo "X_COOKIES_PATH=${X_COOKIES_PATH_VAR}" >> "${GITHUB_ENV}"
-          fi
-
       - name: Run News Bot Cycle
         working-directory: kurdish_global_news_bot
         env:
@@ -86,8 +62,7 @@ jobs:
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
           LLM_TRANSLATOR_ENABLED: ${{ vars.LLM_TRANSLATOR_ENABLED || 'false' }}
           LLM_API_KEY: ${{ secrets.LLM_API_KEY }}
-          LLM_MODEL: ${{ vars.LLM_MODEL || 'gemini-2.5-flash' }}
-          X_PROXY_URL: ${{ secrets.X_PROXY_URL }}
+          LLM_MODEL: ${{ vars.LLM_MODEL || 'gemini-3.8-flash' }}
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_KEY: ${{ secrets.SUPABASE_KEY }}
           ENABLE_LOCAL_LLM: 'false'
@@ -101,11 +76,3 @@ jobs:
           BATCH_ALIGN_TO_MINUTE_BOUNDARY: 'false'
         run: |
           python main.py --once
-
-      - name: Cleanup Temporary X Cookies File
-        if: always()
-        shell: bash
-        run: |
-          if [ -n "${RUNNER_TEMP:-}" ] && [ -f "${RUNNER_TEMP}/x_cookies.txt" ]; then
-            rm -f "${RUNNER_TEMP}/x_cookies.txt"
-          fi
