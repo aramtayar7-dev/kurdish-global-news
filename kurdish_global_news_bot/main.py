@@ -6,9 +6,10 @@ Discovers news every 60 seconds and publishes eligible stories IMMEDIATELY.
 Runs an embedded lightweight async health-check web server for Render / cloud deployment.
 
 Usage:
-    python main.py                  # Continuous monitoring loop + health-check web server
-    python main.py --once           # Execute a single discovery & publishing cycle, then exit cleanly
-    python main.py --daily-digest   # Generate and publish tonight's 24h Kurdish digest, then exit
+    python main.py                    # Continuous monitoring loop + health-check web server
+    python main.py --once             # Execute a single discovery & publishing cycle, then exit cleanly
+    python main.py --daily-digest     # Generate and publish tonight's 24h Kurdish digest, then exit
+    python main.py --morning-briefing # Generate and publish the 8:30 AM Erbil morning briefing + markets
 """
 
 from __future__ import annotations
@@ -40,9 +41,14 @@ def parse_args(args: list[str] | None = None) -> argparse.Namespace:
         help="Generate and publish the nightly 24h Kurdish news digest, then exit cleanly.",
     )
     parser.add_argument(
+        "--morning-briefing",
+        action="store_true",
+        help="Generate and publish the 8:30 AM Erbil morning briefing + market snapshot, then exit cleanly.",
+    )
+    parser.add_argument(
         "--force",
         action="store_true",
-        help="Force publishing the nightly digest even if today's digest was already sent.",
+        help="Force publishing the nightly digest or morning briefing even if already sent today.",
     )
     return parser.parse_args(args)
 
@@ -99,6 +105,13 @@ async def run_daily_digest(force: bool = False) -> None:
     await engine.run_daily_digest(force=force)
 
 
+async def run_morning_briefing(force: bool = False) -> None:
+    """Generate and publish the 8:30 AM Erbil morning briefing + market snapshot."""
+    from core.engine import NewsEngine
+    engine = NewsEngine()
+    await engine.run_morning_briefing(force=force)
+
+
 def main(argv: list[str] | None = None) -> int:
     """Application entry point."""
     args = parse_args(argv)
@@ -106,7 +119,9 @@ def main(argv: list[str] | None = None) -> int:
     from monitoring.logger import setup_logging
     logger = setup_logging()
 
-    if args.daily_digest:
+    if args.morning_briefing:
+        mode_label = "Morning Briefing Mode (--morning-briefing)"
+    elif args.daily_digest:
         mode_label = "Nightly Digest Mode (--daily-digest)"
     elif args.once:
         mode_label = "Single-Run Mode (--once)"
@@ -131,6 +146,11 @@ def main(argv: list[str] | None = None) -> int:
         asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
 
     try:
+        if args.morning_briefing:
+            logger.info("Running morning briefing mode (force=%s)...", args.force)
+            asyncio.run(run_morning_briefing(force=args.force))
+            logger.info("Morning briefing run finished cleanly. Exiting with code 0.")
+            return 0
         if args.daily_digest:
             logger.info("Running nightly digest mode (force=%s)...", args.force)
             asyncio.run(run_daily_digest(force=args.force))

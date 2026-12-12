@@ -50,6 +50,7 @@ class Article:
     is_breaking: bool = False
     is_thread_update: bool = False
     corroborated_source_count: int = 0
+    why_it_matters: str = ""
 
     def compute_content_hash(self) -> str:
         """Compute a hash of the article's core content for deduplication."""
