@@ -110,6 +110,17 @@ class ArticleExtractor:
         article.publication_date = raw.publication_date or ""
         article.image_url = (raw.image_url or "").strip()
         article.video_url = raw.video_url.strip() if getattr(raw, "video_url", None) else None
+        raw_mg = getattr(raw, "media_group", None) or []
+        article.media_group = [
+            {
+                "type": str(item.get("type") or "").strip().lower(),
+                "url": str(item.get("url") or "").strip(),
+            }
+            for item in raw_mg
+            if isinstance(item, dict)
+            and str(item.get("type") or "").strip().lower() in ("photo", "video")
+            and str(item.get("url") or "").strip()
+        ]
         article.discovered_at = datetime.now(timezone.utc).isoformat()
         article.country = raw.country or self._detect_country(raw.url)
         article.region = raw.region.strip() if raw.region else ""

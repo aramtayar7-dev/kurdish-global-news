@@ -359,7 +359,8 @@ class ArticlePipeline:
         if not same_batch_winners:
             return None
         dup_vid = (getattr(duplicate_art, "video_url", None) or "").strip()
-        if not dup_vid:
+        dup_mg = getattr(duplicate_art, "media_group", None) or []
+        if not dup_vid and len(dup_mg) < 2:
             return None
 
         target: Optional[Article] = None
@@ -377,14 +378,21 @@ class ArticlePipeline:
         if target is None:
             return None
 
-        if not (getattr(target, "video_url", None) or "").strip():
+        preserved_any = False
+        if dup_vid and not (getattr(target, "video_url", None) or "").strip():
             target.video_url = dup_vid
+            preserved_any = True
+        if len(dup_mg) >= 2 and len(getattr(target, "media_group", None) or []) < 2:
+            target.media_group = [dict(item) for item in dup_mg]
+            preserved_any = True
+        if preserved_any:
             dup_img = (getattr(duplicate_art, "image_url", None) or "").strip()
             if dup_img and not (getattr(target, "image_url", None) or "").strip():
                 target.image_url = dup_img
             logger.info(
-                "[BATCH DEDUP VIDEO PRESERVED] Attached video_url=%s from duplicate #%s (%s) to winner #%s (%s).",
-                dup_vid[:90],
+                "[BATCH DEDUP MEDIA PRESERVED] Attached video_url=%s album_items=%d from duplicate #%s (%s) to winner #%s (%s).",
+                (dup_vid or "none")[:90],
+                len(dup_mg),
                 duplicate_art.id,
                 duplicate_art.source_name,
                 target.id,
@@ -1124,14 +1132,15 @@ class ArticlePipeline:
                 article.priority = getattr(Priority, "URGENT", "URGENT")
 
         # Attempt in-place Live Post Update if this event_fingerprint was already published recently.
-        # Articles carrying a video_url (including `is_thread_update` replies) MUST NOT be collapsed
-        # into a text/caption-only in-place edit; they publish natively via `send_video` with `reply_to_message_id`.
+        # Articles carrying a video_url or media_group album (including `is_thread_update` replies) MUST NOT
+        # be collapsed into a text/caption-only in-place edit; they publish natively via `send_video` / `send_media_group`.
         has_video_url = bool((getattr(article, "video_url", None) or "").strip())
+        has_media_group = len(getattr(article, "media_group", None) or []) >= 2
         if (
             getattr(config, "ENABLE_LIVE_POST_UPDATES", True)
             and hasattr(self._db, "get_published_event")
         ):
-            if has_video_url:
+            if has_video_url or has_media_group:
                 try:
                     if getattr(article, "thread_root_message_id", None) is None:
                         from processing.deduplicator import resolve_article_canonical_event_key

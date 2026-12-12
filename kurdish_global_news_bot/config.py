@@ -46,6 +46,8 @@ TG_API_ID: int | None = _int(os.getenv("TG_API_ID"), 0) or None
 TG_API_HASH: str = os.getenv("TG_API_HASH", "").strip()
 TG_SESSION_STRING: str = os.getenv("TG_SESSION_STRING", "").strip()
 TG_MAX_VIDEO_MB: int = max(1, min(48, _int(os.getenv("TG_MAX_VIDEO_MB"), 45)))
+# Telegram Bot API limit for `send_media_group` (2..10 items per album)
+MAX_MEDIA_GROUP_ITEMS: int = max(2, min(10, _int(os.getenv("MAX_MEDIA_GROUP_ITEMS"), 10)))
 
 # Inline Source URL Button UI
 ENABLE_INLINE_SOURCE_BUTTON: bool = _bool(os.getenv("ENABLE_INLINE_SOURCE_BUTTON"), True)
@@ -426,10 +428,10 @@ MAX_QUEUED_ARTICLE_AGE_HOURS: int = max(1, _int(os.getenv("MAX_QUEUED_ARTICLE_AG
 MAX_QUEUE_SIZE: int = max(1, _int(os.getenv("MAX_QUEUE_SIZE"), 12))
 
 # ═══════════════════════════════════════════════════
-# Paced 5-Post Batch Engine (2:2:1 Mix + 1-Min Cadence + 15-Min Rest Cooldown)
+# Paced 8-Post Batch Engine (Telegram-First + Round-Robin Channel Diversity + 1-Min Cadence)
 # ═══════════════════════════════════════════════════
 ENABLE_BATCH_PACING_ENGINE: bool = _bool(os.getenv("ENABLE_BATCH_PACING_ENGINE"), True)
-BATCH_TARGET_POSTS: int = max(1, _int(os.getenv("BATCH_TARGET_POSTS"), 5))
+BATCH_TARGET_POSTS: int = max(1, _int(os.getenv("BATCH_TARGET_POSTS"), 8))
 BATCH_PUBLISH_INTERVAL_SECONDS: float = max(
     0.0, _float(os.getenv("BATCH_PUBLISH_INTERVAL_SECONDS"), 60.0)
 )
@@ -440,9 +442,11 @@ BATCH_ALIGN_TO_MINUTE_BOUNDARY: bool = _bool(
     os.getenv("BATCH_ALIGN_TO_MINUTE_BOUNDARY"), True
 )
 BATCH_SOURCE_MIX: dict[str, int] = {
-    "telegram": max(0, _int(os.getenv("BATCH_MIX_TELEGRAM"), 5)),
+    "telegram": max(0, _int(os.getenv("BATCH_MIX_TELEGRAM"), 8)),
     "search": max(0, _int(os.getenv("BATCH_MIX_SEARCH"), 1)),
 }
+# Per-cycle per-source/channel cap to prevent a single noisy channel from monopolizing a batch
+MAX_POSTS_PER_SOURCE_PER_CYCLE: int = max(1, _int(os.getenv("MAX_POSTS_PER_SOURCE_PER_CYCLE"), 2))
 # Target share of published posts coming from Telegram channels (95% Telegram / 5% Search)
 TELEGRAM_TARGET_SHARE: float = max(0.0, min(1.0, _float(os.getenv("TELEGRAM_TARGET_SHARE"), 0.95)))
 # Maximum rolling-24h share of published posts coming from Search/Web (DDG, GDELT, generic RSS)
@@ -499,8 +503,8 @@ DISABLED_EDITORIAL_CATEGORIES: set[str] = {
 # 90/10 Middle East vs Global geographic distribution
 MIDDLE_EAST_TARGET_RATIO: float = _float(os.getenv("MIDDLE_EAST_TARGET_RATIO"), 0.90)
 GLOBAL_MAX_RATIO: float = _float(os.getenv("GLOBAL_MAX_RATIO"), 0.10)
-# Rolling 24-hour global (non-Middle-East) publishing cap (default 15, configurable via env var)
-MAX_GLOBAL_POSTS_PER_DAY: int = max(0, _int(os.getenv("MAX_GLOBAL_POSTS_PER_DAY"), 15))
+# Rolling 24-hour global (non-Middle-East) publishing cap (default 25, configurable via env var)
+MAX_GLOBAL_POSTS_PER_DAY: int = max(0, _int(os.getenv("MAX_GLOBAL_POSTS_PER_DAY"), 25))
 # At most 1 Global post per batch
 MAX_GLOBAL_POSTS_PER_BATCH: int = max(0, min(1, _int(os.getenv("MAX_GLOBAL_POSTS_PER_BATCH"), 1)))
 # Renewable Global reservation lease TTL (seconds) and bounded Telegram publish deadline

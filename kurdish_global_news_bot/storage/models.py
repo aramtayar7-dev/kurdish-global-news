@@ -42,6 +42,7 @@ class Article:
     thread_root_message_id: Optional[int] = None
     image_url: str = ""
     video_url: Optional[str] = None
+    media_group: list[dict[str, str]] = field(default_factory=list)
     country: str = ""
     region: str = ""
     named_entities: str = ""  # JSON string

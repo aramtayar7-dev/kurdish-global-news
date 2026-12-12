@@ -441,17 +441,17 @@ async def test_six_new_telegram_channels_unique_and_global_daily_cap_default_15(
     ):
         assert existing_url in by_norm_url
 
-    # Default 24h global cap is 15 (not clamped to 4) and remains configurable via env var
-    assert config.MAX_GLOBAL_POSTS_PER_DAY == 15
-    assert can_admit_global_post(published_global_24h=10, total_published_24h=120) is True
-    assert can_admit_global_post(published_global_24h=15, total_published_24h=200) is False
+    # Default 24h global cap is 25 (not clamped to 4) and remains configurable via env var
+    assert config.MAX_GLOBAL_POSTS_PER_DAY == 25
+    assert can_admit_global_post(published_global_24h=24, total_published_24h=260) is True
+    assert can_admit_global_post(published_global_24h=25, total_published_24h=300) is False
 
     import os
     import subprocess
     import sys
 
     env_override = dict(os.environ)
-    env_override["MAX_GLOBAL_POSTS_PER_DAY"] = "22"
+    env_override["MAX_GLOBAL_POSTS_PER_DAY"] = "30"
     proc = subprocess.run(
         [sys.executable, "-c", "import config; print(config.MAX_GLOBAL_POSTS_PER_DAY)"],
         cwd=str(Path(__file__).resolve().parent.parent),
@@ -460,7 +460,7 @@ async def test_six_new_telegram_channels_unique_and_global_daily_cap_default_15(
         text=True,
         check=True,
     )
-    assert proc.stdout.strip() == "22"
+    assert proc.stdout.strip() == "30"
 
     # SQLite reserve_global_slot honors the 15/day cap (does not prematurely reject at 4)
     db = Database(str(tmp_path / "global_cap_15.db"))

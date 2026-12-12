@@ -303,7 +303,7 @@ GRANT EXECUTE ON FUNCTION public._kgn_reconstruct_global_reservations(TIMESTAMPT
 -- RPC 1: get_global_quota_status()
 -- ----------------------------------------------------------------------------
 CREATE OR REPLACE FUNCTION public.get_global_quota_status(
-    p_max_daily_global INTEGER DEFAULT 15
+    p_max_daily_global INTEGER DEFAULT 25
 )
 RETURNS JSONB
 LANGUAGE plpgsql
@@ -313,7 +313,7 @@ AS $$
 DECLARE
     v_now TIMESTAMPTZ := pg_catalog.now();
     v_cutoff TIMESTAMPTZ := v_now - INTERVAL '24 hours';
-    v_max_daily INTEGER := pg_catalog.greatest(0, COALESCE(p_max_daily_global, 15));
+    v_max_daily INTEGER := pg_catalog.greatest(0, COALESCE(p_max_daily_global, 25));
     v_global_24h INTEGER := 0;
     v_total_24h INTEGER := 0;
     v_active_res INTEGER := 0;
@@ -370,7 +370,7 @@ CREATE OR REPLACE FUNCTION public.reserve_global_slot(
     p_batch_id TEXT DEFAULT '',
     p_lease_seconds INTEGER DEFAULT 180,
     p_url_hash TEXT DEFAULT '',
-    p_max_daily_global INTEGER DEFAULT 15,
+    p_max_daily_global INTEGER DEFAULT 25,
     p_max_batch_global INTEGER DEFAULT 1
 )
 RETURNS JSONB
@@ -387,7 +387,7 @@ DECLARE
     v_batch TEXT := pg_catalog.btrim(COALESCE(p_batch_id, ''));
     v_hash TEXT := pg_catalog.btrim(COALESCE(p_url_hash, ''));
     v_lease INTEGER := pg_catalog.greatest(30, pg_catalog.least(900, COALESCE(p_lease_seconds, 180)));
-    v_max_daily INTEGER := pg_catalog.greatest(0, COALESCE(p_max_daily_global, 15));
+    v_max_daily INTEGER := pg_catalog.greatest(0, COALESCE(p_max_daily_global, 25));
     v_max_batch INTEGER := pg_catalog.greatest(0, pg_catalog.least(1, COALESCE(p_max_batch_global, 1)));
     v_expires TIMESTAMPTZ := v_now + pg_catalog.make_interval(secs => v_lease);
     v_global_24h INTEGER := 0;
@@ -623,7 +623,7 @@ CREATE OR REPLACE FUNCTION public.validate_global_reservation(
     p_reservation_id TEXT,
     p_owner_token TEXT,
     p_check_ratio BOOLEAN DEFAULT TRUE,
-    p_max_daily_global INTEGER DEFAULT 15
+    p_max_daily_global INTEGER DEFAULT 25
 )
 RETURNS JSONB
 LANGUAGE plpgsql
@@ -635,7 +635,7 @@ DECLARE
     v_cutoff TIMESTAMPTZ := v_now - INTERVAL '24 hours';
     v_res_id TEXT := pg_catalog.btrim(COALESCE(p_reservation_id, ''));
     v_owner TEXT := pg_catalog.btrim(COALESCE(p_owner_token, ''));
-    v_max_daily INTEGER := pg_catalog.greatest(0, COALESCE(p_max_daily_global, 15));
+    v_max_daily INTEGER := pg_catalog.greatest(0, COALESCE(p_max_daily_global, 25));
     v_cur RECORD;
     v_global_24h INTEGER := 0;
     v_total_24h INTEGER := 0;
@@ -710,7 +710,7 @@ CREATE OR REPLACE FUNCTION public.mark_global_publishing(
     p_reservation_id TEXT,
     p_owner_token TEXT,
     p_lease_seconds INTEGER DEFAULT 180,
-    p_max_daily_global INTEGER DEFAULT 15
+    p_max_daily_global INTEGER DEFAULT 25
 )
 RETURNS JSONB
 LANGUAGE plpgsql
@@ -723,7 +723,7 @@ DECLARE
     v_res_id TEXT := pg_catalog.btrim(COALESCE(p_reservation_id, ''));
     v_owner TEXT := pg_catalog.btrim(COALESCE(p_owner_token, ''));
     v_lease INTEGER := pg_catalog.greatest(30, pg_catalog.least(900, COALESCE(p_lease_seconds, 180)));
-    v_max_daily INTEGER := pg_catalog.greatest(0, COALESCE(p_max_daily_global, 15));
+    v_max_daily INTEGER := pg_catalog.greatest(0, COALESCE(p_max_daily_global, 25));
     v_expires TIMESTAMPTZ := v_now + pg_catalog.make_interval(secs => v_lease);
     v_cur RECORD;
     v_already_pub BOOLEAN := FALSE;

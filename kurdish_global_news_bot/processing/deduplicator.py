@@ -597,8 +597,9 @@ def _article_cluster_winner_key(article: Article) -> tuple:
       4. Earliest publication / discovery timestamp
     """
     has_video = bool((getattr(article, "video_url", "") or "").strip())
+    has_album = len(getattr(article, "media_group", None) or []) >= 2
     has_image = bool((getattr(article, "image_url", "") or "").strip())
-    media_rank = 0 if has_video else (1 if has_image else 2)
+    media_rank = 0 if (has_video or has_album) else (1 if has_image else 2)
     text_len = len((getattr(article, "original_title", "") or "").strip()) + len(
         (getattr(article, "original_summary", "") or "").strip()
     )
@@ -606,7 +607,7 @@ def _article_cluster_winner_key(article: Article) -> tuple:
         getattr(article, "publication_date", None) or getattr(article, "discovered_at", None)
     )
     ts = dt.timestamp() if dt is not None else float("inf")
-    return (0 if has_video else 1, media_rank, -text_len, ts, int(getattr(article, "id", 0) or 0))
+    return (0 if (has_video or has_album) else 1, media_rank, -text_len, ts, int(getattr(article, "id", 0) or 0))
 
 
 def _are_in_batch_duplicates(art_a: Article, art_b: Article) -> tuple[bool, str]:
@@ -741,10 +742,13 @@ def deduplicate_in_batch_clusters(
             if idx == winner_idx:
                 continue
             dropped_art = articles[idx]
-            # Defensively ensure a cluster winner never loses an available video/image from a dropped duplicate
+            # Defensively ensure a cluster winner never loses an available video/album/image from a dropped duplicate
             dropped_vid = (getattr(dropped_art, "video_url", None) or "").strip()
             if dropped_vid and not (getattr(winner_art, "video_url", None) or "").strip():
                 winner_art.video_url = dropped_vid
+            dropped_mg = getattr(dropped_art, "media_group", None) or []
+            if len(dropped_mg) >= 2 and len(getattr(winner_art, "media_group", None) or []) < 2:
+                winner_art.media_group = [dict(item) for item in dropped_mg]
             dropped_img = (getattr(dropped_art, "image_url", None) or "").strip()
             if dropped_img and not (getattr(winner_art, "image_url", None) or "").strip():
                 winner_art.image_url = dropped_img

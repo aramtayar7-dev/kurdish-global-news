@@ -654,6 +654,114 @@ def extract_telegram_video_url(
     return None
 
 
+def extract_telegram_media_group(
+    msg_tag: Tag,
+    base_url: str = "https://t.me/",
+) -> list[dict[str, str]]:
+    """
+    Extract ordered photo & video items inside `.tgme_widget_message_grouped_wrap` /
+    `.tgme_widget_message_grouped_layer` from Telegram public-web HTML (`t.me/s/`).
+    Returns a list of `{"type": "photo"|"video", "url": str}` dicts capped at
+    `MAX_MEDIA_GROUP_ITEMS` (default 10). Never downloads any media.
+    """
+    import config
+
+    max_items = max(2, min(10, int(getattr(config, "MAX_MEDIA_GROUP_ITEMS", 10) or 10)))
+    grouped_containers = msg_tag.select(
+        ".tgme_widget_message_grouped_wrap, .tgme_widget_message_grouped_layer"
+    )
+    if not grouped_containers:
+        return []
+
+    items: list[dict[str, str]] = []
+    seen_urls: set[str] = set()
+
+    def _add_item(m_type: str, raw_url: Optional[str]) -> None:
+        if len(items) >= max_items or not raw_url:
+            return
+        norm = normalize_telegram_media_url(raw_url, base_url=base_url)
+        if not norm or norm in seen_urls:
+            return
+        seen_urls.add(norm)
+        items.append({"type": m_type, "url": norm})
+
+    # Prefer direct child layers/media wrappers in DOM order so mixed photo+video sequence is preserved
+    media_nodes = msg_tag.select(
+        ".tgme_widget_message_grouped_wrap .tgme_widget_message_photo_wrap, "
+        ".tgme_widget_message_grouped_wrap .tgme_widget_message_video_player, "
+        ".tgme_widget_message_grouped_wrap .tgme_widget_message_video_wrap, "
+        ".tgme_widget_message_grouped_wrap .tgme_widget_message_roundvideo_player, "
+        ".tgme_widget_message_grouped_wrap .tgme_widget_message_roundvideo_wrap, "
+        ".tgme_widget_message_grouped_wrap video, "
+        ".tgme_widget_message_grouped_layer .tgme_widget_message_photo_wrap, "
+        ".tgme_widget_message_grouped_layer .tgme_widget_message_video_player, "
+        ".tgme_widget_message_grouped_layer .tgme_widget_message_video_wrap, "
+        ".tgme_widget_message_grouped_layer video"
+    )
+    visited_node_ids: set[int] = set()
+    for node in media_nodes:
+        if len(items) >= max_items:
+            break
+        if id(node) in visited_node_ids:
+            continue
+        visited_node_ids.add(id(node))
+
+        classes = {c.lower() for c in (node.get("class") or [])}
+        if "tgme_widget_message_photo_wrap" in classes:
+            if isinstance(node.get("style"), str):
+                bg = extract_background_image(node.get("style"), base_url=base_url)
+                if bg:
+                    _add_item("photo", bg)
+            for img in node.select("img"):
+                if not _is_decorative_telegram_img(img):
+                    for c in _extract_img_tag_candidates(img, base_url=base_url):
+                        _add_item("photo", c)
+            continue
+
+        # Video wrapper or <video>
+        vid_url = extract_telegram_video_url(node, base_url=base_url)
+        if not vid_url and node.name == "video":
+            for cand in (node.get("src"), node.get("data-src")):
+                if isinstance(cand, str) and cand.strip():
+                    vid_url = normalize_telegram_media_url(cand, base_url=base_url)
+                    if vid_url:
+                        break
+        if vid_url:
+            _add_item("video", vid_url)
+
+    # Catch any direct <img> or background-image styles directly inside grouped_layer without photo_wrap
+    if len(items) < max_items:
+        for layer in msg_tag.select(".tgme_widget_message_grouped_layer"):
+            if len(items) >= max_items:
+                break
+            if isinstance(layer.get("style"), str):
+                bg = extract_background_image(layer.get("style"), base_url=base_url)
+                if bg:
+                    _add_item("photo", bg)
+            for img in layer.select("img"):
+                if _is_decorative_telegram_img(img):
+                    continue
+                in_video = any(
+                    isinstance(p, Tag)
+                    and any(
+                        vc in (p.get("class") or [])
+                        for vc in (
+                            "tgme_widget_message_video_wrap",
+                            "tgme_widget_message_video_player",
+                            "tgme_widget_message_roundvideo_wrap",
+                            "tgme_widget_message_roundvideo_player",
+                        )
+                    )
+                    for p in img.parents
+                )
+                if in_video:
+                    continue
+                for c in _extract_img_tag_candidates(img, base_url=base_url):
+                    _add_item("photo", c)
+
+    return items
+
+
 def extract_telegram_video_thumb_url(
     msg_tag: Tag,
     base_url: str = "https://t.me/",
@@ -851,18 +959,38 @@ class TelegramSource(BaseSource):
         articles: list[RawArticle] = []
         id_href_re = re.compile(rf"^https?://t\.me/{re.escape(username)}/(\d+)/?$", re.IGNORECASE)
 
-        # Pre-index grouped media album captions & videos (`data-grouped-id` or `.tgme_widget_message_grouped_wrap`)
-        # so multi-media album video nodes whose caption lives on a sibling node (or vice versa) are preserved cleanly.
+        # Pre-index grouped media album captions, videos, and multi-item media_group lists
+        # (`data-grouped-id` or `.tgme_widget_message_grouped_wrap`) so multi-media albums stay paired cleanly.
+        import config as _cfg
+
+        max_album_items = max(2, min(10, int(getattr(_cfg, "MAX_MEDIA_GROUP_ITEMS", 10) or 10)))
         grouped_captions: dict[str, str] = {}
         grouped_videos: dict[str, str] = {}
+        grouped_media_items: dict[str, list[dict[str, str]]] = {}
+        grouped_seen_urls: dict[str, set[str]] = {}
         grouped_has_captioned_video: set[str] = set()
         for idx_node, node in enumerate(message_nodes):
             gid = self._extract_group_key(node)
             if not gid:
                 continue
+            g_items = grouped_media_items.setdefault(gid, [])
+            g_seen = grouped_seen_urls.setdefault(gid, set())
+
+            def _append_group_media(m_type: str, m_url: Optional[str]) -> None:
+                if len(g_items) >= max_album_items or not m_url or m_url in g_seen:
+                    return
+                g_seen.add(m_url)
+                g_items.append({"type": m_type, "url": m_url})
+
             node_vid = extract_telegram_video_url(node)
             if node_vid:
                 grouped_videos.setdefault(gid, node_vid)
+                _append_group_media("video", node_vid)
+            for item in extract_telegram_media_group(node):
+                _append_group_media(item["type"], item["url"])
+            node_photo = extract_telegram_photo_url(node)
+            if node_photo:
+                _append_group_media("photo", node_photo)
             tnode = node.select_one(".tgme_widget_message_text")
             if tnode is not None:
                 ctext = clean_telegram_message_text(_extract_telegram_node_text(tnode))
@@ -968,6 +1096,30 @@ class TelegramSource(BaseSource):
 
                 media_info = classify_telegram_media(msg_node, base_url=canonical_url)
                 photo_url = extract_telegram_photo_url(msg_node, base_url=canonical_url)
+
+                # Collect ordered media_group items from `.tgme_widget_message_grouped_wrap` and sibling album nodes
+                combined_album: list[dict[str, str]] = []
+                seen_album_urls: set[str] = set()
+                for item in extract_telegram_media_group(msg_node, base_url=canonical_url) + (
+                    grouped_media_items.get(gid, []) if gid else []
+                ):
+                    if len(combined_album) >= max_album_items:
+                        break
+                    u = item.get("url") or ""
+                    if u and u not in seen_album_urls:
+                        seen_album_urls.add(u)
+                        combined_album.append({"type": item["type"], "url": u})
+                media_group = combined_album if len(combined_album) >= 2 else []
+                if media_group:
+                    if not video_url:
+                        first_vid = next((m["url"] for m in media_group if m["type"] == "video"), None)
+                        if first_vid:
+                            video_url = first_vid
+                    if not photo_url:
+                        first_photo = next((m["url"] for m in media_group if m["type"] == "photo"), "")
+                        if first_photo:
+                            photo_url = first_photo
+
                 # Video thumbnails stay strictly distinct and are only carried when a real video exists
                 thumb_url = (
                     (
@@ -993,6 +1145,7 @@ class TelegramSource(BaseSource):
                     publication_date=pub_iso,
                     image_url=resolved_image_url,
                     video_url=video_url,
+                    media_group=media_group,
                     country=region_hint,
                     region=region_hint,
                 )
