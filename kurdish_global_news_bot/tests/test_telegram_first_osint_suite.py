@@ -26,6 +26,7 @@ from PIL import Image, ImageDraw
 import pytest
 
 import config
+from config import ArticleStatus
 from core.balancer import get_source_bucket, select_paced_batch
 from core.engine import NewsEngine
 from processing.deduplicator import (
@@ -398,5 +399,106 @@ async def test_generic_token_false_positive_guard_does_not_merge_unrelated_stori
         assert "via" not in norm
         assert "123" in norm
         assert "ک" in norm and "ی" in norm
+    finally:
+        await db.close()
+
+
+# ═══════════════════════════════════════════════════════════════════════════
+# 6. Six New Telegram Channels + Global Daily Cap (15) Config Verification
+# ═══════════════════════════════════════════════════════════════════════════
+@pytest.mark.asyncio
+async def test_six_new_telegram_channels_unique_and_global_daily_cap_default_15(tmp_path):
+    """Verify all 6 newly added Telegram channels exist once (no duplicates) and daily global cap defaults to 15."""
+    from core.balancer import can_admit_global_post
+
+    norm_urls = [config._normalize_telegram_channel_url(ch) for ch in config.TELEGRAM_SOURCE_CHANNELS]
+    usernames_lower = [str(ch.get("username") or "").strip().lower() for ch in config.TELEGRAM_SOURCE_CHANNELS]
+    assert len(norm_urls) == len(set(norm_urls)), "Duplicate Telegram channel URL detected"
+    assert len(usernames_lower) == len(set(usernames_lower)), "Duplicate Telegram channel username detected"
+
+    by_norm_url = {config._normalize_telegram_channel_url(ch): ch for ch in config.TELEGRAM_SOURCE_CHANNELS}
+    expected_new_channels = {
+        "https://t.me/s/shafaaqnews": "Shafaq News",
+        "https://t.me/s/rudawarabic": "Rudaw",
+        "https://t.me/s/iranintltv": "Iran International",
+        "https://t.me/s/middleeasteye_tg": "Middle East Eye",
+        "https://t.me/s/bellumactanews": "Bellum Acta",
+        "https://t.me/s/disclosetv": "Disclose.tv",
+    }
+    for norm_url, expected_name in expected_new_channels.items():
+        assert norm_url in by_norm_url, f"Missing Telegram channel {norm_url}"
+        assert by_norm_url[norm_url]["name"] == expected_name
+        assert expected_name.lower() in config.SOURCE_CREDIBILITY
+
+    # Existing core channels remain preserved
+    for existing_url in (
+        "https://t.me/s/ajanews",
+        "https://t.me/s/kurdistan24news",
+        "https://t.me/s/clashreport",
+        "https://t.me/s/trtworld",
+        "https://t.me/s/osintdefender",
+        "https://t.me/s/liveuamap",
+    ):
+        assert existing_url in by_norm_url
+
+    # Default 24h global cap is 15 (not clamped to 4) and remains configurable via env var
+    assert config.MAX_GLOBAL_POSTS_PER_DAY == 15
+    assert can_admit_global_post(published_global_24h=10, total_published_24h=120) is True
+    assert can_admit_global_post(published_global_24h=15, total_published_24h=200) is False
+
+    import os
+    import subprocess
+    import sys
+
+    env_override = dict(os.environ)
+    env_override["MAX_GLOBAL_POSTS_PER_DAY"] = "22"
+    proc = subprocess.run(
+        [sys.executable, "-c", "import config; print(config.MAX_GLOBAL_POSTS_PER_DAY)"],
+        cwd=str(Path(__file__).resolve().parent.parent),
+        env=env_override,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert proc.stdout.strip() == "22"
+
+    # SQLite reserve_global_slot honors the 15/day cap (does not prematurely reject at 4)
+    db = Database(str(tmp_path / "global_cap_15.db"))
+    await db.connect()
+    try:
+        now_iso = datetime.now(timezone.utc).isoformat()
+        # Seed 5 published global + 60 published ME articles (total 65 -> 6/66 <= 10%)
+        for i in range(1, 6):
+            g_art = Article(
+                original_url=f"https://t.me/BellumActaNews/{i}",
+                canonical_url=f"https://t.me/BellumActaNews/{i}",
+                original_title=f"Global breaking update {i}",
+                source_name="Bellum Acta",
+                category="military_conflict",
+                region="global",
+                status=ArticleStatus.PUBLISHED,
+                published_at=now_iso,
+            )
+            aid = await db.insert_article(g_art)
+            await db.update_article_status(aid, ArticleStatus.PUBLISHED, published_at=now_iso, telegram_message_id=1000 + i)
+        for j in range(1, 61):
+            me_art = Article(
+                original_url=f"https://t.me/AjaNews/{j}",
+                canonical_url=f"https://t.me/AjaNews/{j}",
+                original_title=f"Middle East update {j}",
+                source_name="Al Jazeera",
+                category="military_conflict",
+                region="middle_east",
+                status=ArticleStatus.PUBLISHED,
+                published_at=now_iso,
+            )
+            aid = await db.insert_article(me_art)
+            await db.update_article_status(aid, ArticleStatus.PUBLISHED, published_at=now_iso, telegram_message_id=2000 + j)
+
+        res = await db.reserve_global_slot(
+            canonical_url="https://t.me/disclosetv/999",
+            owner_token="worker:cap15",
+        )
+        assert res["admitted"] is True, f"Expected admission under cap 15, got {res}"
     finally:
         await db.close()

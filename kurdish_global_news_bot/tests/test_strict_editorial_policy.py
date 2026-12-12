@@ -249,7 +249,7 @@ class TestGeographicClassification:
 # ============================================================
 
 class TestGlobalCap:
-    """Verify strict daily and batch Global caps (max 1 Global per batch, max 4 per day)."""
+    """Verify strict daily and batch Global caps (max 1 Global per batch, default max 15 per day)."""
 
     def setup_method(self):
         clear_global_selection_reservations()
@@ -274,10 +274,10 @@ class TestGlobalCap:
         assert len(result.selected) <= 5
         assert result.global_selected <= 1
         assert result.middle_east_selected >= 4
-        assert result.global_remaining_today >= 3
+        assert result.global_remaining_today >= MAX_GLOBAL_POSTS_PER_DAY - 1
 
-    def test_scenario_b_four_published_allows_zero_global(self):
-        """TEST B: global_posts_last_24h = 4, 5 Global + 5 Middle East candidates -> exactly 0 Global."""
+    def test_scenario_b_daily_cap_published_allows_zero_global(self):
+        """TEST B: global_posts_last_24h = MAX_GLOBAL_POSTS_PER_DAY, 5 Global + 5 Middle East -> exactly 0 Global."""
         global_cands = [
             _make_test_article(i, f"Ukraine-Russia conflict update {i}", region="global", source_type="x", score=9.0)
             for i in range(1, 6)
@@ -290,15 +290,15 @@ class TestGlobalCap:
         result = select_paced_batch(
             candidates=global_cands + me_cands,
             target_posts=5,
-            global_posts_last_24h=4,
+            global_posts_last_24h=MAX_GLOBAL_POSTS_PER_DAY,
         )
 
         assert result.global_selected == 0
         assert all(classify_geographic_region(a) != "global" for a in result.selected)
         assert len(result.selected) == 5
 
-    def test_scenario_c_three_published_allows_max_1_global(self):
-        """TEST C: global_posts_last_24h = 3 -> exactly 1 global remaining today, max 1 in batch."""
+    def test_scenario_c_one_slot_remaining_allows_max_1_global(self):
+        """TEST C: global_posts_last_24h = MAX_GLOBAL_POSTS_PER_DAY - 1 -> 1 global remaining today, max 1 in batch."""
         global_cands = [
             _make_test_article(i, f"China-Taiwan military standoff {i}", region="global", source_type="x", score=9.0)
             for i in range(1, 6)
@@ -311,14 +311,14 @@ class TestGlobalCap:
         result = select_paced_batch(
             candidates=global_cands + me_cands,
             target_posts=5,
-            global_posts_last_24h=3,
+            global_posts_last_24h=MAX_GLOBAL_POSTS_PER_DAY - 1,
         )
 
         assert result.global_selected <= 1
         assert result.global_remaining_today <= 1
 
-    def test_scenario_d_five_published_allows_zero_global(self):
-        """TEST D: global_posts_last_24h = 5 (over daily limit) -> 0 Global."""
+    def test_scenario_d_over_daily_cap_allows_zero_global(self):
+        """TEST D: global_posts_last_24h > MAX_GLOBAL_POSTS_PER_DAY (over daily limit) -> 0 Global."""
         global_cands = [
             _make_test_article(i, f"Global political update {i}", region="global", source_type="x", score=9.5)
             for i in range(1, 6)
@@ -331,7 +331,7 @@ class TestGlobalCap:
         result = select_paced_batch(
             candidates=global_cands + me_cands,
             target_posts=5,
-            global_posts_last_24h=5,
+            global_posts_last_24h=MAX_GLOBAL_POSTS_PER_DAY + 1,
         )
 
         assert result.global_selected == 0
@@ -355,7 +355,7 @@ class TestGlobalCap:
 
     @pytest.mark.asyncio
     async def test_scenario_f_database_count_failure_fails_closed(self, tmp_path):
-        """TEST F: DB count failure fails closed (returns MAX_GLOBAL_POSTS_PER_DAY=4 -> 0 Global allowed)."""
+        """TEST F: DB count failure fails closed (returns MAX_GLOBAL_POSTS_PER_DAY -> 0 Global allowed)."""
         db = Database(str(tmp_path / "fail_closed.db"))
         await db.connect()
         # Drop articles table to force database query error
@@ -363,13 +363,13 @@ class TestGlobalCap:
             pass
 
         count = await db.get_global_posts_count_last_24h()
-        assert count == 4, "DB error must fail-closed to 4 (MAX_GLOBAL_POSTS_PER_DAY)"
+        assert count == MAX_GLOBAL_POSTS_PER_DAY, "DB error must fail-closed to MAX_GLOBAL_POSTS_PER_DAY"
 
         # SupabaseDatabase fail-closed check
         sdb = SupabaseDatabase(url="https://fake.supabase.co", key="fake-key")
         sdb._request = AsyncMock(side_effect=Exception("Connection refused"))
         s_count = await sdb.get_global_posts_count_last_24h()
-        assert s_count == 4
+        assert s_count == MAX_GLOBAL_POSTS_PER_DAY
 
         await db.close()
 
@@ -387,12 +387,12 @@ class TestGlobalCap:
             for i in range(1, 6)
         ]
 
-        # Only 1 global post remains today (3 already published)
+        # Only 1 global post remains today (MAX_GLOBAL_POSTS_PER_DAY - 1 already published)
         async def run_selection():
             return select_paced_batch(
                 candidates=global_cands + me_cands,
                 target_posts=5,
-                global_posts_last_24h=3,
+                global_posts_last_24h=MAX_GLOBAL_POSTS_PER_DAY - 1,
             )
 
         res1, res2 = await asyncio.gather(run_selection(), run_selection())
@@ -569,14 +569,14 @@ class TestPhase1GlobalCountingAccuracy:
 
     @pytest.mark.asyncio
     async def test_fail_closed_on_database_error(self, tmp_path):
-        """Database error fails closed to (MAX_GLOBAL_POSTS_PER_DAY=4, 0)."""
+        """Database error fails closed to (MAX_GLOBAL_POSTS_PER_DAY, 0)."""
         db = Database(str(tmp_path / "error_fail_closed.db"))
         await db.connect()
         async with db.conn.execute("DROP TABLE IF EXISTS articles"):
             pass
 
         g_count, t_count = await db.get_published_counts_last_24h()
-        assert g_count == 4
+        assert g_count == MAX_GLOBAL_POSTS_PER_DAY
         assert t_count == 0
         await db.close()
 
@@ -642,15 +642,15 @@ class TestPhase2CrossProcessReservations:
         await db.connect()
         try:
             now = datetime.now(timezone.utc)
-            # Insert 3 published global articles in last 24h
-            for i in range(1, 4):
+            # Insert (MAX_GLOBAL_POSTS_PER_DAY - 1) published global articles in last 24h
+            for i in range(1, MAX_GLOBAL_POSTS_PER_DAY):
                 art = _make_test_article(i, f"Published global {i}", region="global")
                 art.status = ArticleStatus.PUBLISHED
                 art.published_at = now.isoformat()
                 await db.insert_article(art)
                 await db.update_article_status(i, ArticleStatus.PUBLISHED, published_at=now.isoformat())
 
-            # Now exactly 1 global slot remains (4 - 3 = 1)
+            # Now exactly 1 global slot remains (MAX_GLOBAL_POSTS_PER_DAY - (MAX_GLOBAL_POSTS_PER_DAY - 1) = 1)
             async def try_reserve(url: str):
                 return await db.reserve_global_admission(url)
 
@@ -684,8 +684,14 @@ class TestPhase3Rolling9010RatioFormula:
         # 4. 18 published ME, 1 Global (total 19) -> candidate 1 Global -> 10*2 <= 20 -> True
         assert can_admit_global_post(published_global_24h=1, total_published_24h=19) is True
 
-        # 5. 4 Global already published -> candidate 1 Global -> exceeds MAX_GLOBAL_POSTS_PER_DAY -> False
-        assert can_admit_global_post(published_global_24h=4, total_published_24h=50) is False
+        # 5. 4 Global published (total 50) -> 5/51 <= 10% and 5 <= 15 -> True (cap raised from 4 to 15)
+        assert can_admit_global_post(published_global_24h=4, total_published_24h=50) is True
+
+        # 5b. MAX_GLOBAL_POSTS_PER_DAY (15) already published -> exceeds daily cap -> False
+        assert can_admit_global_post(
+            published_global_24h=MAX_GLOBAL_POSTS_PER_DAY,
+            total_published_24h=MAX_GLOBAL_POSTS_PER_DAY * 15,
+        ) is False
 
         # 6. Already selected 1 Global in current batch -> candidate 2nd Global -> False
         assert can_admit_global_post(published_global_24h=0, total_published_24h=20, batch_global_selected=1) is False
