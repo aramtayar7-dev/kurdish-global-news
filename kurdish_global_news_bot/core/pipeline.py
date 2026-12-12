@@ -344,11 +344,61 @@ class ArticlePipeline:
         self._metrics.increment("articles_blocked_topic")
         return False
 
+    @staticmethod
+    def _preserve_video_from_same_batch_duplicate(
+        duplicate_art: Article,
+        matched_id: Optional[int],
+        matched_title: str,
+        same_batch_winners: Optional[list[Article]],
+    ) -> Optional[Article]:
+        """
+        When a same-batch duplicate carries a `video_url` (e.g., `telethon://...` or direct MP4)
+        and matches an already-accepted text-only winner in the same batch, attach `video_url`
+        (and fallback `image_url`) onto the winner so videos are never lost to text-only breaking alerts.
+        """
+        if not same_batch_winners:
+            return None
+        dup_vid = (getattr(duplicate_art, "video_url", None) or "").strip()
+        if not dup_vid:
+            return None
+
+        target: Optional[Article] = None
+        if matched_id is not None:
+            for w in same_batch_winners:
+                if w.id is not None and w.id == matched_id:
+                    target = w
+                    break
+        if target is None and matched_title:
+            mt = matched_title.strip()
+            for w in same_batch_winners:
+                if mt and mt in {(w.original_title or "").strip(), (w.translated_title or "").strip()}:
+                    target = w
+                    break
+        if target is None:
+            return None
+
+        if not (getattr(target, "video_url", None) or "").strip():
+            target.video_url = dup_vid
+            dup_img = (getattr(duplicate_art, "image_url", None) or "").strip()
+            if dup_img and not (getattr(target, "image_url", None) or "").strip():
+                target.image_url = dup_img
+            logger.info(
+                "[BATCH DEDUP VIDEO PRESERVED] Attached video_url=%s from duplicate #%s (%s) to winner #%s (%s).",
+                dup_vid[:90],
+                duplicate_art.id,
+                duplicate_art.source_name,
+                target.id,
+                target.source_name,
+            )
+            return target
+        return None
+
     async def _local_pre_screen_candidate(
         self,
         article: Article,
         extra_recent: Optional[list[dict]] = None,
         use_off_topic_prefilter: bool = True,
+        same_batch_winners: Optional[list[Article]] = None,
     ) -> bool:
         """
         Zero-API local validation, topic pre-filtering, heuristic scoring, and
@@ -441,6 +491,12 @@ class ArticlePipeline:
                 logger.info("Article %s is a meaningful update to existing event.", article_id)
 
         if dedup_res.is_duplicate:
+            self._preserve_video_from_same_batch_duplicate(
+                article,
+                matched_id=dedup_res.matched_id,
+                matched_title=dedup_res.matched_title,
+                same_batch_winners=same_batch_winners,
+            )
             return await self._reject_duplicate_event(
                 article,
                 matched_id=dedup_res.matched_id,
@@ -506,6 +562,7 @@ class ArticlePipeline:
         article: Article,
         relevance: RelevanceEvaluation,
         extra_recent: Optional[list[dict]] = None,
+        same_batch_winners: Optional[list[Article]] = None,
     ) -> bool:
         """Apply Gemini relevance threshold, event_key metadata, verification guard, and blocked-topic check."""
         article_id = article.id
@@ -563,6 +620,12 @@ class ArticlePipeline:
                 article, extra_recent=combined_extra, recent_history=recent_history
             )
             if ev_dup.is_duplicate:
+                self._preserve_video_from_same_batch_duplicate(
+                    article,
+                    matched_id=ev_dup.matched_id,
+                    matched_title=ev_dup.matched_title,
+                    same_batch_winners=same_batch_winners,
+                )
                 article.thread_root_message_id = None
                 article.is_thread_update = False
                 return await self._reject_duplicate_event(
@@ -1037,30 +1100,59 @@ class ArticlePipeline:
                 article.is_breaking = True
                 article.priority = getattr(Priority, "URGENT", "URGENT")
 
-        # Attempt in-place Live Post Update if this event_fingerprint was already published recently
+        # Attempt in-place Live Post Update if this event_fingerprint was already published recently.
+        # Articles carrying a video_url (including `is_thread_update` replies) MUST NOT be collapsed
+        # into a text/caption-only in-place edit; they publish natively via `send_video` with `reply_to_message_id`.
+        has_video_url = bool((getattr(article, "video_url", None) or "").strip())
         if (
             getattr(config, "ENABLE_LIVE_POST_UPDATES", True)
             and hasattr(self._db, "get_published_event")
         ):
-            try:
-                live_res = await self._live_updater.try_apply_live_update(
-                    article, self._db, self._publisher
-                )
-                if live_res.handled:
-                    article.telegram_message_id = live_res.message_id
-                    article.published_at = datetime.now(timezone.utc).isoformat()
-                    article.status = ArticleStatus.PUBLISHED
-                    if article_id is not None:
-                        await self._db.update_article_status(
+            if has_video_url:
+                try:
+                    if getattr(article, "thread_root_message_id", None) is None:
+                        from processing.deduplicator import resolve_article_canonical_event_key
+
+                        fp = article.event_fingerprint or article.compute_event_fingerprint()
+                        pe = await self._db.get_published_event(fp)
+                        if (
+                            (not isinstance(pe, PublishedEvent) or not pe.telegram_message_id)
+                            and hasattr(self._db, "get_published_event_by_canonical_key")
+                        ):
+                            ckey = resolve_article_canonical_event_key(article)
+                            if ckey:
+                                pe = await self._db.get_published_event_by_canonical_key(ckey)
+                        if isinstance(pe, PublishedEvent) and pe.telegram_message_id:
+                            article.thread_root_message_id = int(pe.telegram_message_id)
+                            article.is_thread_update = True
+                    if getattr(article, "is_thread_update", False) or getattr(article, "thread_root_message_id", None):
+                        logger.info(
+                            "[THREAD_UPDATE VIDEO] Bypassing in-place text edit for article %s to publish native send_video (reply_to=%s).",
                             article_id,
-                            ArticleStatus.PUBLISHED,
-                            telegram_message_id=live_res.message_id,
-                            is_breaking=bool(article.is_breaking or live_res.promoted_to_breaking),
+                            getattr(article, "thread_root_message_id", None),
                         )
-                    self._record_cycle_published_article(article, is_published=True)
-                    return True
-            except Exception as exc:
-                logger.debug("Live post update check skipped (%s): %s", article_id, str(exc)[:140])
+                except Exception as exc:
+                    logger.debug("Video thread-root anchor lookup skipped (%s): %s", article_id, str(exc)[:140])
+            else:
+                try:
+                    live_res = await self._live_updater.try_apply_live_update(
+                        article, self._db, self._publisher
+                    )
+                    if live_res.handled:
+                        article.telegram_message_id = live_res.message_id
+                        article.published_at = datetime.now(timezone.utc).isoformat()
+                        article.status = ArticleStatus.PUBLISHED
+                        if article_id is not None:
+                            await self._db.update_article_status(
+                                article_id,
+                                ArticleStatus.PUBLISHED,
+                                telegram_message_id=live_res.message_id,
+                                is_breaking=bool(article.is_breaking or live_res.promoted_to_breaking),
+                            )
+                        self._record_cycle_published_article(article, is_published=True)
+                        return True
+                except Exception as exc:
+                    logger.debug("Live post update check skipped (%s): %s", article_id, str(exc)[:140])
 
         canonical_url = (
             getattr(article, "canonical_url", None)
@@ -1498,6 +1590,7 @@ class ArticlePipeline:
                     art,
                     extra_recent=seed_refs + accepted_batch_refs,
                     use_off_topic_prefilter=True,
+                    same_batch_winners=pre_screened,
                 )
                 if ok:
                     pre_screened.append(art)
@@ -1577,6 +1670,7 @@ class ArticlePipeline:
                         art,
                         relevance,
                         extra_recent=seed_refs + accepted_event_refs,
+                        same_batch_winners=eligible,
                     ):
                         eligible.append(art)
                         accepted_event_refs.append({

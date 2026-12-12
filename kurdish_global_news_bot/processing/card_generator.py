@@ -27,7 +27,12 @@ from bidi.algorithm import get_display
 from PIL import Image, ImageDraw, ImageFont, ImageOps, features
 
 from config import ASSETS_DIR, CARD_HEIGHT, CARD_WIDTH, CHANNEL_HANDLE
-from processing.content_formatter import resolve_category_display
+from processing.content_formatter import (
+    FLAG_EMOJI_TO_FILENAME,
+    FILENAME_TO_FLAG_EMOJI,
+    _extract_flags_from_text,
+    resolve_category_display,
+)
 from core.importance_ranker import normalize_category
 from storage.models import Article
 
@@ -76,213 +81,6 @@ CATEGORY_COLORS: dict[str, tuple[int, int, int]] = {
 MARGIN_X = 56
 CONTENT_MAX_WIDTH = CARD_WIDTH - (MARGIN_X * 2)  # 1168px
 
-_LETTER_CLASS = r"A-Za-z0-9_\u0621-\u064A\u0660-\u0669\u0671-\u06D5\u06F0-\u06F9"
-_KU_LEFT = rf"(?:(?<![{_LETTER_CLASS}])(?:لە|بۆ|بە)?)"
-_KU_RIGHT = rf"(?:یەکان|ەکان|یی|دا|یش|ی|ە)?(?![{_LETTER_CLASS}])"
-
-_COUNTRY_FLAG_KEYWORDS: tuple[tuple[str, tuple[str, ...], tuple[str, ...]], ...] = (
-    (
-        "kurdistan.png",
-        (
-            "هەرێمی کوردستان",
-            "باشووری کوردستان",
-            "باشوری کوردستان",
-            "باکووری کوردستان",
-            "ڕۆژهەڵاتی کوردستان",
-            "رۆژهەڵاتی کوردستان",
-            "رۆژهەلاتی کوردستان",
-            "ڕۆژئاوای کوردستان",
-            "رۆژئاوای کوردستان",
-            "کوردستان",
-            "هەولێر",
-            "سلێمانی",
-            "دهۆک",
-            "کەرکوک",
-            "هەڵەبجە",
-            "پێشمەرگە",
-        ),
-        ("Kurdistan", "Erbil", "Sulaymaniyah", "Duhok", "Kirkuk"),
-    ),
-    (
-        "oman.png",
-        ("سەڵتەنەتی عومان", "عومان", "مەسقەت"),
-        ("Oman", "Muscat"),
-    ),
-    (
-        "bahrain.png",
-        ("بەحرەین", "مەنامە"),
-        ("Bahrain", "Manama"),
-    ),
-    (
-        "yemen.png",
-        ("یەمەن", "سەنعا", "حوسی", "عەدەن"),
-        ("Yemen", "Sanaa", "Houthi", "Aden"),
-    ),
-    (
-        "lebanon.png",
-        ("لوبنان", "بەیروت", "حزبوڵڵا", "حیزبوڵڵا"),
-        ("Lebanon", "Beirut", "Hezbollah"),
-    ),
-    (
-        "egypt.png",
-        ("میسر", "قاهیرە", "سینا", "سوێس"),
-        ("Egypt", "Cairo", "Suez"),
-    ),
-    (
-        "jordan.png",
-        ("ئوردن", "عەممان"),
-        ("Jordan", "Amman"),
-    ),
-    (
-        "qatar.png",
-        ("قەتەر", "دەوحە"),
-        ("Qatar", "Doha"),
-    ),
-    (
-        "uae.png",
-        ("ئیمارات", "دوبەی", "ئەبوزەبی", "شاریقە"),
-        ("Abu Dhabi", "Emirates", "UAE", "Dubai"),
-    ),
-    (
-        "kuwait.png",
-        ("کوەیت", "کوێت"),
-        ("Kuwait",),
-    ),
-    (
-        "saudi.png",
-        ("سعودیە", "سعوودیە", "ڕیاز", "جددە", "جەددە"),
-        ("Saudi", "Riyadh", "Jeddah"),
-    ),
-    (
-        "iraq.png",
-        (
-            "عێراق",
-            "بەغدا",
-            "بەسرە",
-            "نەجەف",
-            "کەربەلا",
-            "مووسڵ",
-            "بابل",
-            "ئەنبار",
-            "دیالە",
-            "نەینەوا",
-            "سەڵاحەدین",
-            "زیقار",
-            "میسان",
-            "واست",
-            "موسەننا",
-            "قادسیە",
-        ),
-        ("Iraq", "Baghdad"),
-    ),
-    (
-        "iran.png",
-        ("ئێران", "تاران", "تەهران", "سپای پاسداران", "ئەسفەهان", "مەشهەد"),
-        ("Iran", "Tehran"),
-    ),
-    (
-        "turkey.png",
-        ("تورکیا", "ئەنقەرە", "ئیستەنبوڵ", "ئەنکەرە"),
-        ("Turkey", "Türkiye", "Ankara", "Istanbul"),
-    ),
-    (
-        "syria.png",
-        ("سووریا", "سوریا", "دیمەشق", "حەلەب", "حومس"),
-        ("Syria", "Damascus", "Aleppo"),
-    ),
-    (
-        "israel.png",
-        ("ئیسرائیل", "تەلئەبیب", "تەلئەڤیڤ"),
-        ("Israel", "Tel Aviv"),
-    ),
-    (
-        "palestine.png",
-        (
-            "کەرتی ڕۆژئاوا",
-            "کەرتی رۆژئاوا",
-            "کەرتی غەززە",
-            "فەلەستینییەکان",
-            "فەلەستینی",
-            "فەلەستین",
-            "غەززە",
-            "ڕامەڵڵا",
-            "ڕەفەح",
-            "خان یونس",
-        ),
-        ("Palestine", "Gaza", "Ramallah"),
-    ),
-    (
-        "usa.png",
-        ("ئەمریکا", "ویلایەتە یەکگرتووەکان", "واشنتۆن", "کۆشکی سپی", "پێنتاگۆن"),
-        ("United States", "Washington", "Pentagon", "USA", "US"),
-    ),
-    (
-        "russia.png",
-        ("ڕووسیا", "روسیا", "مۆسکۆ", "کرێملین"),
-        ("Russia", "Moscow", "Kremlin"),
-    ),
-    (
-        "china.png",
-        ("چین", "پەکین", "بێیجینگ"),
-        ("China", "Beijing"),
-    ),
-    (
-        "uk.png",
-        ("شانشینی یەکگرتوو", "بەریتانیا", "لەندەن"),
-        ("United Kingdom", "Britain", "London", "UK"),
-    ),
-    (
-        "france.png",
-        ("فەرەنسا", "پاریس", "ماکرۆن"),
-        ("France", "Paris", "Macron"),
-    ),
-    (
-        "germany.png",
-        ("ئەڵمانیا", "بەرلین"),
-        ("Germany", "Berlin"),
-    ),
-    (
-        "ukraine.png",
-        ("ئۆکراینا", "کیێڤ", "زیلینسکی"),
-        ("Ukraine", "Kyiv"),
-    ),
-    (
-        "italy.png",
-        ("ئیتاڵیا", "ڕۆما"),
-        ("Italy", "Rome"),
-    ),
-    (
-        "spain.png",
-        ("ئیسپانیا", "مەدرید"),
-        ("Spain", "Madrid"),
-    ),
-    (
-        "canada.png",
-        ("کەنەدا", "ئۆتاوا"),
-        ("Canada", "Ottawa"),
-    ),
-    (
-        "japan.png",
-        ("ژاپۆن", "تۆکیۆ"),
-        ("Japan", "Tokyo"),
-    ),
-    (
-        "india.png",
-        ("هیندستان", "نیودەلهی"),
-        ("India", "New Delhi"),
-    ),
-    (
-        "pakistan.png",
-        ("پاکستان", "ئیسلامئاباد"),
-        ("Pakistan", "Islamabad"),
-    ),
-    (
-        "afghanistan.png",
-        ("ئەفغانستان", "کابول", "کابوڵ", "کۆنار", "قەندەهار", "تالیبان"),
-        ("Afghanistan", "Kabul"),
-    ),
-)
-
 _OUTLET_DATELINE_STRIP_RE = re.compile(
     r"(?:"
     r"هەولێر\s*[-–—:|]+\s*کوردستان\s*(?:24|٢٤)?|"
@@ -290,7 +88,9 @@ _OUTLET_DATELINE_STRIP_RE = re.compile(
     r"کوردستان\s*(?:24|٢٤)|"
     r"Kurdistan\s*24|"
     r"\bRudaw\b|"
-    r"(?:ڕووداو|رووداو)"
+    r"(?:ڕووداو|رووداو)|"
+    r"Sabereen\s+(?:News|Plus)|"
+    r"North\s+Press(?:\s+Agency)?"
     r")",
     re.IGNORECASE,
 )
@@ -301,47 +101,34 @@ def _strip_outlet_datelines(text: str) -> str:
     return _OUTLET_DATELINE_STRIP_RE.sub(" ", text or "")
 
 
-def _compile_country_patterns() -> tuple[tuple[str, re.Pattern[str]], ...]:
-    compiled: list[tuple[str, re.Pattern[str]]] = []
-    for filename, ku_terms, en_terms in _COUNTRY_FLAG_KEYWORDS:
-        ku_parts = [rf"{_KU_LEFT}{re.escape(term)}{_KU_RIGHT}" for term in ku_terms]
-        en_parts: list[str] = []
-        for term in en_terms:
-            if term == "US":
-                # Avoid matching English pronoun "us" under IGNORECASE
-                en_parts.append(r"(?-i:\bUS\b|\bU\.S\.)")
-            else:
-                en_parts.append(rf"\b{re.escape(term)}\b")
-        pattern = re.compile("|".join(ku_parts + en_parts), re.IGNORECASE)
-        compiled.append((filename, pattern))
-    return tuple(compiled)
-
-
-_COMPILED_COUNTRY_FLAG_PATTERNS = _compile_country_patterns()
-
-
-def detect_country_flag_filename(text: str) -> Optional[str]:
+def detect_country_flag_emoji(text: str) -> Optional[str]:
     """
-    Detect the highest-priority country/region flag PNG filename from headline text.
-    Strips outlet names/datelines before matching and never scans article body text.
+    Detect the primary country/region flag emoji from `text` using the unified
+    ~149-country world flag dictionary (`processing.content_formatter`).
+    Selects the FIRST country appearing in `text` (promoting Kurdistan over Iraq
+    when both appear in the same headline).
     """
     cleaned = _strip_outlet_datelines(text)
     if not cleaned.strip():
         return None
-    matches: list[tuple[int, str]] = []
-    matched_names: set[str] = set()
-    for filename, pattern in _COMPILED_COUNTRY_FLAG_PATTERNS:
-        m = pattern.search(cleaned)
-        if m is not None:
-            matches.append((m.start(), filename))
-            matched_names.add(filename)
-    if not matches:
+    flags = _extract_flags_from_text(cleaned, max_flags=12)
+    if not flags:
         return None
-    matches.sort(key=lambda item: item[0])
-    winner = matches[0][1]
-    if winner == "iraq.png" and "kurdistan.png" in matched_names:
-        return "kurdistan.png"
+    winner = flags[0]
+    if winner == "🇮🇶" and "☀️" in flags:
+        winner = "☀️"
     return winner
+
+
+def detect_country_flag_filename(text: str) -> Optional[str]:
+    """
+    Detect the primary country/region flag PNG filename from `text`.
+    Strips outlet names/datelines before matching and uses the shared world flag table.
+    """
+    winner = detect_country_flag_emoji(text)
+    if not winner:
+        return None
+    return FLAG_EMOJI_TO_FILENAME.get(winner)
 
 
 class NewsCardGenerator:
@@ -684,17 +471,61 @@ class NewsCardGenerator:
             capped[-1] = last_line
         return capped, font, int(30 * 1.34)
 
-    def _resolve_article_flag_path(self, article: Article) -> Optional[Path]:
-        """Resolve local PNG flag icon strictly from headline/title only (never body or source)."""
-        for candidate in (
+    def _resolve_article_flag_emoji(self, article: Article) -> Optional[str]:
+        """
+        Resolve the primary country flag emoji for the branded photo card:
+          1. ALWAYS select the FIRST country detected in the headline (`translated_title`,
+             then `original_title`) — never overridden by countries in the body.
+          2. Fall back to the body (`translated_summary`, then `original_summary`) ONLY when
+             neither headline mentions any country (stripping outlet datelines and blocking
+             Kurdistan false positives on foreign articles).
+        """
+        # 1. Strict headline-first priority
+        for headline_cand in (
             article.translated_title or "",
             article.original_title or "",
         ):
-            filename = detect_country_flag_filename(candidate)
-            if filename is not None:
-                flag_path = self._assets_dir / "flags" / filename
-                return flag_path if flag_path.exists() else None
+            emoji = detect_country_flag_emoji(headline_cand)
+            if emoji is not None:
+                return emoji
+
+        # 2. Body fallback ONLY when headline has no country
+        allow_kurdistan_flag = True
+        try:
+            from core.importance_ranker import _is_foreign_headline_without_kurdistan
+
+            if _is_foreign_headline_without_kurdistan(article):
+                allow_kurdistan_flag = False
+        except Exception:
+            pass
+
+        for body_cand in (
+            article.translated_summary or "",
+            article.original_summary or "",
+        ):
+            cleaned = _strip_outlet_datelines(body_cand)
+            if not cleaned.strip():
+                continue
+            flags = _extract_flags_from_text(cleaned, max_flags=6)
+            if not allow_kurdistan_flag:
+                flags = [f for f in flags if f != "☀️"]
+            if flags:
+                winner = flags[0]
+                if winner == "🇮🇶" and "☀️" in flags and allow_kurdistan_flag:
+                    winner = "☀️"
+                return winner
         return None
+
+    def _resolve_article_flag_path(self, article: Article) -> Optional[Path]:
+        """Resolve local PNG flag icon using strict headline-first (body fallback only if headline has no country)."""
+        emoji = self._resolve_article_flag_emoji(article)
+        if not emoji:
+            return None
+        filename = FLAG_EMOJI_TO_FILENAME.get(emoji)
+        if not filename:
+            return None
+        flag_path = self._assets_dir / "flags" / filename
+        return flag_path if flag_path.exists() else None
 
     def _draw_country_flag_badge(self, canvas: Image.Image, flag_path: Path) -> None:
         """Draw a polished rounded country flag badge in the top-left corner."""

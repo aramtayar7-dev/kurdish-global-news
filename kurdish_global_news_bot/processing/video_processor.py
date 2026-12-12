@@ -40,6 +40,7 @@ _MAX_VIDEO_REDIRECTS = 5
 
 DEFAULT_MAX_DOWNLOAD_MB = 30
 DEFAULT_TIMEOUT_SEC = 90
+MIN_VIDEO_DURATION_SEC = 3.0
 MAX_TELEGRAM_VIDEO_BYTES = 48 * 1024 * 1024  # Strictly under Telegram Bot API 50 MB limit
 _DOWNLOAD_CHUNK_BYTES = 64 * 1024
 
@@ -54,6 +55,27 @@ class VideoProbeResult:
     file_size_bytes: int = 0
     codec_name: str = ""
     reason: str = ""
+
+
+def validate_video_probe(
+    probe: VideoProbeResult,
+    *,
+    min_duration_sec: float = MIN_VIDEO_DURATION_SEC,
+) -> tuple[bool, str]:
+    """
+    Validate probed video metadata permissively for news clips:
+      - Accepts short clips down to `min_duration_sec` (default 3.0s).
+      - Accepts ALL aspect ratios (landscape 16:9, vertical/portrait 9:16, square/round 1:1).
+      - Accepts low-resolution Telegram clips (e.g., 360x360 / 384x384 round videos) without
+        rejecting for square aspect ratio, portrait orientation, or low resolution.
+    """
+    if not probe.valid:
+        return False, probe.reason or "invalid_video_probe"
+    if probe.width <= 0 or probe.height <= 0:
+        return False, f"invalid_dimensions:{probe.width}x{probe.height}"
+    if probe.duration < float(min_duration_sec):
+        return False, f"duration_too_short:{probe.duration:.2f}s<{float(min_duration_sec):.1f}s"
+    return True, "ok"
 
 
 def _probe_video_file_sync(video_path: Path, timeout_sec: float = 15.0) -> VideoProbeResult:
@@ -126,7 +148,11 @@ async def compress_video_for_telegram(
     cmd = [
         ffmpeg_bin, "-y", "-hide_banner", "-loglevel", "error",
         "-i", str(input_path),
-        "-vf", "scale=trunc(iw*sar/2)*2:trunc(ih/2)*2,setsar=1,scale='min(1280,iw)':'min(720,ih)':force_original_aspect_ratio=decrease,scale=trunc(iw/2)*2:trunc(ih/2)*2,setsar=1",
+        "-vf", (
+            "scale=trunc(iw*sar/2)*2:trunc(ih/2)*2,setsar=1,"
+            "scale='if(gte(iw,ih),min(1280,iw),min(720,iw))':'if(gte(iw,ih),min(720,ih),min(1280,ih))':force_original_aspect_ratio=decrease,"
+            "scale=trunc(iw/2)*2:trunc(ih/2)*2,setsar=1"
+        ),
         "-c:v", "libx264", "-preset", "veryfast",
         "-b:v", str(video_bps), "-maxrate", str(int(video_bps * 1.25)), "-bufsize", str(int(video_bps * 2.0)),
         "-pix_fmt", "yuv420p", "-movflags", "+faststart",
@@ -164,6 +190,17 @@ def get_last_video_fallback_info() -> Optional[dict[str, str]]:
     return _LAST_VIDEO_FALLBACK_CTX.get()
 
 
+def _record_video_fallback(reason: str, *, thumbnail_url: str = "", media_type: str = "video") -> None:
+    """Persist exact video failure reason in contextvar so callers log exact fallback diagnostics."""
+    _LAST_VIDEO_FALLBACK_CTX.set(
+        {
+            "reason": str(reason or "unknown_video_failure")[:240],
+            "thumbnail_url": str(thumbnail_url or ""),
+            "media_type": str(media_type or "video"),
+        }
+    )
+
+
 class WatermarkRejectedError(Exception):
     """Raised when an unofficial/reposted video violates the strict no-watermark policy."""
 
@@ -179,6 +216,7 @@ _DOWNLOAD_HEADERS = {
         "Chrome/124.0.0.0 Safari/537.36"
     ),
     "Accept": "video/mp4,video/*;q=0.9,*/*;q=0.8",
+    "Accept-Language": "en-US,en;q=0.9",
 }
 _TELEGRAM_VIDEO_CDN_DOMAINS: tuple[str, ...] = (
     "t.me",
@@ -198,6 +236,14 @@ def _is_telegram_video_cdn_url(url: str) -> bool:
     if not host:
         return False
     return any(host == dom or host.endswith(f".{dom}") for dom in _TELEGRAM_VIDEO_CDN_DOMAINS)
+
+
+def build_video_download_headers(url: str) -> dict[str, str]:
+    """Build browser-like HTTP headers, adding `Referer: https://t.me/` for Telegram/telesco.pe CDNs."""
+    headers = dict(_DOWNLOAD_HEADERS)
+    if _is_telegram_video_cdn_url(url):
+        headers["Referer"] = "https://t.me/"
+    return headers
 
 _ALLOWED_VIDEO_EXTENSIONS = {".mp4", ".mov", ".m4v", ".webm"}
 
@@ -417,6 +463,7 @@ async def _download_video_to_temp(
 ) -> Optional[Path]:
     """Stream-download video to a temp file with SSRF/redirect guards and strict max_bytes cap."""
     if not is_safe_public_url(video_url):
+        _record_video_fallback("unsafe_video_url")
         logger.warning("Unsafe video URL rejected: %s", str(video_url)[:90])
         return None
 
@@ -427,33 +474,36 @@ async def _download_video_to_temp(
             current_url = video_url.strip()
             for hop in range(_MAX_VIDEO_REDIRECTS + 1):
                 if not is_safe_public_url(current_url):
+                    _record_video_fallback("unsafe_video_redirect_url")
                     logger.warning("Unsafe video redirect URL rejected: %s", current_url[:90])
                     return None
 
-                req_headers = dict(_DOWNLOAD_HEADERS)
-                if _is_telegram_video_cdn_url(current_url):
-                    req_headers["Referer"] = "https://t.me/"
+                req_headers = build_video_download_headers(current_url)
 
                 async with session.get(current_url, headers=req_headers, allow_redirects=False) as resp:
                     if is_redirect_status(resp.status):
                         if hop >= _MAX_VIDEO_REDIRECTS:
+                            _record_video_fallback("video_download_too_many_redirects")
                             logger.warning("Video download exceeded max redirects: %s", video_url[:90])
                             return None
                         next_url = resolve_safe_redirect_url(
                             current_url, resp.headers.get("Location")
                         )
                         if not next_url:
+                            _record_video_fallback("unsafe_video_redirect_target")
                             logger.warning("Unsafe video redirect target rejected: %s", current_url[:90])
                             return None
                         current_url = next_url
                         continue
 
                     if resp.status != 200:
+                        _record_video_fallback(f"video_download_http_{resp.status}")
                         logger.warning("Video download returned HTTP %d: %s", resp.status, current_url[:90])
                         return None
 
                     content_type = (resp.headers.get("Content-Type") or "").lower()
                     if content_type.startswith("text/html"):
+                        _record_video_fallback(f"video_download_html_response:{content_type[:40]}")
                         logger.warning(
                             "Video download returned HTML instead of media (%s): %s",
                             content_type[:40],
@@ -465,6 +515,7 @@ async def _download_video_to_temp(
                     if content_length and content_length.strip().isdigit():
                         declared_size = int(content_length.strip())
                         if declared_size > max_bytes:
+                            _record_video_fallback(f"video_content_length_exceeded:{declared_size}>{max_bytes}")
                             logger.warning(
                                 "Video Content-Length (%d bytes) exceeds %d byte cap; aborting download.",
                                 declared_size,
@@ -483,6 +534,7 @@ async def _download_video_to_temp(
                                 continue
                             downloaded += len(chunk)
                             if downloaded > max_bytes:
+                                _record_video_fallback(f"video_stream_exceeded_limit:{downloaded}>{max_bytes}")
                                 logger.warning(
                                     "Streamed video exceeded %d byte limit (%d bytes); aborting.",
                                     max_bytes,
@@ -494,18 +546,22 @@ async def _download_video_to_temp(
                             out_file.write(chunk)
 
                     if downloaded == 0:
+                        _record_video_fallback("video_download_empty_0_bytes")
                         logger.warning("Downloaded video is empty (0 bytes): %s", current_url[:90])
                         cleanup_video_file(raw_path)
                         return None
 
                     return raw_path
+            _record_video_fallback("video_download_redirect_loop_exhausted")
             return None
 
     except asyncio.TimeoutError:
+        _record_video_fallback(f"video_download_timeout:{timeout_sec}s")
         logger.warning("Video download timed out after %ss: %s", timeout_sec, video_url[:90])
         cleanup_video_file(raw_path)
         return None
     except Exception as exc:
+        _record_video_fallback(f"video_download_error:{type(exc).__name__}:{str(exc)[:120]}")
         logger.warning("Video download failed (%s): %s", video_url[:90], str(exc)[:180])
         cleanup_video_file(raw_path)
         return None
@@ -526,7 +582,22 @@ async def download_and_brand_video(
     verify the branded output is <= 48 MB, and return the temp file path (or None).
     Raises `WatermarkRejectedError` when an unofficial/reposted video carries a watermark.
     """
-    if not is_safe_public_url(video_url):
+    _LAST_VIDEO_FALLBACK_CTX.set(None)
+    from sources.telethon_client import (
+        download_telethon_video_to_temp,
+        get_max_telethon_video_bytes,
+        is_telethon_video_url,
+        parse_telethon_video_url,
+    )
+
+    is_telethon = is_telethon_video_url(video_url)
+    if is_telethon:
+        if parse_telethon_video_url(video_url) is None:
+            _record_video_fallback("invalid_telethon_video_url")
+            logger.warning("Invalid Telethon video URL skipped: %s", str(video_url)[:80])
+            return None
+    elif not is_safe_public_url(video_url):
+        _record_video_fallback("unsafe_video_url")
         logger.warning("Invalid or unsafe video URL skipped: %s", str(video_url)[:80])
         return None
 
@@ -550,25 +621,46 @@ async def download_and_brand_video(
         if allow_wm:
             logger.debug("Watermark marker detected (%s) but ALLOW_WATERMARKED_MEDIA=True; proceeding.", video_url[:90])
         else:
+            _record_video_fallback("unofficial_third_party_watermark")
             raise WatermarkRejectedError("unofficial_third_party_watermark")
 
     ffmpeg_bin = shutil.which("ffmpeg")
-    if not ffmpeg_bin:
-        logger.warning("ffmpeg not found on PATH; skipping video branding and falling back to card.")
-        return None
-
     logo_path = resolve_logo_path()
-    if logo_path is None:
-        logger.warning("KGN logo asset (assets/logo.png) not found; skipping video branding.")
-        return None
+    if not is_telethon:
+        if not ffmpeg_bin:
+            _record_video_fallback("ffmpeg_not_found_on_path")
+            logger.warning("ffmpeg not found on PATH; skipping video branding and falling back to card.")
+            return None
+        if logo_path is None:
+            _record_video_fallback("kgn_logo_asset_missing")
+            logger.warning("KGN logo asset (assets/logo.png) not found; skipping video branding.")
+            return None
 
-    max_bytes = max(1, int(max_download_mb)) * 1024 * 1024
-    _LAST_VIDEO_FALLBACK_CTX.set(None)
-    raw_path = await _download_video_to_temp(
-        video_url.strip(), max_bytes=max_bytes, timeout_sec=float(timeout_sec)
-    )
-    if raw_path is None:
-        return None
+    if is_telethon:
+        tg_cap_bytes = min(MAX_TELEGRAM_VIDEO_BYTES, get_max_telethon_video_bytes())
+        raw_path, tg_err = await download_telethon_video_to_temp(
+            video_url.strip(), max_bytes=tg_cap_bytes, timeout_sec=float(timeout_sec)
+        )
+        if raw_path is None:
+            reason = tg_err or "telethon_download_failed"
+            _record_video_fallback(reason)
+            logger.warning("Telethon lazy video download failed (%s): %s", video_url[:90], reason)
+            return None
+        if not ffmpeg_bin or logo_path is None:
+            logger.warning(
+                "ffmpeg/logo unavailable for Telethon video (%s); publishing raw downloaded MP4 directly.",
+                video_url[:90],
+            )
+            return str(raw_path)
+    else:
+        max_bytes = max(1, int(max_download_mb)) * 1024 * 1024
+        raw_path = await _download_video_to_temp(
+            video_url.strip(), max_bytes=max_bytes, timeout_sec=float(timeout_sec)
+        )
+        if raw_path is None:
+            if not get_last_video_fallback_info():
+                _record_video_fallback("video_download_failed")
+            return None
 
     output_path: Optional[Path] = None
     proc: Optional[asyncio.subprocess.Process] = None
@@ -624,21 +716,25 @@ async def download_and_brand_video(
 
         if proc.returncode != 0:
             err_msg = (stderr_bytes or b"").decode("utf-8", errors="replace").strip()
+            _record_video_fallback(f"ffmpeg_exit_{proc.returncode}:{(err_msg or 'unknown')[:160]}")
             logger.warning(
-                "FFmpeg branding failed (exit=%s): %s",
+                "FFmpeg branding failed (exit=%s, url=%s): %s",
                 proc.returncode,
+                video_url[:90],
                 err_msg[:220] or "unknown error",
             )
             cleanup_video_file(output_path)
             return None
 
         if not output_path.exists():
-            logger.warning("FFmpeg produced no output file.")
+            _record_video_fallback("ffmpeg_produced_no_output_file")
+            logger.warning("FFmpeg produced no output file (%s).", video_url[:90])
             return None
 
         out_size = output_path.stat().st_size
         if out_size <= 0:
-            logger.warning("Branded video output is empty (0 bytes); falling back.")
+            _record_video_fallback("branded_video_output_empty_0_bytes")
+            logger.warning("Branded video output is empty (0 bytes, url=%s); falling back.", video_url[:90])
             cleanup_video_file(output_path)
             return None
         if out_size > MAX_TELEGRAM_VIDEO_BYTES:
@@ -656,10 +752,12 @@ async def download_and_brand_video(
                     output_path = compressed
                     return str(output_path)
                 cleanup_video_file(compressed)
+            _record_video_fallback(f"branded_video_exceeds_telegram_limit:{out_size}>{MAX_TELEGRAM_VIDEO_BYTES}")
             logger.warning(
-                "Branded video size (%d bytes) exceeds %d byte Telegram limit; falling back.",
+                "Branded video size (%d bytes) exceeds %d byte Telegram limit (%s); falling back.",
                 out_size,
                 MAX_TELEGRAM_VIDEO_BYTES,
+                video_url[:90],
             )
             cleanup_video_file(output_path)
             return None
@@ -667,7 +765,8 @@ async def download_and_brand_video(
         return str(output_path)
 
     except asyncio.TimeoutError:
-        logger.warning("FFmpeg video branding timed out after %ss.", timeout_sec)
+        _record_video_fallback(f"ffmpeg_branding_timeout:{timeout_sec}s")
+        logger.warning("FFmpeg video branding timed out after %ss (%s).", timeout_sec, video_url[:90])
         if proc is not None and proc.returncode is None:
             try:
                 proc.kill()
@@ -680,7 +779,8 @@ async def download_and_brand_video(
         cleanup_video_file(output_path)
         raise
     except Exception as exc:
-        logger.warning("Video branding error: %s", str(exc)[:200])
+        _record_video_fallback(f"video_branding_error:{type(exc).__name__}:{str(exc)[:140]}")
+        logger.warning("Video branding error (%s): %s", video_url[:90], str(exc)[:200])
         cleanup_video_file(output_path)
         return None
     finally:

@@ -41,6 +41,12 @@ TELEGRAM_BOT_TOKEN: str = os.getenv("TELEGRAM_BOT_TOKEN", "")
 TELEGRAM_CHANNEL_ID: str = os.getenv("TELEGRAM_CHANNEL_ID", "")
 NOTIFY_DAILY_DIGEST: bool = _bool(os.getenv("NOTIFY_DAILY_DIGEST"), False)
 
+# Optional Telethon (Telegram MTProto API) for read-only channel fetching & lazy HD video download
+TG_API_ID: int | None = _int(os.getenv("TG_API_ID"), 0) or None
+TG_API_HASH: str = os.getenv("TG_API_HASH", "").strip()
+TG_SESSION_STRING: str = os.getenv("TG_SESSION_STRING", "").strip()
+TG_MAX_VIDEO_MB: int = max(1, min(48, _int(os.getenv("TG_MAX_VIDEO_MB"), 45)))
+
 # Inline Source URL Button UI
 ENABLE_INLINE_SOURCE_BUTTON: bool = _bool(os.getenv("ENABLE_INLINE_SOURCE_BUTTON"), True)
 ENABLE_TELEGRAM_SOURCE_LINK_BUTTON: bool = _bool(os.getenv("ENABLE_TELEGRAM_SOURCE_LINK_BUTTON"), False)
