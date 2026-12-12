@@ -725,7 +725,7 @@ class Database:
     async def get_published_counts_last_24h(self) -> tuple[int, int]:
         """
         Count published articles (global and total) in the rolling 24 hours.
-        Fail-closed to MAX_GLOBAL_POSTS_PER_DAY (15), 0 on error to protect 90/10 Middle East ratio.
+        Fail-closed to MAX_GLOBAL_POSTS_PER_DAY (25), 0 on error to protect 90/10 Middle East ratio.
         Excludes duplicates by canonical_url / id and strictly filters on status = 'PUBLISHED'
         and published_at (never discovered_at). Unbounded by arbitrary limits.
         """
@@ -733,12 +733,12 @@ class Database:
             return await self._query_published_counts_last_24h_unlocked()
         except Exception as e:
             logger.error("Failed to query published counts last 24h: %s; failing closed.", e)
-            return int(getattr(config, "MAX_GLOBAL_POSTS_PER_DAY", 15)), 0
+            return int(getattr(config, "MAX_GLOBAL_POSTS_PER_DAY", 25)), 0
 
     async def get_global_posts_count_last_24h(self) -> int:
         """
         Count the number of published articles with region == 'global' in the rolling 24 hours.
-        Fail-closed to MAX_GLOBAL_POSTS_PER_DAY (15) on error to protect 90/10 Middle East ratio.
+        Fail-closed to MAX_GLOBAL_POSTS_PER_DAY (25) on error to protect 90/10 Middle East ratio.
         """
         g, _ = await self.get_published_counts_last_24h()
         return g
@@ -1677,7 +1677,7 @@ class Database:
     ) -> dict[str, Any]:
         """Return current Global published count, total published count, and active reservation state."""
         max_daily = int(
-            getattr(config, "MAX_GLOBAL_POSTS_PER_DAY", 15)
+            getattr(config, "MAX_GLOBAL_POSTS_PER_DAY", 25)
             if max_daily_global is None
             else max_daily_global
         )
@@ -1738,7 +1738,7 @@ class Database:
         eff_batch = str(batch_id or "").strip()
         eff_hash = url_hash or (_compute_url_hash(clean_url) if clean_url else "")
         eff_lease = max(30, min(900, int(getattr(config, "GLOBAL_RESERVATION_LEASE_SECONDS", 180) if lease_seconds is None else lease_seconds)))
-        eff_max_daily = max(0, int(getattr(config, "MAX_GLOBAL_POSTS_PER_DAY", 15) if max_daily_global is None else max_daily_global))
+        eff_max_daily = max(0, int(getattr(config, "MAX_GLOBAL_POSTS_PER_DAY", 25) if max_daily_global is None else max_daily_global))
         eff_max_batch = max(0, min(1, int(getattr(config, "MAX_GLOBAL_POSTS_PER_BATCH", 1) if max_batch_global is None else max_batch_global)))
         now_dt = datetime.now(timezone.utc)
         exp_dt = now_dt + timedelta(seconds=eff_lease)
@@ -1959,7 +1959,7 @@ class Database:
         """Validate ownership, active lease, and live rolling 24h 90/10 ratio."""
         res_id = str(reservation_id or "").strip()
         owner = str(owner_token or "").strip()
-        eff_max_daily = max(0, int(getattr(config, "MAX_GLOBAL_POSTS_PER_DAY", 15) if max_daily_global is None else max_daily_global))
+        eff_max_daily = max(0, int(getattr(config, "MAX_GLOBAL_POSTS_PER_DAY", 25) if max_daily_global is None else max_daily_global))
         now_dt = datetime.now(timezone.utc)
         try:
             async with self._immediate_tx():
@@ -2012,7 +2012,7 @@ class Database:
         res_id = str(reservation_id or "").strip()
         owner = str(owner_token or "").strip()
         eff_lease = max(30, min(900, int(getattr(config, "GLOBAL_RESERVATION_LEASE_SECONDS", 180) if lease_seconds is None else lease_seconds)))
-        eff_max_daily = max(0, int(getattr(config, "MAX_GLOBAL_POSTS_PER_DAY", 15) if max_daily_global is None else max_daily_global))
+        eff_max_daily = max(0, int(getattr(config, "MAX_GLOBAL_POSTS_PER_DAY", 25) if max_daily_global is None else max_daily_global))
         now_dt = datetime.now(timezone.utc)
         exp_dt = now_dt + timedelta(seconds=eff_lease)
 
@@ -2412,7 +2412,7 @@ class Database:
         # When total_published_24h is explicitly supplied, validate ratio under the same BEGIN IMMEDIATE lock.
         if total_published_24h is not None:
             now_dt = datetime.now(timezone.utc)
-            max_daily_g = int(getattr(config, "MAX_GLOBAL_POSTS_PER_DAY", 15))
+            max_daily_g = int(getattr(config, "MAX_GLOBAL_POSTS_PER_DAY", 25))
             try:
                 async with self._immediate_tx():
                     g_pub, _ = await self._query_published_counts_last_24h_unlocked(now_dt)

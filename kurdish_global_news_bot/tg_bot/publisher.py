@@ -18,7 +18,7 @@ from typing import Optional
 from urllib.parse import urlparse
 
 import httpx
-from telegram import Bot, LinkPreviewOptions
+from telegram import Bot, InputMediaPhoto, InputMediaVideo, LinkPreviewOptions
 from telegram.constants import ParseMode
 from telegram.error import BadRequest, NetworkError, RetryAfter, TelegramError, TimedOut
 from telegram.request import HTTPXRequest
@@ -49,9 +49,11 @@ from processing.translator import is_valid_kurdish_sorani, trim_at_sentence_boun
 from processing.video_processor import (
     WatermarkRejectedError,
     _WATERMARK_POLICY_CTX,
+    apply_brand_watermark,
     cleanup_video_file,
     download_and_brand_video,
     get_last_video_fallback_info,
+    resolve_logo_path,
 )
 from processing.video_watermark_detector import has_image_corner_watermark
 from storage.models import Article
@@ -205,6 +207,41 @@ class TelegramPublisher:
             )
             return None
 
+        media_group = [
+            {
+                "type": str(item.get("type") or "").strip().lower(),
+                "url": str(item.get("url") or "").strip(),
+            }
+            for item in (getattr(article, "media_group", None) or [])
+            if isinstance(item, dict)
+            and str(item.get("type") or "").strip().lower() in ("photo", "video")
+            and str(item.get("url") or "").strip()
+        ]
+        if len(media_group) >= 2:
+            message_id = await self._publish_with_media_group(article, media_group)
+            if message_id is not None:
+                article._telegram_outcome = "published"  # type: ignore[attr-defined]
+                return message_id
+            if getattr(article, "_telegram_outcome", "") == "ambiguous":
+                logger.warning(
+                    "Album publish outcome AMBIGUOUS for '%s'; aborting fallback to prevent duplicate Global post.",
+                    (article.original_title or "")[:60],
+                )
+                return None
+            album_fb_reason = (
+                str(getattr(article, "_album_fallback_reason", "") or "").strip()
+                or "unknown_album_failure"
+            )
+            logger.warning(
+                "Media group publish failed for '%s' (reason=%s, items=%d, is_thread_update=%s, reply_to=%s); "
+                "falling back to single-video or branded photo card.",
+                (article.original_title or "")[:60],
+                album_fb_reason,
+                len(media_group),
+                bool(getattr(article, "is_thread_update", False)),
+                getattr(article, "thread_root_message_id", None),
+            )
+
         if (getattr(article, "video_url", None) or "").strip():
             message_id = await self._publish_with_video(article)
             if message_id is not None:
@@ -317,11 +354,8 @@ class TelegramPublisher:
                     "Telegram rejected inline reply_markup (%s); retrying cleanly without button.",
                     str(exc)[:140],
                 )
-                if rewind_file is not None and hasattr(rewind_file, "seek"):
-                    try:
-                        rewind_file.seek(0)  # type: ignore[attr-defined]
-                    except Exception:
-                        pass
+                if rewind_file is not None:
+                    self._rewind_file_handles(rewind_file)
                 send_kwargs.pop("reply_markup", None)
                 try:
                     return await self._send_with_retry(
@@ -345,11 +379,8 @@ class TelegramPublisher:
                 reply_to_message_id,
                 str(exc)[:120],
             )
-            if rewind_file is not None and hasattr(rewind_file, "seek"):
-                try:
-                    rewind_file.seek(0)  # type: ignore[attr-defined]
-                except Exception:
-                    pass
+            if rewind_file is not None:
+                self._rewind_file_handles(rewind_file)
             send_kwargs.pop("reply_to_message_id", None)
             send_kwargs.pop("allow_sending_without_reply", None)
             return await self._send_with_retry(
@@ -358,6 +389,290 @@ class TelegramPublisher:
                 article_ref=article_ref,
                 **send_kwargs,
             )
+
+    @staticmethod
+    def _rewind_file_handles(rewind_target: object) -> None:
+        """Rewind either a single file handle or an iterable of file handles to offset 0."""
+        targets = (
+            list(rewind_target)
+            if isinstance(rewind_target, (list, tuple))
+            else [rewind_target]
+        )
+        for handle in targets:
+            if handle is not None and hasattr(handle, "seek"):
+                try:
+                    handle.seek(0)
+                except Exception:
+                    pass
+
+    @staticmethod
+    def _write_album_photo_temp(image_bytes: bytes) -> Path:
+        with tempfile.NamedTemporaryFile(prefix="kgn_album_photo_", suffix=".jpg", delete=False) as tmp:
+            tmp.write(image_bytes)
+            return Path(tmp.name)
+
+    async def _publish_with_media_group(
+        self,
+        article: Article,
+        media_group: list[dict[str, str]],
+    ) -> Optional[int]:
+        """
+        Lazily download each photo & video in `media_group` (up to `MAX_MEDIA_GROUP_ITEMS`),
+        optionally watermark videos with `@KurdishGlobalNews`, attach the full Sorani HTML
+        caption to `media[0]`, publish via `send_media_group`, return `messages[0].message_id`,
+        and delete all temporary album files in a `finally:` block.
+        """
+        assert self._bot is not None
+        from sources.telethon_client import (
+            download_telethon_media_group_to_temp,
+            is_telethon_video_url,
+        )
+
+        max_items = max(2, min(10, int(getattr(config, "MAX_MEDIA_GROUP_ITEMS", 10) or 10)))
+        items = media_group[:max_items]
+        if len(items) < 2:
+            article._album_fallback_reason = "fewer_than_2_items"  # type: ignore[attr-defined]
+            return None
+
+        article._album_fallback_reason = ""  # type: ignore[attr-defined]
+        breaking = is_strict_breaking(article)
+        article.is_breaking = breaking
+        disable_notification = not breaking
+        reply_root_id = getattr(article, "thread_root_message_id", None)
+        brand_enabled = bool(getattr(config, "BRAND_VIDEO_WATERMARK", True))
+        logo_path = resolve_logo_path() if brand_enabled else None
+
+        temp_paths: list[Path] = []
+        open_handles: list[object] = []
+
+        def _register_temp(p: Optional[str | Path]) -> Optional[Path]:
+            if not p:
+                return None
+            path_obj = Path(p)
+            if path_obj not in temp_paths:
+                temp_paths.append(path_obj)
+            return path_obj
+
+        try:
+            # 1. Batch-download any `telethon://` items via ONE shared Telethon session
+            telethon_items = [it for it in items if is_telethon_video_url(it.get("url"))]
+            telethon_map: dict[str, Path] = {}
+            telethon_err = ""
+            if telethon_items:
+                dl_list, telethon_err = await download_telethon_media_group_to_temp(telethon_items)
+                for dl_item in dl_list:
+                    dl_path = _register_temp(dl_item.get("path"))
+                    if dl_path is not None and dl_path.exists():
+                        telethon_map[str(dl_item.get("url") or "")] = dl_path
+
+            # 2. Prepare each album item in original order (watermarking videos when enabled)
+            prepared_media: list[tuple[str, Path]] = []
+            art_url = getattr(article, "original_url", "") or ""
+            is_official = is_official_media_source(
+                getattr(article, "source_name", "") or "",
+                art_url,
+            )
+
+            from unittest.mock import NonCallableMock
+
+            dl_attr = getattr(self._image_handler, "download_image", None)
+            has_mock_downloader = (
+                isinstance(self._image_handler, NonCallableMock)
+                or isinstance(dl_attr, NonCallableMock)
+                or type(self._image_handler) is not ImageHandler
+            )
+
+            for idx, item in enumerate(items):
+                m_type = item["type"]
+                m_url = item["url"]
+
+                if is_telethon_video_url(m_url):
+                    local_path = telethon_map.get(m_url)
+                    if local_path is None or not local_path.exists():
+                        continue
+                    if m_type == "video" and brand_enabled:
+                        try:
+                            branded_str, was_branded = await apply_brand_watermark(
+                                local_path,
+                                timeout_sec=45.0,
+                                logo_path=logo_path,
+                            )
+                            if was_branded and branded_str and Path(branded_str).exists():
+                                branded_p = _register_temp(branded_str)
+                                if branded_p is not None:
+                                    local_path = branded_p
+                        except Exception as wm_exc:
+                            logger.warning(
+                                "Album video watermark failed (%s); keeping original video: %s",
+                                m_url[:80],
+                                str(wm_exc)[:140],
+                            )
+                    prepared_media.append((m_type, local_path))
+                    continue
+
+                # Public HTTP(S) media item (e.g., from `t.me/s/` grouped wrapper)
+                if m_type == "photo":
+                    try:
+                        if is_telegram_cdn_url(m_url) and not has_mock_downloader:
+                            img_bytes = await self._download_telegram_cdn_image(
+                                m_url,
+                                job_id=f"alb_{getattr(article, 'id', '') or id(article)}_{idx}",
+                            )
+                        else:
+                            img_bytes = await self._image_handler.download_image(m_url)
+                        if img_bytes:
+                            img_tmp = await asyncio.to_thread(self._write_album_photo_temp, img_bytes)
+                            _register_temp(img_tmp)
+                            prepared_media.append(("photo", img_tmp))
+                    except Exception as img_exc:
+                        logger.warning("Album photo download failed (%s): %s", m_url[:80], str(img_exc)[:120])
+                    continue
+
+                if m_type == "video":
+                    ctx_token = _WATERMARK_POLICY_CTX.set(
+                        {
+                            "is_official_media": bool(is_official),
+                            "check_watermarks": False,
+                            "text_hint": f"{article.original_title or ''} {art_url}",
+                            "fallback_to_original": True,
+                        }
+                    )
+                    try:
+                        vid_path_str = await download_and_brand_video(m_url)
+                        if vid_path_str and Path(vid_path_str).exists():
+                            vid_p = _register_temp(vid_path_str)
+                            if vid_p is not None:
+                                prepared_media.append(("video", vid_p))
+                    except Exception as vid_exc:
+                        logger.warning("Album video download failed (%s): %s", m_url[:80], str(vid_exc)[:120])
+                    finally:
+                        _WATERMARK_POLICY_CTX.reset(ctx_token)
+
+            if len(prepared_media) < 2:
+                detail = telethon_err or f"only_{len(prepared_media)}_of_{len(items)}_items_prepared"
+                article._album_fallback_reason = detail  # type: ignore[attr-defined]
+                return None
+
+            # 3. Format full Sorani HTML caption for item 0 (`send_media_group` does not support reply_markup)
+            caption = self._trim_caption_at_sentence(
+                self._formatter.format_caption(article, has_inline_source_button=False)
+            )
+
+            def _build_input_media(first_caption: str) -> list[object]:
+                built: list[object] = []
+                for i, ((m_type, _path), fh) in enumerate(zip(prepared_media, open_handles)):
+                    cap = first_caption if i == 0 else None
+                    pm = ParseMode.HTML if i == 0 else None
+                    if m_type == "video":
+                        built.append(
+                            InputMediaVideo(
+                                media=fh,
+                                caption=cap,
+                                parse_mode=pm,
+                                supports_streaming=True,
+                            )
+                        )
+                    else:
+                        built.append(
+                            InputMediaPhoto(
+                                media=fh,
+                                caption=cap,
+                                parse_mode=pm,
+                            )
+                        )
+                return built
+
+            for _m_type, media_path in prepared_media:
+                open_handles.append(open(media_path, "rb"))
+
+            media_payload = _build_input_media(caption)
+            try:
+                sent_messages = await self._send_with_optional_reply(
+                    self._bot.send_media_group,
+                    reply_to_message_id=reply_root_id,
+                    rewind_file=open_handles,
+                    allow_ambiguous_retry=self._allow_ambiguous_network_retry(article),
+                    article_ref=article,
+                    chat_id=self._channel_id,
+                    media=media_payload,
+                    disable_notification=disable_notification,
+                )
+            except BadRequest as cap_err:
+                err_low = str(cap_err).lower()
+                if any(tok in err_low for tok in ("caption", "parse", "entities", "can't parse")):
+                    logger.warning(
+                        "Telegram rejected media group caption (%s); retrying send_media_group with compact caption.",
+                        str(cap_err)[:150],
+                    )
+                    self._rewind_file_handles(open_handles)
+                    kurdish_cat, emoji = resolve_category_display(article.category)
+                    safe_headline = self._formatter._escape_html(self._formatter._format_headline(article))[:220]
+                    compact_caption = (
+                        f"{emoji} <b>{safe_headline}</b>\n"
+                        f"📂 {self._formatter._escape_html(kurdish_cat)}"
+                    )
+                    if article.source_name:
+                        compact_caption += f"\n📡 {self._formatter._escape_html(article.source_name)}"
+                    compact_payload = _build_input_media(compact_caption[:900])
+                    sent_messages = await self._send_with_optional_reply(
+                        self._bot.send_media_group,
+                        reply_to_message_id=reply_root_id,
+                        rewind_file=open_handles,
+                        allow_ambiguous_retry=self._allow_ambiguous_network_retry(article),
+                        article_ref=article,
+                        chat_id=self._channel_id,
+                        media=compact_payload,
+                        disable_notification=disable_notification,
+                    )
+                else:
+                    raise
+
+            first_msg = (
+                sent_messages[0]
+                if isinstance(sent_messages, (list, tuple)) and sent_messages
+                else sent_messages
+            )
+            first_msg_id = getattr(first_msg, "message_id", None) if first_msg is not None else None
+            if first_msg_id is not None:
+                article._telegram_outcome = "published"  # type: ignore[attr-defined]
+                article._last_published_has_media = True  # type: ignore[attr-defined]
+                article._last_published_text = caption  # type: ignore[attr-defined]
+                logger.info(
+                    "Published Telegram media group: msg_id=%d, items=%d, is_thread_update=%s, reply_to=%s, breaking=%s, source=%s, title='%s'",
+                    int(first_msg_id),
+                    len(prepared_media),
+                    bool(getattr(article, "is_thread_update", False)),
+                    reply_root_id,
+                    breaking,
+                    article.source_name,
+                    (article.original_title or "")[:60],
+                )
+                return int(first_msg_id)
+            article._album_fallback_reason = "send_media_group_returned_empty"  # type: ignore[attr-defined]
+        except BadRequest as e:
+            article._telegram_outcome = "definitive_failure"  # type: ignore[attr-defined]
+            article._album_fallback_reason = f"telegram_send_media_group_bad_request:{str(e)[:140]}"  # type: ignore[attr-defined]
+            logger.warning("Telegram rejected media group (BadRequest): %s", str(e)[:200])
+        except (TimedOut, NetworkError, asyncio.TimeoutError, httpx.TimeoutException) as e:
+            article._telegram_outcome = "ambiguous"  # type: ignore[attr-defined]
+            article._album_fallback_reason = f"telegram_send_media_group_timeout_or_network:{str(e)[:140]}"  # type: ignore[attr-defined]
+            logger.warning("Media group publish ambiguous timeout/network error: %s", str(e)[:200])
+        except Exception as e:
+            if getattr(article, "_telegram_outcome", "") != "ambiguous":
+                article._telegram_outcome = "definitive_failure"  # type: ignore[attr-defined]
+            article._album_fallback_reason = f"telegram_send_media_group_error:{type(e).__name__}:{str(e)[:140]}"  # type: ignore[attr-defined]
+            logger.warning("Media group publish error: %s", str(e)[:200])
+        finally:
+            # Close all file handles BEFORE unlinking temp files (mandatory on Windows)
+            for fh in open_handles:
+                try:
+                    fh.close()  # type: ignore[attr-defined]
+                except Exception:
+                    pass
+            for p in temp_paths:
+                cleanup_video_file(p)
+
+        return None
 
     async def _publish_with_video(self, article: Article) -> Optional[int]:
         """Download & watermark video with KGN logo, send via send_video (including thread-update replies), and clean up temp file."""

@@ -26,7 +26,13 @@ from storage.utils import (
     normalize_event_key,
     pack_event_metadata,
 )
-from core.balancer import can_admit_global_post, get_source_bucket, select_paced_batch
+from core.balancer import (
+    can_admit_global_post,
+    get_article_source_key,
+    get_source_bucket,
+    interleave_round_robin_by_source,
+    select_paced_batch,
+)
 from core.scheduler import DiscoveryScheduler
 from core.importance_ranker import (
     article_selection_sort_key,
@@ -90,8 +96,10 @@ def is_breaking_fast_lane_article(article: Article) -> bool:
 def sort_batch_with_breaking_fast_lane(articles: list[Article]) -> list[Article]:
     """
     Stably sort qualifying Breaking Fast-Lane articles (`score >= 9.5` or `CRITICAL`)
-    to the front of the publishing batch (highest score first), preserving the
-    existing relative pacing/interleaving order of all remaining normal articles.
+    to the front of the publishing batch (highest score first, interleaved round-robin
+    across distinct channels so a single channel never bursts consecutive posts when
+    multiple channels have fast-lane emergencies), preserving the round-robin order
+    of all remaining normal articles.
     """
     if len(articles) <= 1:
         return list(articles)
@@ -103,6 +111,7 @@ def sort_batch_with_breaking_fast_lane(articles: list[Article]) -> list[Article]
             0 if str(getattr(a, "priority", "") or "").strip().upper() == Priority.CRITICAL else 1,
         )
     )
+    fast_lane = interleave_round_robin_by_source(fast_lane)
     return fast_lane + normal
 
 
@@ -1007,7 +1016,10 @@ class NewsEngine:
                 clean.append(art)
                 continue
 
-            # Telethon videos (`telethon://...`) are strictly lazy-downloaded ONLY for final winners right before send_video
+            # Media-group albums and Telethon videos (`telethon://...`) are strictly lazy-downloaded ONLY at publish time
+            if len(getattr(art, "media_group", None) or []) >= 2:
+                clean.append(art)
+                continue
             if str(video_url).strip().lower().startswith("telethon://"):
                 clean.append(art)
                 continue
@@ -1087,20 +1099,20 @@ class NewsEngine:
         recent_history: list[dict],
     ) -> dict[str, int]:
         """
-        Paced 5-Post Batch Engine (2:2:1 Source Mix + 1-Min Sequential Cadence + 15-Min Rest):
+        Paced 8-Post Batch Engine (Round-Robin Channel Diversity + 1-Min Sequential Cadence + 15-Min Rest):
           1. Expire stale queued articles & re-validate existing QUEUED backlog
           2. Discover, dedup, watermark-check & Gemini-evaluate candidates UP FRONT
-          3. Select up to BATCH_TARGET_POSTS (5) via 2 Telegram + 2 X + 1 Search mix
-             with graceful non-duplicate backfill & clean bucket interleaving
+          3. Select up to BATCH_TARGET_POSTS (8) in round-robin order across distinct sources
+             (up to MAX_POSTS_PER_SOURCE_PER_CYCLE = 2, relaxing only if no other channel can fill)
           4. Translate & prepare selected batch UP FRONT (preserving overflow as QUEUED)
-          5. Publish posts 1..N sequentially 1 post per minute (aligned to minute boundary),
+          5. Publish posts 1..N sequentially (Breaking Fast-Lane >= 9.5 first with 0s delay),
              record BATCH_COOLDOWN in `system_logs`, and sleep 15m in continuous loop mode
         """
         assert isinstance(self._pipeline, ArticlePipeline)
         counts = {"published": 0, "queued": 0, "expired": 0, "rejected": 0}
-        target_posts = int(getattr(config, "BATCH_TARGET_POSTS", 5))
+        target_posts = int(getattr(config, "BATCH_TARGET_POSTS", 8))
         source_mix = dict(
-            getattr(config, "BATCH_SOURCE_MIX", {"telegram": 4, "search": 1})
+            getattr(config, "BATCH_SOURCE_MIX", {"telegram": 8, "search": 1})
         )
 
         # 1. Queue maintenance & validation
@@ -1231,53 +1243,81 @@ class NewsEngine:
                     if art_reg == "global":
                         await self._release_global_article_slot(art, reason="batch_prepare_exception")
 
-            # Substitute any translation failures from clean overflow up to target_posts (enforcing global cap & 90/10 ratio!)
+            # Substitute any translation failures from clean overflow up to target_posts
+            # (enforcing MAX_POSTS_PER_SOURCE_PER_CYCLE first, relaxing only if no other channel can fill,
+            # plus global cap & 90/10 ratio!)
+            per_source_cap = int(getattr(config, "MAX_POSTS_PER_SOURCE_PER_CYCLE", 2))
+            batch_source_counts: dict[str, int] = {}
+            for prep_art in prepared_batch:
+                s_key = get_article_source_key(prep_art)
+                if s_key != "unknown":
+                    batch_source_counts[s_key] = batch_source_counts.get(s_key, 0) + 1
+
             used_sub_ids: set[int] = set()
-            while len(prepared_batch) < target_posts and substitute_pool:
-                sub = substitute_pool.pop(0)
-                if sub.id is not None and sub.id in used_sub_ids:
-                    continue
-                sub_reg = getattr(sub, "region", None) or classify_geographic_region(sub)
-                sub.region = sub_reg
-                curr_g = sum(
-                    1 for a in prepared_batch
-                    if (getattr(a, "region", "") or classify_geographic_region(a)) == "global"
-                )
-                if sub_reg == "global":
-                    if not can_admit_global_post(
-                        published_global_24h=global_posts_24h,
-                        total_published_24h=total_posts_last_24h,
-                        active_reservations=active_reservations_count,
-                        batch_global_selected=curr_g,
+            for relax_source_cap in (False, True):
+                if len(prepared_batch) >= target_posts or not substitute_pool:
+                    break
+                skipped_for_source_cap: list[Article] = []
+                while len(prepared_batch) < target_posts and substitute_pool:
+                    sub = substitute_pool.pop(0)
+                    if sub.id is not None and sub.id in used_sub_ids:
+                        continue
+                    sub_src = get_article_source_key(sub)
+                    if (
+                        not relax_source_cap
+                        and per_source_cap > 0
+                        and sub_src != "unknown"
+                        and batch_source_counts.get(sub_src, 0) >= per_source_cap
                     ):
+                        skipped_for_source_cap.append(sub)
                         continue
-                    reserved = await self._reserve_global_article_slot(
-                        sub,
-                        owner_token=owner_token,
-                        batch_id=batch_id,
-                        total_published_24h=total_posts_last_24h,
+                    sub_reg = getattr(sub, "region", None) or classify_geographic_region(sub)
+                    sub.region = sub_reg
+                    curr_g = sum(
+                        1 for a in prepared_batch
+                        if (getattr(a, "region", "") or classify_geographic_region(a)) == "global"
                     )
-                    if not reserved:
-                        continue
-                if sub.status == ArticleStatus.QUEUED and is_valid_kurdish_sorani(sub.translated_title or ""):
-                    prepared_batch.append(sub)
-                    if sub.id is not None:
-                        used_sub_ids.add(sub.id)
-                    continue
-                try:
-                    if await self._pipeline.prepare_article_for_publishing(sub):
-                        sub.is_breaking = is_strict_breaking(sub)
+                    if sub_reg == "global":
+                        if not can_admit_global_post(
+                            published_global_24h=global_posts_24h,
+                            total_published_24h=total_posts_last_24h,
+                            active_reservations=active_reservations_count,
+                            batch_global_selected=curr_g,
+                        ):
+                            continue
+                        reserved = await self._reserve_global_article_slot(
+                            sub,
+                            owner_token=owner_token,
+                            batch_id=batch_id,
+                            total_published_24h=total_posts_last_24h,
+                        )
+                        if not reserved:
+                            continue
+                    if sub.status == ArticleStatus.QUEUED and is_valid_kurdish_sorani(sub.translated_title or ""):
                         prepared_batch.append(sub)
+                        if sub_src != "unknown":
+                            batch_source_counts[sub_src] = batch_source_counts.get(sub_src, 0) + 1
                         if sub.id is not None:
                             used_sub_ids.add(sub.id)
-                    else:
-                        counts["rejected"] += 1
+                        continue
+                    try:
+                        if await self._pipeline.prepare_article_for_publishing(sub):
+                            sub.is_breaking = is_strict_breaking(sub)
+                            prepared_batch.append(sub)
+                            if sub_src != "unknown":
+                                batch_source_counts[sub_src] = batch_source_counts.get(sub_src, 0) + 1
+                            if sub.id is not None:
+                                used_sub_ids.add(sub.id)
+                        else:
+                            counts["rejected"] += 1
+                            if sub_reg == "global":
+                                await self._release_global_article_slot(sub, reason="substitute_prepare_rejected")
+                    except Exception as exc:
+                        logger.error("Substitute prepare error for article %s: %s", sub.id, str(exc)[:200])
                         if sub_reg == "global":
-                            await self._release_global_article_slot(sub, reason="substitute_prepare_rejected")
-                except Exception as exc:
-                    logger.error("Substitute prepare error for article %s: %s", sub.id, str(exc)[:200])
-                    if sub_reg == "global":
-                        await self._release_global_article_slot(sub, reason="substitute_prepare_exception")
+                            await self._release_global_article_slot(sub, reason="substitute_prepare_exception")
+                if skipped_for_source_cap:
+                    substitute_pool = skipped_for_source_cap + substitute_pool
 
             if not prepared_batch:
                 return counts
@@ -1658,7 +1698,7 @@ class NewsEngine:
         if not combined_pool:
             return counts
 
-        breaking_pool = sorted(
+        breaking_ranked = sorted(
             [a for a in combined_pool if is_strict_breaking(a)],
             key=lambda a: (
                 0 if is_bashur_article(a) else 1,
@@ -1666,9 +1706,25 @@ class NewsEngine:
                 a.published_at or a.discovered_at or "",
             ),
         )
+        breaking_rr = interleave_round_robin_by_source(breaking_ranked)
         normal_pool = [a for a in combined_pool if not is_strict_breaking(a)]
 
-        # 4a. Breaking Fast-Lane: publish immediately with ZERO delay, bypassing cycle cap & cooldown
+        # Cap per-source breaking bursts at MAX_POSTS_PER_SOURCE_PER_CYCLE (queuing excess unless no other channel has candidates)
+        per_src_cap = int(getattr(config, "MAX_POSTS_PER_SOURCE_PER_CYCLE", 2))
+        other_sources_exist = len({get_article_source_key(a) for a in combined_pool if get_article_source_key(a) != "unknown"}) > 1
+        breaking_pool: list[Article] = []
+        deferred_excess_breaking: list[Article] = []
+        brk_src_counts: dict[str, int] = {}
+        for brk_item in breaking_rr:
+            b_src = get_article_source_key(brk_item)
+            if per_src_cap > 0 and other_sources_exist and b_src != "unknown" and brk_src_counts.get(b_src, 0) >= per_src_cap:
+                deferred_excess_breaking.append(brk_item)
+                continue
+            if b_src != "unknown":
+                brk_src_counts[b_src] = brk_src_counts.get(b_src, 0) + 1
+            breaking_pool.append(brk_item)
+
+        # 4a. Breaking Fast-Lane: publish immediately with ZERO delay, respecting MAX_POSTS_PER_SOURCE_PER_CYCLE
         for brk_art in breaking_pool:
             if not config.AUTO_PUBLISH:
                 await self._enqueue_article(brk_art)
@@ -1677,6 +1733,11 @@ class NewsEngine:
             self._prepare_global_publish_guard(brk_art)
             if await self._pipeline._publish_immediately(brk_art):
                 counts["published"] += 1
+
+        for exc_brk in deferred_excess_breaking:
+            await self._enqueue_article(exc_brk)
+            if exc_brk.status == ArticleStatus.QUEUED:
+                counts["queued"] += 1
 
         # 4b. Paced Normal Posts (and non-breaking THREAD_UPDATEs)
         if normal_pool:

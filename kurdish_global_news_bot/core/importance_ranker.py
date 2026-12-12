@@ -84,6 +84,7 @@ KURDISTAN_PATTERN = re.compile(
 # words like باشوور, ڕۆژئاوا, باکوور, ڕۆژهەڵات, هەرێم, فیدراڵی, ویلایەت, or مووچە.
 BASHUR_PATTERN = re.compile(
     r"(\berbil\b|\bhewler\b|\bsulaymaniyah\b|\bslemani\b|\bsuli\b|\bduhok\b|\bhalabja\b|\bkirkuk\b|\bpeshmerga\b|\bkrg\b|"
+    r"\bzakho\b|\bzaxo\b|\bsoran\b|\bchamchamal\b|\branya\b|\bakre\b|\bkalar\b|"
     r"kurdistan\s+region|iraqi\s+kurdistan|south(?:ern)?\s+kurdistan|\bbashur\b(?!\s+(?:beirut|lebanon|gaza|israel|syria|iraq|iran|damascus|tehran|baghdad|somalia|sudan|yemen))|"
     r"erbil[\s\-–]+baghdad|baghdad[\s\-–]+erbil|\bnechirvan\b|\bmasrour\b|\bbarzani\b|\btalabani\b|article\s+140|"
     r"هەولێر|سلێمانی|دهۆک|هەڵەبجە|کەرکوو?ک|پێشمەرگە|هەرێمی\s+کوردستان|حکوو?مەتی\s+هەرێمی\s+کوردستان|"
@@ -1010,40 +1011,47 @@ def select_top_candidates_for_gemini(
         return (kurd_rank, pol_rank, reg_rank, src_prio, cred, ts)
 
     ordered = sorted(kept, key=_fresh_relevance_key)
+    from core.balancer import get_source_bucket, interleave_round_robin_by_source
+
+    # Interleave candidates round-robin across distinct channels so a single flooding channel
+    # cannot starve other channels before Gemini evaluation, then restore relevance order on winners.
+    rr_ordered = interleave_round_robin_by_source(ordered)
     if (
-        len(ordered) <= max_candidates
+        len(rr_ordered) <= max_candidates
         or not getattr(config, "ENABLE_BATCH_PACING_ENGINE", True)
         or max_candidates < 5
     ):
-        selected = ordered[:max_candidates]
-        for overflow in ordered[max_candidates:]:
-            rejected.append(
-                (overflow, f"Deferred: exceeded max {max_candidates} Gemini candidates per cycle")
-            )
+        selected = sorted(rr_ordered[:max_candidates], key=_fresh_relevance_key)
+        selected_ids_fast = {id(a) for a in selected}
+        for overflow in ordered:
+            if id(overflow) not in selected_ids_fast:
+                rejected.append(
+                    (overflow, f"Deferred: exceeded max {max_candidates} Gemini candidates per cycle")
+                )
         return selected, rejected
 
     # Reserve Telegram-first representation when overflowing
-    from core.balancer import get_source_bucket
-
     by_bucket: dict[str, list[Article]] = {"telegram": [], "search": []}
-    for art in ordered:
+    for art in rr_ordered:
         b = get_source_bucket(art)
         by_bucket.setdefault(b, []).append(art)
 
     non_empty_buckets = sum(1 for v in by_bucket.values() if v)
     if non_empty_buckets < 2:
-        selected = ordered[:max_candidates]
-        for overflow in ordered[max_candidates:]:
-            rejected.append(
-                (overflow, f"Deferred: exceeded max {max_candidates} Gemini candidates per cycle")
-            )
+        selected = sorted(rr_ordered[:max_candidates], key=_fresh_relevance_key)
+        selected_ids_single = {id(a) for a in selected}
+        for overflow in ordered:
+            if id(overflow) not in selected_ids_single:
+                rejected.append(
+                    (overflow, f"Deferred: exceeded max {max_candidates} Gemini candidates per cycle")
+                )
         return selected, rejected
 
-    mix = getattr(config, "BATCH_SOURCE_MIX", {"telegram": 4, "search": 1})
+    mix = getattr(config, "BATCH_SOURCE_MIX", {"telegram": 8, "search": 1})
     selected: list[Article] = []
     selected_ids: set[int] = set()
-    # Reserve Telegram candidates first (preferring video-bearing items within Telegram)
-    tg_reserve = max(int(mix.get("telegram", 4)), max_candidates - max(1, int(mix.get("search", 1))))
+    # Reserve Telegram candidates first (round-robin across channels, preferring video-bearing items)
+    tg_reserve = max(int(mix.get("telegram", 8)), max_candidates - max(1, int(mix.get("search", 1))))
     for art in by_bucket.get("telegram", [])[:tg_reserve]:
         if len(selected) >= max_candidates:
             break
@@ -1057,7 +1065,7 @@ def select_top_candidates_for_gemini(
         selected.append(art)
         selected_ids.add(id(art))
 
-    for art in ordered:
+    for art in rr_ordered:
         if len(selected) >= max_candidates:
             break
         if id(art) not in selected_ids:

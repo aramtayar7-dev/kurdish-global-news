@@ -56,6 +56,11 @@ def get_max_telethon_video_bytes() -> int:
     return max_mb * 1024 * 1024
 
 
+def get_max_media_group_items() -> int:
+    """Return max items allowed in a Telegram media group album (`MAX_MEDIA_GROUP_ITEMS`, 2..10)."""
+    return max(2, min(10, int(getattr(config, "MAX_MEDIA_GROUP_ITEMS", 10) or 10)))
+
+
 def make_telethon_video_url(channel_username: str, message_id: int) -> str:
     """Build a canonical lazy-download Telethon video URI."""
     clean_user = (channel_username or "").strip().lstrip("@")
@@ -174,6 +179,24 @@ def extract_telethon_message_video_info(msg: Any) -> tuple[bool, int, str]:
     return False, 0, ""
 
 
+def extract_telethon_message_photo_info(msg: Any) -> bool:
+    """
+    Detect whether a Telethon `Message` carries a publishable Telegram photo:
+      - Standard photo (`msg.photo`)
+      - Non-sticker static image document (`msg.document` with `image/jpeg`, `image/png`, `image/webp`)
+    """
+    if msg is None or getattr(msg, "sticker", False) or getattr(msg, "gif", False):
+        return False
+    if getattr(msg, "photo", None):
+        return True
+    doc = getattr(msg, "document", None)
+    if doc:
+        mime = str(getattr(doc, "mime_type", "") or "").strip().lower()
+        if mime in ("image/jpeg", "image/jpg", "image/png", "image/webp"):
+            return True
+    return False
+
+
 def _normalize_msg_datetime(msg: Any) -> Optional[datetime]:
     dt = getattr(msg, "date", None)
     if not isinstance(dt, datetime):
@@ -272,33 +295,54 @@ def parse_telethon_channel_messages(
         if post_id <= 0:
             continue
 
-        # Detect any eligible video (regular, vertical, round video_note, video document) in this post/album
+        # Detect all eligible media items (photos & videos within TG_MAX_VIDEO_MB) in ascending msg.id order
+        max_album_items = get_max_media_group_items()
         video_url: Optional[str] = None
         oversized_mb: Optional[float] = None
         selected_kind = ""
+        album_items: list[dict[str, str]] = []
         for m in ordered:
+            m_id = int(getattr(m, "id", 0) or 0)
+            if m_id <= 0:
+                continue
             is_vid, size_bytes, kind = extract_telethon_message_video_info(m)
-            if not is_vid:
+            if is_vid:
+                if size_bytes > max_vid_bytes:
+                    oversized_mb = size_bytes / (1024 * 1024)
+                    logger.info(
+                        "Telethon post @%s/%d: skipping oversized %s (%.1f MB > %.0f MB limit)",
+                        username,
+                        m_id,
+                        kind or "video",
+                        oversized_mb,
+                        max_vid_mb,
+                    )
+                    continue
+                vid_uri = make_telethon_video_url(username, m_id)
+                if video_url is None:
+                    video_url = vid_uri
+                    selected_kind = kind or "video"
+                if len(album_items) < max_album_items:
+                    album_items.append({"type": "video", "url": vid_uri})
                 continue
-            vid_msg_id = int(getattr(m, "id", 0) or 0)
-            if vid_msg_id <= 0:
-                continue
-            if size_bytes > max_vid_bytes:
-                oversized_mb = size_bytes / (1024 * 1024)
-                logger.info(
-                    "Telethon post @%s/%d: skipping oversized %s (%.1f MB > %.0f MB limit)",
-                    username,
-                    vid_msg_id,
-                    kind or "video",
-                    oversized_mb,
-                    max_vid_mb,
-                )
-                continue
-            video_url = make_telethon_video_url(username, vid_msg_id)
-            selected_kind = kind or "video"
-            break
 
-        if video_url:
+            if extract_telethon_message_photo_info(m):
+                if len(album_items) < max_album_items:
+                    album_items.append({"type": "photo", "url": make_telethon_video_url(username, m_id)})
+
+        media_group = album_items if len(album_items) >= 2 else []
+        if media_group:
+            n_photos = sum(1 for item in media_group if item["type"] == "photo")
+            n_videos = sum(1 for item in media_group if item["type"] == "video")
+            logger.info(
+                "Telethon album @%s/%d: lazy media_group collected (%d items: %d photo, %d video)",
+                username,
+                post_id,
+                len(media_group),
+                n_photos,
+                n_videos,
+            )
+        elif video_url:
             logger.info(
                 "Telethon post @%s/%d: lazy video_url set (%s, kind=%s)",
                 username,
@@ -328,6 +372,7 @@ def parse_telethon_channel_messages(
                 publication_date=pub_iso,
                 image_url=None,
                 video_url=video_url,
+                media_group=media_group,
                 country=region_hint,
                 region=region_hint,
             )
@@ -444,6 +489,176 @@ async def fetch_telethon_channels(
 def _create_telethon_temp_mp4() -> Path:
     with tempfile.NamedTemporaryFile(prefix="kgn_telethon_video_", suffix=".mp4", delete=False) as tmp:
         return Path(tmp.name)
+
+
+def _create_telethon_temp_media(media_type: str) -> Path:
+    suffix = ".mp4" if media_type == "video" else ".jpg"
+    prefix = "kgn_telethon_album_vid_" if media_type == "video" else "kgn_telethon_album_img_"
+    with tempfile.NamedTemporaryFile(prefix=prefix, suffix=suffix, delete=False) as tmp:
+        return Path(tmp.name)
+
+
+async def download_telethon_media_group_to_temp(
+    items: list[dict[str, str]],
+    *,
+    max_video_bytes: Optional[int] = None,
+    max_photo_bytes: Optional[int] = None,
+    timeout_sec: float = 120.0,
+) -> tuple[list[dict[str, Any]], str]:
+    """
+    Lazily download a batch of `telethon://<channel>/<msg_id>` album items (photos and/or videos)
+    using ONE shared Telethon client session right before `send_media_group`.
+
+    Returns `(downloaded_items, error_reason)` where each entry in `downloaded_items` is:
+      `{"type": "photo"|"video", "url": str, "path": Path}`
+    The caller MUST delete every `item["path"]` in a `finally:` block.
+    """
+    if not items:
+        return [], "empty_media_group"
+
+    api_id, api_hash, session_string = get_telethon_credentials()
+    if not (api_id and api_hash and session_string):
+        return [], "telethon_credentials_missing"
+
+    eff_max_vid = get_max_telethon_video_bytes() if max_video_bytes is None else max(1, int(max_video_bytes))
+    eff_max_photo = (
+        max(1, int(getattr(config, "MAX_IMAGE_SIZE_BYTES", 10 * 1024 * 1024) or (10 * 1024 * 1024)))
+        if max_photo_bytes is None
+        else max(1, int(max_photo_bytes))
+    )
+    # Telegram Bot API supports photos up to 10 MB
+    eff_max_photo = max(eff_max_photo, 10 * 1024 * 1024)
+
+    parsed_entries: list[tuple[str, str, str, int]] = []
+    ids_by_channel: dict[str, list[int]] = {}
+    for entry in items[: get_max_media_group_items()]:
+        m_type = str(entry.get("type") or "").strip().lower()
+        m_url = str(entry.get("url") or "").strip()
+        if m_type not in ("photo", "video"):
+            continue
+        parsed = parse_telethon_video_url(m_url)
+        if parsed is None:
+            continue
+        uname, mid = parsed
+        parsed_entries.append((m_type, m_url, uname, mid))
+        ids_by_channel.setdefault(uname, [])
+        if mid not in ids_by_channel[uname]:
+            ids_by_channel[uname].append(mid)
+
+    if not parsed_entries:
+        return [], "no_valid_telethon_album_uris"
+
+    try:
+        client = _build_telethon_client(session_string, api_id, api_hash)
+    except Exception as exc:
+        return [], f"telethon_client_init_error:{str(exc)[:120]}"
+
+    downloaded: list[dict[str, Any]] = []
+    try:
+        await asyncio.wait_for(client.connect(), timeout=min(20.0, timeout_sec))
+        if hasattr(client, "is_user_authorized"):
+            authorized = await asyncio.wait_for(client.is_user_authorized(), timeout=15.0)
+            if not authorized:
+                return [], "telethon_session_unauthorized"
+
+        fetched_msgs: dict[tuple[str, int], Any] = {}
+        for uname, msg_ids in ids_by_channel.items():
+            raw_res = await asyncio.wait_for(
+                client.get_messages(uname, ids=msg_ids if len(msg_ids) > 1 else msg_ids[0]),
+                timeout=min(30.0, timeout_sec),
+            )
+            msg_list = raw_res if isinstance(raw_res, list) else ([raw_res] if raw_res is not None else [])
+            for msg in msg_list:
+                if msg is not None and getattr(msg, "id", None) is not None:
+                    fetched_msgs[(uname, int(msg.id))] = msg
+
+        for m_type, m_url, uname, mid in parsed_entries:
+            msg = fetched_msgs.get((uname, mid))
+            if msg is None:
+                logger.warning("Telethon album item @%s/%d not found; skipping item.", uname, mid)
+                continue
+
+            if m_type == "video":
+                is_vid, declared_size, _kind = extract_telethon_message_video_info(msg)
+                if not is_vid:
+                    logger.warning("Telethon album item @%s/%d has no video; skipping item.", uname, mid)
+                    continue
+                if declared_size > eff_max_vid:
+                    logger.warning(
+                        "Telethon album video @%s/%d exceeds limit (%d > %d); skipping item.",
+                        uname,
+                        mid,
+                        declared_size,
+                        eff_max_vid,
+                    )
+                    continue
+                size_cap = eff_max_vid
+            else:
+                if not extract_telethon_message_photo_info(msg):
+                    logger.warning("Telethon album item @%s/%d has no photo; skipping item.", uname, mid)
+                    continue
+                size_cap = eff_max_photo
+
+            tmp_path: Optional[Path] = None
+            try:
+                tmp_path = await asyncio.to_thread(_create_telethon_temp_media, m_type)
+                dl_res = await asyncio.wait_for(
+                    client.download_media(msg, file=str(tmp_path)),
+                    timeout=timeout_sec,
+                )
+                resolved_path = Path(dl_res) if dl_res else tmp_path
+                if resolved_path != tmp_path:
+                    try:
+                        tmp_path.unlink(missing_ok=True)
+                    except Exception:
+                        pass
+                    tmp_path = resolved_path
+
+                if not tmp_path.exists():
+                    logger.warning("Telethon album download missing output for @%s/%d", uname, mid)
+                    continue
+                actual_size = tmp_path.stat().st_size
+                if actual_size <= 0 or actual_size > size_cap:
+                    tmp_path.unlink(missing_ok=True)
+                    logger.warning(
+                        "Telethon album item @%s/%d invalid size (%d bytes, cap=%d); skipping.",
+                        uname,
+                        mid,
+                        actual_size,
+                        size_cap,
+                    )
+                    continue
+
+                downloaded.append({"type": m_type, "url": m_url, "path": tmp_path})
+            except Exception as item_exc:
+                if tmp_path is not None:
+                    tmp_path.unlink(missing_ok=True)
+                flood_secs = _is_flood_wait_error(item_exc)
+                if flood_secs is not None:
+                    return downloaded, f"telethon_flood_wait:{flood_secs}s"
+                logger.warning(
+                    "Telethon album item @%s/%d download error: %s",
+                    uname,
+                    mid,
+                    str(item_exc)[:140],
+                )
+                continue
+
+        if not downloaded:
+            return [], "telethon_album_no_items_downloaded"
+        return downloaded, ""
+    except asyncio.TimeoutError:
+        return downloaded, f"telethon_album_timeout:{timeout_sec}s"
+    except Exception as exc:
+        flood_secs = _is_flood_wait_error(exc)
+        if flood_secs is not None:
+            return downloaded, f"telethon_flood_wait:{flood_secs}s"
+        return downloaded, f"telethon_album_error:{type(exc).__name__}:{str(exc)[:120]}"
+    finally:
+        try:
+            await client.disconnect()
+        except Exception:
+            pass
 
 
 async def download_telethon_video_to_temp(

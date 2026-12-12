@@ -206,7 +206,9 @@ def _mock_publisher(tmp_path: Path) -> tuple[TelegramPublisher, MagicMock]:
 
 def test_batch_pacing_config_and_source_bucket_classification():
     assert config.ENABLE_BATCH_PACING_ENGINE is True
-    assert config.BATCH_TARGET_POSTS == 5
+    assert config.BATCH_TARGET_POSTS == 8
+    assert config.MAX_POSTS_PER_SOURCE_PER_CYCLE == 2
+    assert config.MAX_GLOBAL_POSTS_PER_DAY == 25
     assert config.BATCH_PUBLISH_INTERVAL_SECONDS == 60.0
     assert config.BATCH_REST_COOLDOWN_MINUTES == 15.0
     assert config.BATCH_ALIGN_TO_MINUTE_BOUNDARY is True
@@ -228,16 +230,16 @@ def test_batch_pacing_config_and_source_bucket_classification():
 def test_exact_2_2_1_mix_selection_and_clean_interleaving(monkeypatch):
     monkeypatch.setattr(config, "ENABLE_SOURCE_DOMINANCE_CAP", False)
 
-    tg_items = [_make_art("telegram", i, score=9.0 - i * 0.1) for i in range(6)]
+    tg_items = [_make_art("telegram", i, score=9.0 - i * 0.05) for i in range(9)]
     search_items = [_make_art("search", 20 + i, score=8.8 - i * 0.1) for i in range(5)]
 
     all_cands = tg_items + search_items
     result = select_paced_batch(all_cands)
 
-    assert len(result.selected) == 5
+    assert len(result.selected) == 8
     assert len(result.deferred) == 6
-    # With >= TELEGRAM_SUFFICIENT_CYCLE_MIN (5) Telegram candidates, Telegram fills all 5 slots
-    assert result.bucket_counts == {"telegram": 5, "search": 0}
+    # With >= TELEGRAM_SUFFICIENT_CYCLE_MIN (5) Telegram candidates, Telegram fills all 8 slots
+    assert result.bucket_counts == {"telegram": 8, "search": 0}
 
     # Pre-filter cap preserves Telegram-first ordering alongside search
     pre_sel, _ = select_top_candidates_for_gemini(
@@ -677,12 +679,347 @@ async def test_supabase_batch_cooldown_system_logs_parity():
 async def test_batch_pacing_uses_zero_extra_gemini_calls():
     from processing.gemini_client import GeminiClient
 
+    real_tg_sources = ["Al Jazeera", "Kurdistan24", "Rudaw", "Clash Report", "TRT World"]
     cands = (
-        [_make_art("telegram", i) for i in range(6)]
+        [_make_art("telegram", i, source_name=real_tg_sources[i % len(real_tg_sources)]) for i in range(9)]
         + [_make_art("search", 40 + i) for i in range(4)]
     )
     with patch.object(GeminiClient, "generate_json", new=AsyncMock()) as mock_gemini:
         plan = select_paced_batch(cands)
-        assert len(plan.selected) == 5
-        assert plan.bucket_counts == {"telegram": 5, "search": 0}
+        assert len(plan.selected) == 8
+        assert plan.bucket_counts == {"telegram": 8, "search": 0}
         assert mock_gemini.await_count == 0
+
+
+# ═══════════════════════════════════════════════════════════════════════
+# 7. Round-Robin Per-Channel Diversity, Breaking Fast-Lane Cap & 8/25 Throughput
+# ═══════════════════════════════════════════════════════════════════════
+
+
+def test_round_robin_channel_diversity_blocks_channel_a_monopoly(monkeypatch):
+    """
+    Given 10 qualifying candidates from Channel A and 2 each from Channels B, C, D, E,
+    the 8-post cycle selects a diverse mix across all 5 channels with at most 2 from Channel A.
+    """
+    monkeypatch.setattr(config, "ENABLE_SOURCE_DOMINANCE_CAP", False)
+    from core.balancer import get_article_source_key
+
+    channel_a = [
+        _make_art(
+            "telegram",
+            i,
+            title=f"Baghdad air defense command intercepts hostile drone wave #{i} over Iraq",
+            source_name="Al Jazeera",
+            score=9.4 - i * 0.02,
+            category="military_conflict",
+            region="middle_east",
+        )
+        for i in range(10)
+    ]
+    for i, art in enumerate(channel_a):
+        art.original_url = f"https://t.me/AjaNews/{5000 + i}"
+        art.canonical_url = art.original_url
+
+    other_specs = [
+        (
+            "Clash Report",
+            "clashreport",
+            "middle_east",
+            "military_conflict",
+            [
+                "Damascus military radar installation struck in overnight Syrian airstrike",
+                "Beirut southern suburbs report heavy artillery exchange along Lebanon border",
+            ],
+        ),
+        (
+            "Kurdistan24",
+            "Kurdistan24news",
+            "South Kurdistan",
+            "kurdistan",
+            [
+                "Erbil and Baghdad finalize joint Peshmerga brigade deployment in Kirkuk",
+                "Sulaymaniyah counterterrorism forces secure eastern Kurdistan border pass",
+            ],
+        ),
+        (
+            "Rudaw",
+            "RudawArabic",
+            "South Kurdistan",
+            "kurdistan",
+            [
+                "KRG parliament session in Erbil approves border security coordination pact",
+                "Duhok security command deploys additional checkpoints along northern frontier",
+            ],
+        ),
+        (
+            "TRT World",
+            "TRTWorld",
+            "middle_east",
+            "politics_world",
+            [
+                "Ankara hosts regional Middle East foreign ministers for Syria ceasefire talks",
+                "Tehran and Riyadh envoys hold bilateral Gulf maritime security consultations",
+            ],
+        ),
+    ]
+    other_channels: list[Article] = []
+    idx_counter = 10
+    for src_name, uname, reg, cat, titles in other_specs:
+        for k, custom_title in enumerate(titles):
+            art = _make_art(
+                "telegram",
+                idx_counter,
+                title=custom_title,
+                source_name=src_name,
+                score=8.5 - k * 0.1,
+                category=cat,
+                region=reg,
+            )
+            art.original_url = f"https://t.me/{uname}/{6000 + idx_counter}"
+            art.canonical_url = art.original_url
+            other_channels.append(art)
+            idx_counter += 1
+
+    plan = select_paced_batch(channel_a + other_channels)
+    assert len(plan.selected) == 8  # Up to 8 articles selected per cycle
+
+    counts_by_source: dict[str, int] = {}
+    for art in plan.selected:
+        key = get_article_source_key(art)
+        counts_by_source[key] = counts_by_source.get(key, 0) + 1
+
+    # Channel A ("aljazeera") is strictly capped at MAX_POSTS_PER_SOURCE_PER_CYCLE (2)
+    assert counts_by_source.get("aljazeera", 0) <= 2
+    assert all(c <= config.MAX_POSTS_PER_SOURCE_PER_CYCLE for c in counts_by_source.values())
+    # All 5 channels (A, B, C, D, E) received at least 1 slot in Round 1
+    assert set(counts_by_source.keys()) == {"aljazeera", "clashreport", "kurdistan24", "rudaw", "trtworld"}
+
+
+def test_breaking_fast_lane_priority_preserved_while_respecting_per_source_cap(monkeypatch):
+    """
+    Fast-lane (`score >= 9.5`) emergencies from Channel A sort to the front of the batch,
+    yet Channel A still cannot exceed `MAX_POSTS_PER_SOURCE_PER_CYCLE = 2` when other channels qualify.
+    """
+    monkeypatch.setattr(config, "ENABLE_SOURCE_DOMINANCE_CAP", False)
+    from core.balancer import get_article_source_key
+    from core.engine import is_breaking_fast_lane_article, sort_batch_with_breaking_fast_lane
+
+    # Channel A floods 6 breaking fast-lane items (9.95 down to 9.55)
+    flood_fast_a: list[Article] = []
+    for i in range(6):
+        art = _make_art(
+            "telegram",
+            i,
+            title=f"Urgent ballistic missile barrage #{i} targets military airbase in Syria",
+            source_name="Clash Report",
+            score=9.95 - i * 0.07,
+            is_breaking=True,
+            category="military_conflict",
+            region="middle_east",
+        )
+        art.original_url = f"https://t.me/clashreport/{7000 + i}"
+        art.canonical_url = art.original_url
+        flood_fast_a.append(art)
+
+    # Channels B, C, D, E each have 2 qualifying stories (Channel B also has 1 fast-lane 9.7 story)
+    others: list[Article] = []
+    specs = [
+        (
+            "Al Jazeera",
+            "AjaNews",
+            [
+                (9.7, "Explosion rocks southern Beirut military depot during Lebanon strike"),
+                (8.6, "Amman hosts Jordan and Iraq border defense ministers"),
+            ],
+            "middle_east",
+            "military_conflict",
+        ),
+        (
+            "Kurdistan24",
+            "Kurdistan24news",
+            [
+                (8.8, "Peshmerga air defense intercepts armed drone near Erbil airport"),
+                (8.4, "Kirkuk joint operations room expands security patrols"),
+            ],
+            "South Kurdistan",
+            "kurdistan",
+        ),
+        (
+            "Rudaw",
+            "RudawArabic",
+            [
+                (8.7, "Erbil and Baghdad delegations sign federal security protocol"),
+                (8.3, "Sulaymaniyah security directorate announces border readiness"),
+            ],
+            "South Kurdistan",
+            "kurdistan",
+        ),
+        (
+            "Shafaq News",
+            "shafaaqnews",
+            [
+                (8.5, "Iraqi defense ministry deploys armored brigade along Syrian border"),
+                (8.2, "Duhok frontier command coordinates joint surveillance posts"),
+            ],
+            "South Kurdistan",
+            "kurdistan",
+        ),
+    ]
+    seq = 10
+    for src_name, uname, scored_titles, reg, cat in specs:
+        for sc, custom_title in scored_titles:
+            art = _make_art(
+                "telegram",
+                seq,
+                title=custom_title,
+                source_name=src_name,
+                score=sc,
+                is_breaking=(sc >= 9.5),
+                category=cat,
+                region=reg,
+            )
+            art.original_url = f"https://t.me/{uname}/{7100 + seq}"
+            art.canonical_url = art.original_url
+            others.append(art)
+            seq += 1
+
+    plan = select_paced_batch(flood_fast_a + others)
+    assert len(plan.selected) == 8
+
+    counts_by_source: dict[str, int] = {}
+    for art in plan.selected:
+        k = get_article_source_key(art)
+        counts_by_source[k] = counts_by_source.get(k, 0) + 1
+
+    # Clash Report capped at 2 despite having 6 score>=9.5 items!
+    assert counts_by_source["clashreport"] == 2
+    assert all(cnt <= 2 for cnt in counts_by_source.values())
+
+    paced_order = sort_batch_with_breaking_fast_lane(plan.selected)
+    # All 3 selected fast-lane items (2 Clash Report + 1 Al Jazeera) are at the front, interleaved A -> B -> A!
+    assert all(is_breaking_fast_lane_article(a) for a in paced_order[:3])
+    assert [get_article_source_key(a) for a in paced_order[:3]] == [
+        "clashreport",
+        "aljazeera",
+        "clashreport",
+    ]
+
+
+def test_per_source_cap_relaxes_only_when_no_other_channel_can_fill_slots(monkeypatch):
+    """When only 1-2 channels have qualifying stories, relax per-source cap so remaining slots fill."""
+    monkeypatch.setattr(config, "ENABLE_SOURCE_DOMINANCE_CAP", False)
+
+    only_a = []
+    for i in range(5):
+        art = _make_art("telegram", i, source_name="Al Jazeera", score=9.0 - i * 0.1)
+        art.original_url = f"https://t.me/AjaNews/{8000 + i}"
+        art.canonical_url = art.original_url
+        only_a.append(art)
+
+    only_b = _make_art("telegram", 9, source_name="TRT World", score=8.7)
+    only_b.original_url = "https://t.me/TRTWorld/8099"
+    only_b.canonical_url = only_b.original_url
+
+    plan = select_paced_batch(only_a + [only_b], target_posts=8)
+    # All 6 available unique stories are selected because no other channel could fill slots 4..8
+    assert len(plan.selected) == 6
+
+
+@pytest.mark.asyncio
+async def test_8_articles_per_cycle_and_25_global_articles_per_24h(tmp_path, monkeypatch):
+    """Prove up to 8 articles can publish in one cycle and up to 25 global articles are admitted per 24h."""
+    from core.balancer import can_admit_global_post, clear_global_selection_reservations
+
+    clear_global_selection_reservations()
+    assert config.BATCH_TARGET_POSTS == 8
+    assert config.MAX_GLOBAL_POSTS_PER_DAY == 25
+    assert config.MAX_POSTS_PER_SOURCE_PER_CYCLE == 2
+
+    # 1) 8 distinct channels -> full 8-post cycle selected & published end-to-end
+    monkeypatch.setattr(config, "BATCH_PUBLISH_INTERVAL_SECONDS", 0.0)
+    monkeypatch.setattr(config, "BATCH_REST_COOLDOWN_MINUTES", 0.0)
+    monkeypatch.setattr(config, "BATCH_ALIGN_TO_MINUTE_BOUNDARY", False)
+
+    eight_channels = [
+        ("Al Jazeera", "AjaNews", "middle_east", "military_conflict"),
+        ("Kurdistan24", "Kurdistan24news", "South Kurdistan", "kurdistan"),
+        ("Rudaw", "RudawArabic", "South Kurdistan", "kurdistan"),
+        ("Shafaq News", "shafaaqnews", "South Kurdistan", "kurdistan"),
+        ("NRT", "nrttvofficial", "South Kurdistan", "kurdistan"),
+        ("Clash Report", "clashreport", "middle_east", "military_conflict"),
+        ("TRT World", "TRTWorld", "middle_east", "politics_world"),
+        ("Iran International", "IranintlTV", "middle_east", "politics_world"),
+    ]
+    cands_8: list[Article] = []
+    for idx, (sname, uname, reg, cat) in enumerate(eight_channels):
+        art = _make_art("telegram", idx, source_name=sname, score=9.0 - idx * 0.05, category=cat, region=reg)
+        art.original_url = f"https://t.me/{uname}/{9200 + idx}"
+        art.canonical_url = art.original_url
+        cands_8.append(art)
+
+    plan_8 = select_paced_batch(cands_8)
+    assert len(plan_8.selected) == 8
+
+    # 2) Up to 25 global articles per 24h admitted (and 26th blocked by daily_global_cap_reached)
+    db = Database(str(tmp_path / "global_25.db"))
+    await db.connect()
+    try:
+        now_iso = datetime.now(timezone.utc).isoformat()
+        # Seed 230 Middle East published posts in last 24h so 90/10 ratio (>= 225 ME for 25 Global) is satisfied
+        for j in range(1, 231):
+            me = Article(
+                original_url=f"https://t.me/AjaNews/{10000 + j}",
+                canonical_url=f"https://t.me/AjaNews/{10000 + j}",
+                original_title=f"Middle East regional update {j}",
+                source_name="Al Jazeera",
+                category="military_conflict",
+                region="middle_east",
+                status=ArticleStatus.PUBLISHED,
+                published_at=now_iso,
+            )
+            aid = await db.insert_article(me)
+            await db.update_article_status(aid, ArticleStatus.PUBLISHED, published_at=now_iso, telegram_message_id=10000 + j)
+
+        # Admit and publish 25 global articles across 25 batches in the 24h window
+        for g_idx in range(1, 26):
+            assert can_admit_global_post(published_global_24h=g_idx - 1, total_published_24h=230 + g_idx - 1) is True
+            g_url = f"https://t.me/BellumActaNews/{20000 + g_idx}"
+            res = await db.reserve_global_slot(
+                canonical_url=g_url,
+                owner_token="worker:test25",
+                batch_id=f"batch-{g_idx}",
+            )
+            assert res["admitted"] is True, f"Global post #{g_idx}/25 should be admitted, got {res}"
+            g_art = Article(
+                original_url=g_url,
+                canonical_url=g_url,
+                original_title=f"Global geopolitical flashpoint {g_idx}",
+                source_name="Bellum Acta",
+                category="military_conflict",
+                region="global",
+                status=ArticleStatus.DISCOVERED,
+            )
+            gid = await db.insert_article(g_art)
+            fin = await db.finalize_global_publication(
+                reservation_id=res["reservation_id"],
+                owner_token="worker:test25",
+                article_id=gid,
+                telegram_message_id=20000 + g_idx,
+                published_at=now_iso,
+            )
+            assert fin["ok"] is True
+
+        g_count_24h, _ = await db.get_published_counts_last_24h()
+        assert g_count_24h == 25
+
+        # 26th global post in 24h is rejected by daily_global_cap_reached
+        assert can_admit_global_post(published_global_24h=25, total_published_24h=300) is False
+        res_26 = await db.reserve_global_slot(
+            canonical_url="https://t.me/disclosetv/20026",
+            owner_token="worker:test25",
+            batch_id="batch-26",
+        )
+        assert res_26["admitted"] is False
+        assert res_26["reason"] == "daily_global_cap_reached"
+    finally:
+        await db.close()

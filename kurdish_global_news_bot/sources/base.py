@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import logging
 from abc import ABC, abstractmethod
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Optional
 
 from storage.models import Article
@@ -27,6 +27,7 @@ class RawArticle:
     publication_date: Optional[str] = None
     image_url: Optional[str] = ""
     video_url: Optional[str] = None
+    media_group: list[dict[str, str]] = field(default_factory=list)
     country: str = ""
     region: str = ""
 

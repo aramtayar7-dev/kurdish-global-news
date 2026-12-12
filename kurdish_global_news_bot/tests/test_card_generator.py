@@ -481,9 +481,9 @@ class TestNewsCardGenerator:
         assert "workflow_dispatch:" in workflow_text
         assert "schedule:" not in workflow_text
         assert "cron:" not in workflow_text
-        assert "BATCH_TARGET_POSTS: '5'" in workflow_text
-        assert "BATCH_PUBLISH_LIMIT: '5'" in workflow_text
-        assert "MAX_NORMAL_POSTS_PER_CYCLE: '5'" in workflow_text
+        assert "BATCH_TARGET_POSTS: '8'" in workflow_text
+        assert "BATCH_PUBLISH_LIMIT: '8'" in workflow_text
+        assert "MAX_NORMAL_POSTS_PER_CYCLE: '8'" in workflow_text
 
     def test_headline_only_matching_and_afghanistan_dateline_isolation(self):
         generator = NewsCardGenerator()
