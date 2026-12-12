@@ -111,6 +111,15 @@ MIN_GLOBAL_RELEVANCE_SCORE: int = _int(os.getenv("MIN_GLOBAL_RELEVANCE_SCORE"), 
 ENABLE_IMAGES: bool = _bool(os.getenv("ENABLE_IMAGES"), True)
 # Allow videos/images carrying channel watermarks or corner logos without rejecting them
 ALLOW_WATERMARKED_MEDIA: bool = _bool(os.getenv("ALLOW_WATERMARKED_MEDIA"), True)
+# Subtle corner watermark branding on uploaded videos (fast ultrafast/crf26/copy-audio with safe fallback)
+BRAND_VIDEO_WATERMARK: bool = _bool(os.getenv("BRAND_VIDEO_WATERMARK"), True)
+BRAND_WATERMARK_TEXT: str = (
+    os.getenv("BRAND_WATERMARK_TEXT", "@KurdishGlobalNews").strip() or "@KurdishGlobalNews"
+)
+# One-line "📌 بۆچی گرنگە:" context threshold for high-importance news (0 extra API calls)
+WHY_IT_MATTERS_MIN_SCORE: float = _float(os.getenv("WHY_IT_MATTERS_MIN_SCORE"), 8.5)
+# Breaking Fast-Lane threshold: sort >= 9.5 / CRITICAL to front of batch with 0s pacing delay
+BREAKING_FAST_LANE_MIN_SCORE: float = _float(os.getenv("BREAKING_FAST_LANE_MIN_SCORE"), 9.5)
 # Minimum substantive characters required when replacing a bare speaker-stub Telegram headline (e.g. "Netanyahu:")
 TELEGRAM_MIN_HEADLINE_BODY_CHARS: int = max(15, _int(os.getenv("TELEGRAM_MIN_HEADLINE_BODY_CHARS"), 25))
 # Hard Telegram Bot API character limit for photo/video captions

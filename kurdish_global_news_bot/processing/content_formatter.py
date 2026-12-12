@@ -2524,18 +2524,51 @@ class ContentFormatter:
         footer = "\n".join(footer_parts)
 
         msg_limit = int(getattr(config, "TELEGRAM_MESSAGE_MAX_CHARS", 4096))
+        why_line = self._format_why_it_matters_block(article)
+        why_suffix = f"\n\n{why_line}" if why_line else ""
         if summary and not _is_duplicate_summary(clean_title, summary):
             full_body = strip_leading_breaking_prefix(sanitize_neutral_sorani_text(summary))
             if full_body and not _is_duplicate_summary(clean_title, full_body):
-                candidate = f"{header}\n\n{self._escape_html(full_body)}\n{footer}"
+                escaped_body = self._escape_html(full_body)
+                candidate = f"{header}\n\n{escaped_body}{why_suffix}\n{footer}"
                 if len(candidate) <= msg_limit:
                     return candidate
-                max_body = max(200, msg_limit - len(header) - len(footer) - 8)
+                if why_suffix:
+                    candidate_no_why = f"{header}\n\n{escaped_body}\n{footer}"
+                    if len(candidate_no_why) <= msg_limit:
+                        return candidate_no_why
+                max_body = max(200, msg_limit - len(header) - len(footer) - len(why_suffix) - 8)
                 trimmed = sanitize_neutral_sorani_text(self._truncate_summary(full_body, max_len=max_body))
                 if trimmed and not _is_duplicate_summary(clean_title, trimmed):
+                    with_why = f"{header}\n\n{self._escape_html(trimmed)}{why_suffix}\n{footer}"
+                    if len(with_why) <= msg_limit:
+                        return with_why
                     return f"{header}\n\n{self._escape_html(trimmed)}\n{footer}"
 
+        if why_suffix:
+            minimal_with_why = f"{header}{why_suffix}\n{footer}"
+            if len(minimal_with_why) <= msg_limit:
+                return minimal_with_why
         return f"{header}\n{footer}"
+
+    def _format_why_it_matters_block(self, article: Article) -> str:
+        """
+        Format the optional one-line Sorani context `📌 بۆچی گرنگە: ...` strictly when
+        `article.importance_score >= WHY_IT_MATTERS_MIN_SCORE` and `why_it_matters` is non-empty valid Sorani.
+        """
+        raw_why = str(getattr(article, "why_it_matters", "") or "").strip()
+        if not raw_why:
+            return ""
+        min_score = float(getattr(config, "WHY_IT_MATTERS_MIN_SCORE", 8.5))
+        score = float(getattr(article, "importance_score", 0.0) or 0.0)
+        if score < min_score:
+            return ""
+        from processing.translator import sanitize_why_it_matters
+
+        clean_why = sanitize_why_it_matters(raw_why)
+        if not clean_why:
+            return ""
+        return f"📌 بۆچی گرنگە: {self._escape_html(clean_why)}"
 
     def format_caption(
         self,
@@ -2546,6 +2579,7 @@ class ContentFormatter:
         Format a photo/video caption guaranteed to fit within Telegram's 1,024-character limit:
         - Prepends up to 3 unique country/region flag emojis when detected (category emoji fallback).
         - Preserves full multi-paragraph body text with `\\n\\n` spacing whenever it fits within 1,024 chars.
+        - Appends `📌 بۆچی گرنگە: ...` below the body for `score >= WHY_IT_MATTERS_MIN_SCORE` when it fits cleanly.
         - Trims cleanly at a full sentence boundary ONLY when the full caption exceeds 1,024 chars.
         """
         from core.importance_ranker import is_genuine_kurdistan_event, is_politics_or_war
@@ -2566,6 +2600,8 @@ class ContentFormatter:
             clean_summary=summary,
         )
         header = self._build_header(clean_title, article, fallback_emoji=emoji, flags=flags)
+        why_line = self._format_why_it_matters_block(article)
+        why_suffix = f"\n\n{why_line}" if why_line else ""
 
         footer_parts = [
             "\n━━━━━━━━━━━━━━━",
@@ -2585,24 +2621,34 @@ class ContentFormatter:
                 footer_parts.append(f'🔗 <a href="{safe_url}">سەرچاوە</a>')
         footer = "\n".join(footer_parts)
 
-        if not summary or _is_duplicate_summary(clean_title, summary):
+        def _minimal_caption() -> str:
+            if why_suffix:
+                cap_with_why = f"{header}{why_suffix}\n{footer}"
+                if len(cap_with_why) <= caption_limit:
+                    return cap_with_why
             caption = f"{header}\n{footer}"
             if len(caption) <= caption_limit:
                 return caption
             safe_head = self._truncate_summary(clean_title, max_len=max(120, caption_limit - len(footer) - 64))
             return f"{self._build_header(safe_head, article, fallback_emoji=emoji, flags=flags)}\n{footer}"[:caption_limit]
+
+        if not summary or _is_duplicate_summary(clean_title, summary):
+            return _minimal_caption()
 
         # Preserve full multi-paragraph summary whenever it fits cleanly within Telegram's 1,024-char limit
         full_summary = strip_leading_breaking_prefix(sanitize_neutral_sorani_text(summary))
         if not full_summary or _is_duplicate_summary(clean_title, full_summary):
-            caption = f"{header}\n{footer}"
-            if len(caption) <= caption_limit:
-                return caption
-            safe_head = self._truncate_summary(clean_title, max_len=max(120, caption_limit - len(footer) - 64))
-            return f"{self._build_header(safe_head, article, fallback_emoji=emoji, flags=flags)}\n{footer}"[:caption_limit]
+            return _minimal_caption()
 
-        full_result = f"{header}\n\n{self._escape_html(full_summary)}\n{footer}"
+        escaped_full = self._escape_html(full_summary)
+        if why_suffix:
+            full_with_why = f"{header}\n\n{escaped_full}{why_suffix}\n{footer}"
+            if len(full_with_why) <= caption_limit:
+                return full_with_why
+
+        full_result = f"{header}\n\n{escaped_full}\n{footer}"
         if len(full_result) <= caption_limit:
+            # Full body fits, adding why_it_matters would overflow 1,024 -> omit why_it_matters cleanly
             return full_result
 
         # Only trim when the full caption genuinely exceeds 1,024 characters (always at a full sentence boundary)
@@ -2613,11 +2659,7 @@ class ContentFormatter:
             self._truncate_summary(full_summary, max_len=max_summary_budget)
         )
         if not candidate_summary or _is_duplicate_summary(clean_title, candidate_summary):
-            caption = f"{header}\n{footer}"
-            if len(caption) <= caption_limit:
-                return caption
-            safe_head = self._truncate_summary(clean_title, max_len=max(120, caption_limit - len(footer) - 64))
-            return f"{self._build_header(safe_head, article, fallback_emoji=emoji, flags=flags)}\n{footer}"[:caption_limit]
+            return _minimal_caption()
 
         escaped_summary = self._escape_html(candidate_summary)
         result = f"{header}\n\n{escaped_summary}\n{footer}"
@@ -2640,6 +2682,12 @@ class ContentFormatter:
             if len(minimal) <= caption_limit:
                 return minimal
             return f"<b>{self._escape_html(clean_title[:200])}</b>\n{footer}"[:caption_limit]
+
+        # Append optional why_it_matters ONLY if it fits cleanly within the remaining 1,024-char budget
+        if why_suffix:
+            result_with_why = f"{header}\n\n{escaped_summary}{why_suffix}\n{footer}"
+            if len(result_with_why) <= caption_limit:
+                return result_with_why
 
         return result
 

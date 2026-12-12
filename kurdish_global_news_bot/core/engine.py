@@ -64,12 +64,46 @@ from monitoring.watchdog import AdminWatchdog, WatchdogCycleMetrics, redact_secr
 import config
 from config import (
     ENABLE_DDG, ENABLE_RSS, ENABLE_GDELT, ENABLE_TELEGRAM, CHANNEL_HANDLE,
-    MAX_CONCURRENT_SOURCES, ArticleStatus, BACKUP_INTERVAL_HOURS,
+    MAX_CONCURRENT_SOURCES, ArticleStatus, Priority, BACKUP_INTERVAL_HOURS,
     MAX_ARTICLE_AGE_MINUTES, BATCH_PUBLISH_LIMIT, MAX_GEMINI_CANDIDATES_PER_CYCLE,
     DEDUP_HISTORY_HOURS,
 )
 
 logger = logging.getLogger("core.engine")
+
+
+def is_breaking_fast_lane_article(article: Article) -> bool:
+    """
+    Return True when an article qualifies for the Breaking Fast-Lane:
+    `importance_score >= BREAKING_FAST_LANE_MIN_SCORE` (default 9.5) OR
+    `priority == Priority.CRITICAL`.
+    """
+    min_score = float(getattr(config, "BREAKING_FAST_LANE_MIN_SCORE", 9.5))
+    try:
+        score = float(getattr(article, "importance_score", 0.0) or 0.0)
+    except (TypeError, ValueError):
+        score = 0.0
+    prio = str(getattr(article, "priority", "") or "").strip().upper()
+    return bool(score >= min_score or prio == Priority.CRITICAL)
+
+
+def sort_batch_with_breaking_fast_lane(articles: list[Article]) -> list[Article]:
+    """
+    Stably sort qualifying Breaking Fast-Lane articles (`score >= 9.5` or `CRITICAL`)
+    to the front of the publishing batch (highest score first), preserving the
+    existing relative pacing/interleaving order of all remaining normal articles.
+    """
+    if len(articles) <= 1:
+        return list(articles)
+    fast_lane = [a for a in articles if is_breaking_fast_lane_article(a)]
+    normal = [a for a in articles if not is_breaking_fast_lane_article(a)]
+    fast_lane.sort(
+        key=lambda a: (
+            -float(getattr(a, "importance_score", 0.0) or 0.0),
+            0 if str(getattr(a, "priority", "") or "").strip().upper() == Priority.CRITICAL else 1,
+        )
+    )
+    return fast_lane + normal
 
 
 def compute_next_post_delay(
@@ -411,6 +445,87 @@ class NewsEngine:
                 pass
             try:
                 await self._db.backup()
+            except Exception:
+                pass
+            await self._db.close()
+
+    async def run_morning_briefing(self, force: bool = False) -> bool:
+        """
+        Execute the 8:30 AM Erbil Morning Briefing + Market Snapshot:
+          1. Check per-day idempotency lock in `bot_state` (`morning_briefing_last_date`) unless force=True
+          2. Fetch top 5 highest-scoring published stories from the last 12 hours + lightweight market snapshot
+          3. Format & publish one crisp Sorani post (`☀️ پوختەی بەیانیان — @KurdishGlobalNews`)
+          4. Persist today's Kurdistan date in `bot_state` and clean up cleanly.
+        """
+        from core.morning_briefing import (
+            MORNING_BRIEFING_STATE_KEY,
+            fetch_market_snapshot,
+            fetch_top_overnight_stories,
+            format_morning_briefing,
+        )
+
+        logger.info("╔══════════════════════════════════════════╗")
+        logger.info("║  Kurdish Global News — Morning Briefing  ║")
+        logger.info("╚══════════════════════════════════════════╝")
+
+        await self._db.connect()
+        if getattr(self._db, "conn", None) is not None:
+            await run_migrations(self._db.conn)
+
+        try:
+            briefing_date = get_kurdistan_date_str()
+            if not force and hasattr(self._db, "get_bot_state"):
+                last_sent = await self._db.get_bot_state(MORNING_BRIEFING_STATE_KEY, default="")
+                if str(last_sent or "").strip() == briefing_date:
+                    logger.info(
+                        "SKIPPED: Morning briefing for %s already published (pass --force to re-publish).",
+                        briefing_date,
+                    )
+                    return False
+
+            stories, snapshot = await asyncio.gather(
+                fetch_top_overnight_stories(self._db, hours=12.0, limit=5),
+                fetch_market_snapshot(timeout_sec=5.0),
+            )
+            if not stories and not snapshot.has_any:
+                logger.info("SKIPPED: Morning briefing has no overnight stories and no market quotes.")
+                return False
+
+            result = format_morning_briefing(
+                stories,
+                snapshot,
+                date_str=briefing_date,
+                channel_handle=CHANNEL_HANDLE,
+                channel_id=str(getattr(config, "TELEGRAM_CHANNEL_ID", "") or ""),
+            )
+
+            await self._publisher.initialize()
+            channel_ok = await self._publisher.test_connection()
+            if not channel_ok:
+                raise RuntimeError("Telegram channel not accessible.")
+
+            msg_id = await self._publisher.publish_morning_briefing(result.briefing_text)
+            if msg_id is None:
+                logger.error("Morning briefing publishing returned no Telegram message_id.")
+                return False
+
+            if hasattr(self._db, "set_bot_state"):
+                try:
+                    await self._db.set_bot_state(MORNING_BRIEFING_STATE_KEY, briefing_date)
+                except Exception as exc:
+                    logger.debug("Failed persisting morning_briefing_last_date: %s", exc)
+
+            logger.info(
+                "Morning briefing published cleanly for %s (%d stories, market_quotes=%d, msg_id=%d).",
+                briefing_date,
+                result.story_count,
+                len(snapshot.format_lines()),
+                msg_id,
+            )
+            return True
+        finally:
+            try:
+                await self._publisher.cleanup()
             except Exception:
                 pass
             await self._db.close()
@@ -1177,29 +1292,42 @@ class NewsEngine:
                 counts["expired"] += await self._db.trim_queue(max(config.MAX_QUEUE_SIZE, target_posts))
                 return counts
 
-            # 5. Publish sequentially 1 post per minute (no sleep before 1st or after final post in single-run)
+            # 5. Breaking Fast-Lane + Sequential Pacing:
+            # Sort score >= BREAKING_FAST_LANE_MIN_SCORE (9.5) / CRITICAL to front with 0s pacing delay.
+            prepared_batch = sort_batch_with_breaking_fast_lane(prepared_batch)
             interval_sec = float(getattr(config, "BATCH_PUBLISH_INTERVAL_SECONDS", 60.0))
             align_minute = bool(getattr(config, "BATCH_ALIGN_TO_MINUTE_BOUNDARY", True))
             prev_post_dt: Optional[datetime] = None
 
             for idx, art in enumerate(prepared_batch):
                 if idx > 0 and prev_post_dt is not None:
-                    wait_sec = compute_next_post_delay(
-                        self._utc_now(),
-                        prev_post_dt,
-                        interval_seconds=interval_sec,
-                        align_to_minute=align_minute,
-                    )
-                    if wait_sec > 0:
+                    if is_breaking_fast_lane_article(art):
                         logger.info(
-                            "[BATCH PACING] Waiting %.1fs before post %d/%d (%s | bucket=%s)...",
-                            wait_sec,
+                            "[BREAKING FAST-LANE] Skipping pacing delay (0s) before post %d/%d "
+                            "(score=%.1f, priority=%s, source=%s)...",
                             idx + 1,
                             len(prepared_batch),
+                            float(getattr(art, "importance_score", 0.0) or 0.0),
+                            getattr(art, "priority", ""),
                             (art.source_name or "")[:30],
-                            get_source_bucket(art),
                         )
-                        await self._sleep_with_global_lease_renewal(wait_sec, prepared_batch[idx:])
+                    else:
+                        wait_sec = compute_next_post_delay(
+                            self._utc_now(),
+                            prev_post_dt,
+                            interval_seconds=interval_sec,
+                            align_to_minute=align_minute,
+                        )
+                        if wait_sec > 0:
+                            logger.info(
+                                "[BATCH PACING] Waiting %.1fs before post %d/%d (%s | bucket=%s)...",
+                                wait_sec,
+                                idx + 1,
+                                len(prepared_batch),
+                                (art.source_name or "")[:30],
+                                get_source_bucket(art),
+                            )
+                            await self._sleep_with_global_lease_renewal(wait_sec, prepared_batch[idx:])
 
                 post_start_dt = self._utc_now()
                 try:
@@ -1587,15 +1715,25 @@ class NewsEngine:
                     selected_normals = list(plan.selected)
                     to_queue = list(plan.deferred)
 
+            selected_normals = sort_batch_with_breaking_fast_lane(selected_normals)
             for idx, norm_art in enumerate(selected_normals):
                 if idx > 0 and config.INTRA_CYCLE_POST_DELAY_SECONDS > 0:
-                    logger.info(
-                        "[PACING] Delaying %.0fs before normal post %d/%d...",
-                        config.INTRA_CYCLE_POST_DELAY_SECONDS,
-                        idx + 1,
-                        len(selected_normals),
-                    )
-                    await asyncio.sleep(config.INTRA_CYCLE_POST_DELAY_SECONDS)
+                    if is_breaking_fast_lane_article(norm_art):
+                        logger.info(
+                            "[BREAKING FAST-LANE] Skipping %.0fs intra-cycle delay for post %d/%d (score=%.1f).",
+                            config.INTRA_CYCLE_POST_DELAY_SECONDS,
+                            idx + 1,
+                            len(selected_normals),
+                            float(getattr(norm_art, "importance_score", 0.0) or 0.0),
+                        )
+                    else:
+                        logger.info(
+                            "[PACING] Delaying %.0fs before normal post %d/%d...",
+                            config.INTRA_CYCLE_POST_DELAY_SECONDS,
+                            idx + 1,
+                            len(selected_normals),
+                        )
+                        await asyncio.sleep(config.INTRA_CYCLE_POST_DELAY_SECONDS)
                 self._prepare_global_publish_guard(norm_art)
                 published = await self._pipeline._publish_immediately(norm_art)
                 if published:

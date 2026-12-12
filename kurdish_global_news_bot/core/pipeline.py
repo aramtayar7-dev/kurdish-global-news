@@ -755,12 +755,30 @@ class ArticlePipeline:
                         article.translated_title[:60],
                     )
                 else:
-                    article.translated_title, article.translated_summary = (
-                        await self._translator.translate_article(
-                            title=article.original_title,
-                            summary=article_content,
+                    art_score = float(getattr(article, "importance_score", 0.0) or 0.0)
+                    if art_score >= float(getattr(config, "WHY_IT_MATTERS_MIN_SCORE", 8.5)):
+                        try:
+                            article.translated_title, article.translated_summary = (
+                                await self._translator.translate_article(
+                                    title=article.original_title,
+                                    summary=article_content,
+                                    importance_score=art_score,
+                                )
+                            )
+                        except TypeError:
+                            article.translated_title, article.translated_summary = (
+                                await self._translator.translate_article(
+                                    title=article.original_title,
+                                    summary=article_content,
+                                )
+                            )
+                    else:
+                        article.translated_title, article.translated_summary = (
+                            await self._translator.translate_article(
+                                title=article.original_title,
+                                summary=article_content,
+                            )
                         )
-                    )
 
             title_ok = await self._translator.validate_translation(
                 article.translated_title, article.original_title
@@ -814,6 +832,11 @@ class ArticlePipeline:
                 article.event_entities = tr_ents
             if tr_meta.get("update_type") and not getattr(article, "update_type", ""):
                 article.update_type = str(tr_meta["update_type"])  # type: ignore[attr-defined]
+            tr_why = str(tr_meta.get("why_it_matters", "") or "").strip()
+            if tr_why and float(getattr(article, "importance_score", 0.0) or 0.0) >= float(
+                getattr(config, "WHY_IT_MATTERS_MIN_SCORE", 8.5)
+            ):
+                article.why_it_matters = tr_why
             if article.event_key or article.event_entities:
                 article.named_entities = pack_event_metadata(article.event_key, article.event_entities)
 

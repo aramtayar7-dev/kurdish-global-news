@@ -443,6 +443,244 @@ def build_ffmpeg_watermark_command(
     ]
 
 
+def _escape_ffmpeg_drawtext(text: str) -> str:
+    """Escape special characters for FFmpeg `drawtext` filter expression safely."""
+    escaped = (text or "").replace("\\", "\\\\").replace(":", "\\:").replace("'", "\\'")
+    return escaped.replace("%", "\\%")
+
+
+def build_subtle_watermark_command(
+    input_path: str | Path,
+    output_path: str | Path,
+    *,
+    logo_path: Optional[str | Path] = None,
+    watermark_text: Optional[str] = None,
+    ffmpeg_bin: str = "ffmpeg",
+    corner: str = "top_right",
+    opacity: float = 0.78,
+    logo_size: Optional[int] = None,
+) -> list[str]:
+    """
+    Build a fast, subtle semi-transparent corner watermark FFmpeg command using
+    `-preset ultrafast -crf 26 -c:a copy`:
+      - Prefers the existing channel logo PNG in `assets/` when `logo_path` is provided
+        (applying subtle alpha via `colorchannelmixer=aa=<opacity>` and strict 1:1 `setsar=1`).
+      - Falls back cleanly to semi-transparent text (`@KurdishGlobalNews`) via `drawtext`
+        when no logo PNG is available.
+    """
+    eff_opacity = max(0.25, min(1.0, float(opacity)))
+    norm_corner = (corner or "top_right").strip().lower()
+    if logo_path is not None and Path(logo_path).exists():
+        overlay_coords = _OVERLAY_EXPRESSIONS.get(norm_corner, _OVERLAY_EXPRESSIONS["top_right"])
+        base_norm = "[0:v]scale=trunc(iw*sar/2)*2:trunc(ih/2)*2,setsar=1[base_sq];"
+        logo_square_fit = (
+            f"[1:v]format=rgba,colorchannelmixer=aa={eff_opacity:.2f},setsar=1,"
+            "scale='max(iw,ih)':'max(iw,ih)':force_original_aspect_ratio=decrease,"
+            "pad='max(iw,ih)':'max(iw,ih)':'(ow-iw)/2':'(oh-ih)/2':color=0x00000000,"
+            "setsar=1[logo_sq];"
+        )
+        if logo_size is not None and int(logo_size) > 0:
+            sq = max(32, int(logo_size) - (int(logo_size) % 2))
+            filter_complex = (
+                f"{base_norm}{logo_square_fit}"
+                f"[logo_sq]scale={sq}:{sq}:flags=lanczos,setsar=1[logo];"
+                f"[base_sq][logo]overlay=x={overlay_coords}:format=auto,"
+                "scale=trunc(iw/2)*2:trunc(ih/2)*2,setsar=1[vout]"
+            )
+        else:
+            filter_complex = (
+                f"{base_norm}{logo_square_fit}"
+                "[logo_sq][base_sq]scale2ref=w='max(48,trunc(min(main_w,main_h)*0.11/2)*2)':h='ow'[logo_scaled][base];"
+                "[logo_scaled]setsar=1[logo];"
+                f"[base][logo]overlay=x={overlay_coords}:format=auto,"
+                "scale=trunc(iw/2)*2:trunc(ih/2)*2,setsar=1[vout]"
+            )
+        return [
+            ffmpeg_bin,
+            "-y",
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-i",
+            str(input_path),
+            "-i",
+            str(logo_path),
+            "-filter_complex",
+            filter_complex,
+            "-map",
+            "[vout]",
+            "-map",
+            "0:a?",
+            "-c:v",
+            "libx264",
+            "-preset",
+            "ultrafast",
+            "-crf",
+            "26",
+            "-pix_fmt",
+            "yuv420p",
+            "-movflags",
+            "+faststart",
+            "-c:a",
+            "copy",
+            str(output_path),
+        ]
+
+    # Semi-transparent text fallback (`@KurdishGlobalNews`) in bottom-left or requested corner
+    raw_text = (
+        watermark_text
+        if watermark_text is not None
+        else getattr(config, "BRAND_WATERMARK_TEXT", "@KurdishGlobalNews")
+    ) or "@KurdishGlobalNews"
+    safe_text = _escape_ffmpeg_drawtext(str(raw_text).strip())
+    text_coords = {
+        "top_right": "x=w-tw-24:y=24",
+        "top_left": "x=24:y=24",
+        "bottom_right": "x=w-tw-24:y=h-th-24",
+        "bottom_left": "x=24:y=h-th-24",
+    }.get(norm_corner, "x=24:y=h-th-24")
+    vf = (
+        "scale=trunc(iw*sar/2)*2:trunc(ih/2)*2,setsar=1,"
+        f"drawtext=text='{safe_text}':{text_coords}:"
+        "fontsize=max(18\\,min(28\\,h/30)):"
+        "fontcolor=white@0.65:shadowcolor=black@0.45:shadowx=1:shadowy=1:"
+        "box=1:boxcolor=black@0.25:boxborderw=6"
+    )
+    return [
+        ffmpeg_bin,
+        "-y",
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-i",
+        str(input_path),
+        "-vf",
+        vf,
+        "-map",
+        "0:v:0",
+        "-map",
+        "0:a?",
+        "-c:v",
+        "libx264",
+        "-preset",
+        "ultrafast",
+        "-crf",
+        "26",
+        "-pix_fmt",
+        "yuv420p",
+        "-movflags",
+        "+faststart",
+        "-c:a",
+        "copy",
+        str(output_path),
+    ]
+
+
+async def apply_brand_watermark(
+    input_path: str | Path,
+    *,
+    timeout_sec: float = 45.0,
+    logo_path: Optional[Path] = None,
+    watermark_text: Optional[str] = None,
+    corner: str = "top_right",
+) -> tuple[str, bool]:
+    """
+    Apply subtle semi-transparent KGN corner watermark to a prepared local `.mp4` file
+    using fast FFmpeg encoding (`-preset ultrafast -crf 26 -c:a copy`).
+
+    NEVER drops a video because watermarking failed:
+      - If `BRAND_VIDEO_WATERMARK` is False, returns `(str(input_path), False)`.
+      - If `ffmpeg` is missing, exits non-zero, times out, or produces empty/oversized output,
+        logs a clear `WARNING`, cleans up any partial output, and safely returns `(str(input_path), False)`.
+    """
+    src_path = Path(input_path)
+    if not bool(getattr(config, "BRAND_VIDEO_WATERMARK", True)):
+        return str(src_path), False
+
+    if not src_path.exists() or src_path.stat().st_size <= 0:
+        logger.warning("Subtle video watermark skipped (source missing/empty): %s", src_path)
+        return str(src_path), False
+
+    ffmpeg_bin = shutil.which("ffmpeg")
+    if not ffmpeg_bin:
+        logger.warning(
+            "ffmpeg not found on PATH; uploading original video without watermark (%s).",
+            src_path.name,
+        )
+        return str(src_path), False
+
+    resolved_logo = logo_path if logo_path is not None else resolve_logo_path()
+    output_path: Optional[Path] = None
+    proc: Optional[asyncio.subprocess.Process] = None
+    try:
+        output_path = await asyncio.to_thread(_create_temp_path, "kgn_subtle_wm_", ".mp4")
+        probed_dims = await asyncio.to_thread(_probe_video_display_dimensions, src_path)
+        logo_size = compute_square_logo_size(*probed_dims) if probed_dims else None
+        cmd = build_subtle_watermark_command(
+            input_path=src_path,
+            output_path=output_path,
+            logo_path=resolved_logo,
+            watermark_text=watermark_text,
+            ffmpeg_bin=ffmpeg_bin,
+            corner=corner,
+            logo_size=logo_size,
+        )
+        proc = await asyncio.create_subprocess_exec(
+            *cmd,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+        _, stderr_bytes = await asyncio.wait_for(proc.communicate(), timeout=float(timeout_sec))
+
+        if proc.returncode != 0:
+            err_msg = (stderr_bytes or b"").decode("utf-8", errors="replace").strip()
+            logger.warning(
+                "Subtle video watermark ffmpeg failed (exit=%s); falling back to original video: %s",
+                proc.returncode,
+                err_msg[:200] or "unknown error",
+            )
+            cleanup_video_file(output_path)
+            return str(src_path), False
+
+        if not output_path.exists() or output_path.stat().st_size <= 0:
+            logger.warning(
+                "Subtle video watermark produced empty output; falling back to original video."
+            )
+            cleanup_video_file(output_path)
+            return str(src_path), False
+
+        if output_path.stat().st_size > MAX_TELEGRAM_VIDEO_BYTES:
+            logger.warning(
+                "Subtle watermarked video (%d bytes) exceeds Telegram 48 MB cap; falling back to original video.",
+                output_path.stat().st_size,
+            )
+            cleanup_video_file(output_path)
+            return str(src_path), False
+
+        return str(output_path), True
+
+    except asyncio.TimeoutError:
+        logger.warning(
+            "Subtle video watermark timed out after %ss; falling back to original video.",
+            timeout_sec,
+        )
+        if proc is not None and proc.returncode is None:
+            try:
+                proc.kill()
+                await proc.wait()
+            except Exception:
+                pass
+        cleanup_video_file(output_path)
+        return str(src_path), False
+    except Exception as exc:
+        logger.warning(
+            "Subtle video watermark error (%s); falling back to original video.",
+            str(exc)[:180],
+        )
+        cleanup_video_file(output_path)
+        return str(src_path), False
+
+
 def _guess_video_suffix(video_url: str) -> str:
     """Determine safe temp file extension from video URL."""
     path = urlparse(video_url).path
@@ -624,9 +862,12 @@ async def download_and_brand_video(
             _record_video_fallback("unofficial_third_party_watermark")
             raise WatermarkRejectedError("unofficial_third_party_watermark")
 
+    fallback_to_original = bool(ctx.get("fallback_to_original", False))
+    brand_enabled = bool(getattr(config, "BRAND_VIDEO_WATERMARK", True))
+
     ffmpeg_bin = shutil.which("ffmpeg")
     logo_path = resolve_logo_path()
-    if not is_telethon:
+    if not is_telethon and not fallback_to_original:
         if not ffmpeg_bin:
             _record_video_fallback("ffmpeg_not_found_on_path")
             logger.warning("ffmpeg not found on PATH; skipping video branding and falling back to card.")
@@ -646,12 +887,6 @@ async def download_and_brand_video(
             _record_video_fallback(reason)
             logger.warning("Telethon lazy video download failed (%s): %s", video_url[:90], reason)
             return None
-        if not ffmpeg_bin or logo_path is None:
-            logger.warning(
-                "ffmpeg/logo unavailable for Telethon video (%s); publishing raw downloaded MP4 directly.",
-                video_url[:90],
-            )
-            return str(raw_path)
     else:
         max_bytes = max(1, int(max_download_mb)) * 1024 * 1024
         raw_path = await _download_video_to_temp(
@@ -661,6 +896,51 @@ async def download_and_brand_video(
             if not get_last_video_fallback_info():
                 _record_video_fallback("video_download_failed")
             return None
+
+    # When publisher enables graceful watermark fallback (or for Telethon when ffmpeg/branding is off/missing),
+    # apply subtle fast branding and NEVER drop the downloaded video if ffmpeg fails or is unavailable.
+    if fallback_to_original or (is_telethon and (not brand_enabled or not ffmpeg_bin or logo_path is None)):
+        keep_raw_as_result = False
+        try:
+            placement_corner = "top_right"
+            if eff_check:
+                report = await detect_video_watermarks(raw_path, text_hint=eff_hint)
+                if allow_wm:
+                    if report.occupied_corners:
+                        placement_corner = choose_kgn_corner(report.occupied_corners)
+                else:
+                    if report.has_third_party_repost_marker:
+                        raise WatermarkRejectedError("unofficial_third_party_watermark")
+                    if not eff_official:
+                        if bool(getattr(config, "X_REQUIRE_CLEAN_NO_LOGO_FOR_UNOFFICIAL", True)) and report.has_watermark:
+                            raise WatermarkRejectedError(f"unofficial_third_party_watermark ({report.reason})")
+                    elif report.occupied_corners:
+                        placement_corner = choose_kgn_corner(report.occupied_corners)
+
+            if not brand_enabled:
+                if raw_path.exists() and 0 < raw_path.stat().st_size <= MAX_TELEGRAM_VIDEO_BYTES:
+                    keep_raw_as_result = True
+                    return str(raw_path)
+                _record_video_fallback("raw_video_exceeds_telegram_limit")
+                return None
+
+            final_path, was_branded = await apply_brand_watermark(
+                raw_path,
+                timeout_sec=min(float(timeout_sec), 45.0),
+                logo_path=logo_path,
+                corner=placement_corner,
+            )
+            if was_branded:
+                return final_path
+            # Graceful fallback to original downloaded video
+            if raw_path.exists() and 0 < raw_path.stat().st_size <= MAX_TELEGRAM_VIDEO_BYTES:
+                keep_raw_as_result = True
+                return str(raw_path)
+            _record_video_fallback("raw_video_exceeds_telegram_limit")
+            return None
+        finally:
+            if not keep_raw_as_result:
+                cleanup_video_file(raw_path)
 
     output_path: Optional[Path] = None
     proc: Optional[asyncio.subprocess.Process] = None

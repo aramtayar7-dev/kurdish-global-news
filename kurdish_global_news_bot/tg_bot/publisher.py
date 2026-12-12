@@ -402,6 +402,7 @@ class TelegramPublisher:
                     "is_official_media": bool(is_official or is_verified_tg),
                     "check_watermarks": bool(is_verified_tg or not is_official),
                     "text_hint": text_hint,
+                    "fallback_to_original": True,
                 }
             )
             try:
@@ -1082,6 +1083,38 @@ class TelegramPublisher:
                 card_path.unlink(missing_ok=True)
             except Exception:
                 pass
+
+    async def publish_morning_briefing(
+        self,
+        briefing_text: str,
+        disable_notification: bool = False,
+    ) -> Optional[int]:
+        """Publish the crisp Sorani 8:30 AM Morning Briefing + Market Snapshot post."""
+        if not self._bot:
+            raise RuntimeError("Publisher not initialized. Call initialize() first.")
+        if not briefing_text or not briefing_text.strip():
+            return None
+
+        try:
+            msg = await self._send_with_retry(
+                self._bot.send_message,
+                chat_id=self._channel_id,
+                text=briefing_text[:4096],
+                parse_mode=ParseMode.HTML,
+                link_preview_options=LinkPreviewOptions(is_disabled=True),
+                disable_notification=bool(disable_notification),
+            )
+            if msg:
+                logger.info(
+                    "Published morning briefing: msg_id=%d, silent=%s",
+                    msg.message_id,
+                    bool(disable_notification),
+                )
+                return msg.message_id
+            return None
+        except Exception as e:
+            logger.error("Morning briefing publish error: %s", str(e)[:200])
+            return None
 
     async def _send_with_retry(
         self,
