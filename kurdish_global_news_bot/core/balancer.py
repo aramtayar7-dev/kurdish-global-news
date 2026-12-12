@@ -145,12 +145,12 @@ def can_admit_global_post(
     """
     Enforce 90/10 Middle East vs Global geographic control:
       1. Batch cap: batch_global_selected < MAX_GLOBAL_POSTS_PER_BATCH (1)
-      2. Daily integer cap: (published_global_24h + active_reservations + batch_global_selected + 1) <= MAX_GLOBAL_POSTS_PER_DAY (4)
+      2. Daily integer cap: (published_global_24h + active_reservations + batch_global_selected + 1) <= MAX_GLOBAL_POSTS_PER_DAY (15)
       3. Rolling 24h 90/10 ratio: 10 * projected_global <= projected_total
          (enforced when total_published_24h is provided)
     """
     max_batch_global = int(getattr(config, "MAX_GLOBAL_POSTS_PER_BATCH", 1))
-    max_daily_global = int(getattr(config, "MAX_GLOBAL_POSTS_PER_DAY", 4))
+    max_daily_global = int(getattr(config, "MAX_GLOBAL_POSTS_PER_DAY", 15))
 
     if int(batch_global_selected) >= max_batch_global:
         return False
@@ -686,7 +686,7 @@ class QuotaBalancer:
           1. 2:2:1 Source Mix (`2 telegram + 2 x + 1 search`) when available
           2. 90/10 Middle East vs Global geographic policy:
              - Maximum 1 Global article per 5-post batch (`MAX_GLOBAL_POSTS_PER_BATCH = 1`)
-             - Rolling 24-hour daily Global cap (`MAX_GLOBAL_POSTS_PER_DAY = 4`)
+             - Rolling 24-hour daily Global cap (`MAX_GLOBAL_POSTS_PER_DAY = 15`)
              - Zero Global backfill when limit is reached (Quality > Quantity)
           3. 5-of-8 Southern Kurdistan priority, 7:1 Politics/War limit (max 1 Econ/Cyber
              per batch), and rolling per-source-group dominance cap (strict Tier-3 cap)
@@ -710,7 +710,7 @@ class QuotaBalancer:
                 bucket_counts={"telegram": 0, "search": 0},
                 middle_east_selected=0,
                 global_posts_last_24h=int(global_posts_last_24h or 0),
-                global_remaining_today=max(0, int(getattr(config, "MAX_GLOBAL_POSTS_PER_DAY", 4)) - int(global_posts_last_24h or 0)),
+                global_remaining_today=max(0, int(getattr(config, "MAX_GLOBAL_POSTS_PER_DAY", 15)) - int(global_posts_last_24h or 0)),
                 middle_east_ratio=1.0,
             )
 
@@ -723,7 +723,7 @@ class QuotaBalancer:
         ec_budget = max(0, self.compute_econ_cyber_budget(min(effective_limit, 8), recent_published=recent_published))
 
         # 90/10 Middle East vs Global geographic allowance
-        max_daily_global = int(getattr(config, "MAX_GLOBAL_POSTS_PER_DAY", 4))
+        max_daily_global = int(getattr(config, "MAX_GLOBAL_POSTS_PER_DAY", 15))
         max_batch_global = int(getattr(config, "MAX_GLOBAL_POSTS_PER_BATCH", 1))
         global_24h = int(global_posts_last_24h if global_posts_last_24h is not None else 0)
         in_flight_global = (

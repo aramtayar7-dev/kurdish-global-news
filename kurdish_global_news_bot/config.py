@@ -499,8 +499,8 @@ DISABLED_EDITORIAL_CATEGORIES: set[str] = {
 # 90/10 Middle East vs Global geographic distribution
 MIDDLE_EAST_TARGET_RATIO: float = _float(os.getenv("MIDDLE_EAST_TARGET_RATIO"), 0.90)
 GLOBAL_MAX_RATIO: float = _float(os.getenv("GLOBAL_MAX_RATIO"), 0.10)
-# Hard safety maximum of 4 Global posts per rolling 24 hours (strictly clamped <= 4)
-MAX_GLOBAL_POSTS_PER_DAY: int = max(0, min(4, _int(os.getenv("MAX_GLOBAL_POSTS_PER_DAY"), 4)))
+# Rolling 24-hour global (non-Middle-East) publishing cap (default 15, configurable via env var)
+MAX_GLOBAL_POSTS_PER_DAY: int = max(0, _int(os.getenv("MAX_GLOBAL_POSTS_PER_DAY"), 15))
 # At most 1 Global post per batch
 MAX_GLOBAL_POSTS_PER_BATCH: int = max(0, min(1, _int(os.getenv("MAX_GLOBAL_POSTS_PER_BATCH"), 1)))
 # Renewable Global reservation lease TTL (seconds) and bounded Telegram publish deadline
@@ -803,15 +803,19 @@ RSS_FEEDS: list[dict[str, object]] = [
 
 # ═══════════════════════════════════════════════════
 # Public Telegram News & Video Channels (https://t.me/s/{username})
-# Note: Rudaw is fetched exclusively via web/RSS/search (not delayed Telegram reposts).
 # Extra channels can be appended via TELEGRAM_EXTRA_CHANNELS (comma-separated usernames or JSON list).
 # ═══════════════════════════════════════════════════
 _DEFAULT_TELEGRAM_SOURCE_CHANNELS: list[dict[str, str]] = [
     # Official International / Middle East Tier-1 Breaking Wire (Arabic — lang="ar", credibility_tier=1)
     {"username": "AjaNews", "url": "https://t.me/s/AjaNews", "name": "Al Jazeera", "region_hint": "middle_east", "lang": "ar", "credibility_tier": "1", "source_group": "aljazeera"},
-    # Southern Kurdistan (Sorani Kurdish — lang="ckb", credibility_tier=2)
+    # Southern Kurdistan & Iraq Regional Outlets
     {"username": "Kurdistan24news", "url": "https://t.me/s/Kurdistan24news", "name": "Kurdistan24", "region_hint": "kurdistan_bashur", "lang": "ckb", "credibility_tier": "2", "source_group": "kurdistan24"},
     {"username": "nrttvofficial", "url": "https://t.me/s/nrttvofficial", "name": "NRT", "region_hint": "kurdistan_bashur", "lang": "ckb", "credibility_tier": "2", "source_group": "nrt"},
+    {"username": "shafaaqnews", "url": "https://t.me/s/shafaaqnews", "name": "Shafaq News", "region_hint": "kurdistan_bashur", "lang": "ar", "credibility_tier": "2", "source_group": "shafaq"},
+    {"username": "RudawArabic", "url": "https://t.me/s/RudawArabic", "name": "Rudaw", "region_hint": "kurdistan_bashur", "lang": "ar", "credibility_tier": "2", "source_group": "rudaw"},
+    # Middle East & International Breaking News / OSINT Video Channels
+    {"username": "IranintlTV", "url": "https://t.me/s/IranintlTV", "name": "Iran International", "region_hint": "middle_east", "lang": "en", "credibility_tier": "2", "source_group": "iranintl"},
+    {"username": "MiddleEastEye_TG", "url": "https://t.me/s/MiddleEastEye_TG", "name": "Middle East Eye", "region_hint": "middle_east", "lang": "en", "credibility_tier": "2", "source_group": "middleeasteye"},
     # Video-Rich Public Breaking News & OSINT Channels (direct <video src="..."> MP4 feeds on t.me/s/...)
     {"username": "clashreport", "url": "https://t.me/s/clashreport", "name": "Clash Report", "region_hint": "middle_east", "lang": "en", "credibility_tier": "2", "source_group": "clashreport"},
     {"username": "TRTWorld", "url": "https://t.me/s/TRTWorld", "name": "TRT World", "region_hint": "middle_east", "lang": "en", "credibility_tier": "2", "source_group": "trtworld"},
@@ -822,6 +826,8 @@ _DEFAULT_TELEGRAM_SOURCE_CHANNELS: list[dict[str, str]] = [
     {"username": "GeoPWatch", "url": "https://t.me/s/GeoPWatch", "name": "GeoPWatch", "region_hint": "middle_east", "lang": "en", "credibility_tier": "2", "source_group": "geopwatch"},
     {"username": "rnintel", "url": "https://t.me/s/rnintel", "name": "Rerum Novarum Intel", "region_hint": "middle_east", "lang": "en", "credibility_tier": "2", "source_group": "rnintel"},
     {"username": "liveuamap", "url": "https://t.me/s/liveuamap", "name": "Liveuamap", "region_hint": "global", "lang": "en", "credibility_tier": "2", "source_group": "liveuamap"},
+    {"username": "BellumActaNews", "url": "https://t.me/s/BellumActaNews", "name": "Bellum Acta", "region_hint": "global", "lang": "en", "credibility_tier": "2", "source_group": "bellumacta"},
+    {"username": "disclosetv", "url": "https://t.me/s/disclosetv", "name": "Disclose.tv", "region_hint": "global", "lang": "en", "credibility_tier": "2", "source_group": "disclosetv"},
 ]
 
 
@@ -946,6 +952,14 @@ SOURCE_CREDIBILITY: dict[str, float] = {
     "clashreport": 0.80,
     "trt world": 0.86,
     "trtworld": 0.86,
+    "iran international": 0.84,
+    "iranintltv": 0.84,
+    "middle east eye": 0.84,
+    "middleeasteye_tg": 0.84,
+    "bellum acta": 0.78,
+    "bellumactanews": 0.78,
+    "disclose.tv": 0.76,
+    "disclosetv": 0.76,
     "middle east spectator": 0.78,
     "intel slava z": 0.72,
     "intelslava": 0.72,
