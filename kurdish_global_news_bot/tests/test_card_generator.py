@@ -496,13 +496,21 @@ class TestNewsCardGenerator:
         )
         assert generator._resolve_article_flag_path(afg_art).name == "afghanistan.png"
 
-        # 2. Unmapped country headline + body containing هەولێر-کوردستان24 -> None (never falls back to body)
-        unmapped_art = Article(
+        # 2. Brazil headline + body containing هەولێر-کوردستان24 -> brazil.png (headline beats body!)
+        brazil_art = Article(
             translated_title="لە بەرازیل کۆنفرانسی نێودەوڵەتی ژینگە بەڕێوەچوو",
             translated_summary="هەولێر-کوردستان24: بەپێی زانیارییەکان شاندەکان لە هەولێرەوە چاودێری کۆنفرانسەکە دەکەن.",
             source_name="Kurdistan24",
         )
-        assert generator._resolve_article_flag_path(unmapped_art) is None
+        assert generator._resolve_article_flag_path(brazil_art).name == "brazil.png"
+
+        # 3. Country-less headline + body with ONLY outlet dateline -> None (dateline stripped!)
+        dateline_only_art = Article(
+            translated_title="کۆنفرانسی نێودەوڵەتی ژینگە بەڕێوەچوو",
+            translated_summary="هەولێر-کوردستان24: بەپێی زانیارییەکان کۆبوونەوەکە کۆتایی هات.",
+            source_name="Kurdistan24",
+        )
+        assert generator._resolve_article_flag_path(dateline_only_art) is None
 
     @pytest.mark.asyncio
     async def test_kurdish_e_diacritic_sits_tightly_without_floating_when_raqm_unavailable(self, monkeypatch):

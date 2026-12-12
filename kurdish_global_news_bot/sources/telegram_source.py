@@ -454,7 +454,9 @@ def classify_telegram_media(
     for vthumb in root.select(
         ".tgme_widget_message_video_thumb, "
         ".tgme_widget_message_roundvideo_thumb, "
-        ".tgme_widget_message_video_wrap [style]"
+        ".tgme_widget_message_video_wrap [style], "
+        ".tgme_widget_message_roundvideo_wrap [style], "
+        ".tgme_widget_message_roundvideo_player [style]"
     ):
         if isinstance(vthumb.get("style"), str):
             bg = extract_background_image(vthumb.get("style"), base_url=base_url)
@@ -462,7 +464,13 @@ def classify_telegram_media(
                 video_thumbnails.append(bg)
         for img in vthumb.select("img"):
             video_thumbnails.extend(_extract_img_tag_candidates(img, base_url=base_url))
-    for video in root.select(".tgme_widget_message_video_wrap video, .tgme_widget_message_video_player video, video"):
+    for video in root.select(
+        ".tgme_widget_message_video_wrap video, "
+        ".tgme_widget_message_video_player video, "
+        ".tgme_widget_message_roundvideo_wrap video, "
+        ".tgme_widget_message_roundvideo_player video, "
+        "video"
+    ):
         poster = video.get("poster")
         if isinstance(poster, str):
             norm = normalize_telegram_media_url(poster, base_url=base_url)
@@ -487,7 +495,12 @@ def classify_telegram_media(
             isinstance(p, Tag)
             and any(
                 vc in (p.get("class") or [])
-                for vc in ("tgme_widget_message_video_wrap", "tgme_widget_message_video_player")
+                for vc in (
+                    "tgme_widget_message_video_wrap",
+                    "tgme_widget_message_video_player",
+                    "tgme_widget_message_roundvideo_wrap",
+                    "tgme_widget_message_roundvideo_player",
+                )
             )
             for p in img.parents
         )
@@ -553,50 +566,91 @@ def extract_telegram_video_url(
     base_url: str = "https://t.me/",
 ) -> Optional[str]:
     """
-    Extract direct MP4/video URL from Telegram video containers inside `.tgme_widget_message`.
-    Checks `<video src="...">`, `<video><source src="...">`, and `data-src` (including
-    protocol-relative `//cdn...` URLs).
-    Returns None cleanly when missing, GIF-only, or when Telegram renders a 'Media is too big' placeholder.
+    Extract direct MP4/video URL from Telegram video containers inside `.tgme_widget_message`:
+      - Standard videos (`.tgme_widget_message_video`, `.tgme_widget_message_video_player`, `.tgme_widget_message_video_wrap`)
+      - Round video notes (`.tgme_widget_message_roundvideo`, `.tgme_widget_message_roundvideo_player`, `.tgme_widget_message_roundvideo_wrap`)
+      - Grouped media album layers (`.tgme_widget_message_grouped_layer`, `.tgme_widget_message_grouped_wrap`)
+      - Direct `<video>` and `<source>` tags (checking `src` and `data-src`, including `//cdn...`)
+    Skips unsupported 'Media is too big' placeholders and GIF-only documents while still
+    extracting playable sibling videos in grouped media messages.
     """
-    if msg_tag.select_one(
-        ".tgme_widget_message_video_player.not_supported, .message_media_not_supported"
-    ):
-        return None
-
     video_tags = msg_tag.select(
         ".tgme_widget_message_video, "
+        ".tgme_widget_message_roundvideo, "
         ".tgme_widget_message_video_wrap video, "
         ".tgme_widget_message_video_player video, "
         ".tgme_widget_message_roundvideo_wrap video, "
+        ".tgme_widget_message_roundvideo_player video, "
+        ".tgme_widget_message_grouped_layer video, "
+        ".tgme_widget_message_grouped_wrap video, "
+        ".tgme_widget_message_video_player, "
+        ".tgme_widget_message_roundvideo_player, "
         ".tgme_widget_message_video_player [src], "
         ".tgme_widget_message_video_player [data-src], "
-        "video"
+        ".tgme_widget_message_roundvideo_player [src], "
+        ".tgme_widget_message_roundvideo_player [data-src], "
+        ".tgme_widget_message_roundvideo_wrap [src], "
+        ".tgme_widget_message_roundvideo_wrap [data-src], "
+        ".tgme_widget_message_grouped_layer [src], "
+        ".tgme_widget_message_grouped_layer [data-src], "
+        "video, "
+        "source"
     )
     for video in video_tags:
-        # Skip silent auto-looping Telegram GIF documents disguised as <video> when explicitly tagged as gif
-        v_classes = " ".join(video.get("class") or []).lower()
-        parent_classes = " ".join(
-            " ".join(p.get("class") or [])
-            for p in video.parents
-            if isinstance(p, Tag)
-        ).lower()
-        if "js-message_gif" in v_classes or "tgme_widget_message_document" in parent_classes:
+        v_classes_set = {c.lower() for c in (video.get("class") or [])}
+        parent_tags = [p for p in video.parents if isinstance(p, Tag)]
+        parent_class_tokens: set[str] = set()
+        parent_names: set[str] = set()
+        for p in parent_tags:
+            parent_names.add((p.name or "").lower())
+            for cls in (p.get("class") or []):
+                parent_class_tokens.add(cls.lower())
+
+        # Skip any element inside a 'not_supported' / 'Media is too big' container
+        if (
+            "not_supported" in v_classes_set
+            or "message_media_not_supported" in v_classes_set
+            or "not_supported" in parent_class_tokens
+            or "message_media_not_supported" in parent_class_tokens
+        ):
             continue
 
+        # Skip silent auto-looping Telegram GIF documents disguised as <video> when explicitly tagged as gif
+        if "js-message_gif" in v_classes_set or "tgme_widget_message_document" in parent_class_tokens:
+            continue
+
+        # Never treat <picture><source> or <audio><source> or non-video <source type="image/..."> as video
+        if video.name == "source":
+            if "picture" in parent_names or "audio" in parent_names:
+                continue
+            src_type = str(video.get("type") or "").strip().lower()
+            if src_type and not src_type.startswith("video/"):
+                continue
+
         candidates: list[object] = [video.get("src"), video.get("data-src")]
-        for source_tag in video.select("source"):
-            candidates.extend([source_tag.get("src"), source_tag.get("data-src")])
+        if video.name != "source":
+            for source_tag in video.select("source"):
+                src_type = str(source_tag.get("type") or "").strip().lower()
+                if src_type and not src_type.startswith("video/"):
+                    continue
+                candidates.extend([source_tag.get("src"), source_tag.get("data-src")])
+
         for raw_cand in candidates:
             if not raw_cand or not isinstance(raw_cand, str):
                 continue
             norm = normalize_telegram_media_url(raw_cand, base_url=base_url)
-            if norm:
-                # For non-<video>/<source> elements inside video_player, require a video/mp4-like URL
-                if video.name not in ("video", "source"):
-                    low_path = urlparse(norm).path.lower()
-                    if not low_path.endswith((".mp4", ".mov", ".m4v", ".webm")):
-                        continue
-                return norm
+            if not norm:
+                continue
+            # For non-<video>/<source> elements (or standalone <source> outside <video>), require a video/mp4-like URL
+            is_direct_video_el = video.name == "video" or (
+                video.name == "source"
+                and ("video" in parent_names or str(video.get("type") or "").strip().lower().startswith("video/"))
+            )
+            if not is_direct_video_el:
+                low_path = urlparse(norm).path.lower()
+                if not low_path.endswith((".mp4", ".mov", ".m4v", ".webm")):
+                    continue
+            return norm
     return None
 
 
@@ -613,7 +667,9 @@ def extract_telegram_video_thumb_url(
             ".tgme_widget_message_video_thumb, "
             ".tgme_widget_message_roundvideo_thumb, "
             ".tgme_widget_message_video_player [style], "
-            ".tgme_widget_message_video_wrap [style]"
+            ".tgme_widget_message_video_wrap [style], "
+            ".tgme_widget_message_roundvideo_player [style], "
+            ".tgme_widget_message_roundvideo_wrap [style]"
         ),
         base_url=base_url,
     )
@@ -623,6 +679,8 @@ def extract_telegram_video_thumb_url(
     for video in msg_tag.select(
         ".tgme_widget_message_video_wrap video, "
         ".tgme_widget_message_video_player video, "
+        ".tgme_widget_message_roundvideo_wrap video, "
+        ".tgme_widget_message_roundvideo_player video, "
         "video"
     ):
         poster = video.get("poster")
@@ -793,20 +851,24 @@ class TelegramSource(BaseSource):
         articles: list[RawArticle] = []
         id_href_re = re.compile(rf"^https?://t\.me/{re.escape(username)}/(\d+)/?$", re.IGNORECASE)
 
-        # Pre-index grouped media album captions (`data-grouped-id` or `.tgme_widget_message_grouped_wrap`)
-        # so multi-media album video nodes whose caption lives on a sibling node are preserved cleanly.
+        # Pre-index grouped media album captions & videos (`data-grouped-id` or `.tgme_widget_message_grouped_wrap`)
+        # so multi-media album video nodes whose caption lives on a sibling node (or vice versa) are preserved cleanly.
         grouped_captions: dict[str, str] = {}
+        grouped_videos: dict[str, str] = {}
         grouped_has_captioned_video: set[str] = set()
         for idx_node, node in enumerate(message_nodes):
             gid = self._extract_group_key(node)
             if not gid:
                 continue
+            node_vid = extract_telegram_video_url(node)
+            if node_vid:
+                grouped_videos.setdefault(gid, node_vid)
             tnode = node.select_one(".tgme_widget_message_text")
             if tnode is not None:
                 ctext = clean_telegram_message_text(_extract_telegram_node_text(tnode))
                 if ctext:
                     grouped_captions.setdefault(gid, ctext)
-                    if extract_telegram_video_url(node):
+                    if node_vid:
                         grouped_has_captioned_video.add(gid)
 
         emitted_grouped_captionless_video: set[str] = set()
@@ -829,19 +891,16 @@ class TelegramSource(BaseSource):
                     continue
 
                 canonical_url = f"https://t.me/{username}/{post_id}"
+                gid = self._extract_group_key(msg_node)
                 video_url = extract_telegram_video_url(msg_node, base_url=canonical_url)
-                if not video_url and "media is too big" in msg_node.get_text(" ", strip=True).lower():
-                    logger.info(
-                        "Telegram video unavailable ('Media is too big', no direct .mp4 exposed) for @%s/%s",
-                        username,
-                        post_id,
-                    )
 
                 text_node = msg_node.select_one(".tgme_widget_message_text")
                 if text_node is not None:
                     cleaned_text = clean_telegram_message_text(_extract_telegram_node_text(text_node))
+                    if not video_url and gid and gid in grouped_videos:
+                        video_url = grouped_videos[gid]
+                        grouped_has_captioned_video.add(gid)
                 else:
-                    gid = self._extract_group_key(msg_node)
                     if (
                         video_url
                         and gid
@@ -853,6 +912,51 @@ class TelegramSource(BaseSource):
                         emitted_grouped_captionless_video.add(gid)
                     else:
                         continue
+
+                has_too_big = bool(
+                    "media is too big" in msg_node.get_text(" ", strip=True).lower()
+                    or msg_node.select_one(
+                        ".tgme_widget_message_video_player.not_supported, "
+                        ".tgme_widget_message_roundvideo_player.not_supported, "
+                        ".message_media_not_supported"
+                    )
+                )
+                has_video_tag = bool(
+                    msg_node.select_one(
+                        "video, "
+                        ".tgme_widget_message_video, "
+                        ".tgme_widget_message_video_wrap, "
+                        ".tgme_widget_message_video_player, "
+                        ".tgme_widget_message_roundvideo, "
+                        ".tgme_widget_message_roundvideo_wrap, "
+                        ".tgme_widget_message_roundvideo_player"
+                    )
+                )
+                if video_url:
+                    logger.info(
+                        "Telegram post @%s/%s: video_url extracted (%s)",
+                        username,
+                        post_id,
+                        video_url[:90],
+                    )
+                elif has_too_big:
+                    logger.info(
+                        "Telegram post @%s/%s: 'Media is too big' seen (no direct .mp4 exposed)",
+                        username,
+                        post_id,
+                    )
+                elif has_video_tag:
+                    logger.info(
+                        "Telegram post @%s/%s: video wrapper present without direct .mp4 (eligible for embed fallback)",
+                        username,
+                        post_id,
+                    )
+                else:
+                    logger.info(
+                        "Telegram post @%s/%s: no video tag present",
+                        username,
+                        post_id,
+                    )
 
                 rejected, _ = is_rejected_telegram_content(cleaned_text)
                 if rejected:
@@ -896,10 +1000,14 @@ class TelegramSource(BaseSource):
                     not video_url
                     and msg_node.select_one(
                         ".tgme_widget_message_video_player:not(.not_supported), "
-                        ".tgme_widget_message_video_wrap"
+                        ".tgme_widget_message_video_wrap, "
+                        ".tgme_widget_message_roundvideo_player:not(.not_supported), "
+                        ".tgme_widget_message_roundvideo_wrap"
                     )
                     and not msg_node.select_one(
-                        ".tgme_widget_message_video_player.not_supported, .message_media_not_supported"
+                        ".tgme_widget_message_video_player.not_supported, "
+                        ".tgme_widget_message_roundvideo_player.not_supported, "
+                        ".message_media_not_supported"
                     )
                 )
                 if has_supported_video_wrap:
@@ -1133,33 +1241,63 @@ class TelegramSource(BaseSource):
         return articles
 
     async def fetch_articles(self) -> list[RawArticle]:
-        """Fetch public posts from all configured Telegram channels concurrently with bounded concurrency."""
+        """
+        Fetch public posts from all configured Telegram channels:
+          - When optional Telethon credentials (`TG_API_ID`, `TG_API_HASH`, `TG_SESSION_STRING`)
+            are configured, fetches read-only via MTProto (setting lazy `telethon://` video URLs).
+          - Automatically falls back to the public `t.me/s/` web scraper when Telethon credentials
+            are missing or for any channel that fails / hits `FloodWaitError`.
+        """
         if not self._channels:
             return []
-        if not self._session or self._session.closed:
-            await self.initialize()
 
-        semaphore = asyncio.Semaphore(5)  # Bounded concurrency: at most 5 channels at once
-
-        async def _fetch_bounded(ch: dict[str, str]) -> list[RawArticle]:
-            async with semaphore:
-                return await self.fetch_channel(ch)
-
-        tasks = [_fetch_bounded(ch) for ch in self._channels]
-        results = await asyncio.gather(*tasks, return_exceptions=True)
+        from sources.telethon_client import fetch_telethon_channels, is_telethon_configured
 
         all_articles: list[RawArticle] = []
-        for idx, res in enumerate(results):
-            ch_name = self._channels[idx].get("username", "unknown")
-            if isinstance(res, Exception):
-                logger.warning("Telegram channel '%s' failed: %s", ch_name, str(res)[:160])
-                continue
-            if isinstance(res, list):
-                all_articles.extend(res)
+        web_channels: list[dict[str, str]] = list(self._channels)
+
+        if is_telethon_configured():
+            try:
+                telethon_articles, web_channels = await fetch_telethon_channels(
+                    self._channels,
+                    max_age_hours=self._max_age_hours,
+                )
+                all_articles.extend(telethon_articles)
+            except Exception as exc:
+                logger.warning(
+                    "Telethon fetch failed (%s); falling back to public t.me/s/ web scraper.",
+                    str(exc)[:160],
+                )
+                web_channels = list(self._channels)
+
+        if web_channels:
+            if not self._session or self._session.closed:
+                await self.initialize()
+
+            semaphore = asyncio.Semaphore(5)  # Bounded concurrency: at most 5 channels at once
+
+            async def _fetch_bounded(ch: dict[str, str]) -> list[RawArticle]:
+                async with semaphore:
+                    return await self.fetch_channel(ch)
+
+            tasks = [_fetch_bounded(ch) for ch in web_channels]
+            results = await asyncio.gather(*tasks, return_exceptions=True)
+
+            for idx, res in enumerate(results):
+                ch_name = web_channels[idx].get("username", "unknown")
+                if isinstance(res, Exception):
+                    logger.warning("Telegram channel '%s' failed: %s", ch_name, str(res)[:160])
+                    continue
+                if isinstance(res, list):
+                    all_articles.extend(res)
 
         logger.info(
-            "Telegram public-web source discovered %d posts across %d channels.",
+            "Telegram source discovered %d posts across %d channels.",
             len(all_articles),
             len(self._channels),
         )
         return all_articles
+
+
+# Alias for clarity alongside `TelegramSource`
+TelegramPublicWebSource = TelegramSource

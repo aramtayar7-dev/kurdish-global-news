@@ -205,7 +205,7 @@ class TelegramPublisher:
             )
             return None
 
-        if getattr(article, "video_url", None):
+        if (getattr(article, "video_url", None) or "").strip():
             message_id = await self._publish_with_video(article)
             if message_id is not None:
                 article._telegram_outcome = "published"  # type: ignore[attr-defined]
@@ -224,9 +224,18 @@ class TelegramPublisher:
                     getattr(article, "_watermark_rejected_reason", ""),
                 )
                 return None
+            fb_reason = (
+                str(getattr(article, "_video_fallback_reason", "") or "").strip()
+                or str((get_last_video_fallback_info() or {}).get("reason") or "").strip()
+                or "unknown_video_failure"
+            )
             logger.warning(
-                "Video download/branding/upload failed for '%s'; falling back to branded image card.",
+                "Video fallback to branded photo card for '%s' (reason=%s, is_thread_update=%s, reply_to=%s, video_url=%s).",
                 (article.original_title or "")[:60],
+                fb_reason,
+                bool(getattr(article, "is_thread_update", False)),
+                getattr(article, "thread_root_message_id", None),
+                str(article.video_url)[:90],
             )
 
         if ENABLE_IMAGES:
@@ -351,11 +360,14 @@ class TelegramPublisher:
             )
 
     async def _publish_with_video(self, article: Article) -> Optional[int]:
-        """Download & watermark video with KGN logo, send via send_video, and clean up temp file."""
+        """Download & watermark video with KGN logo, send via send_video (including thread-update replies), and clean up temp file."""
         assert self._bot is not None
-        if not article.video_url:
+        video_url = (getattr(article, "video_url", None) or "").strip()
+        if not video_url:
+            article._video_fallback_reason = "missing_video_url"  # type: ignore[attr-defined]
             return None
 
+        article._video_fallback_reason = ""  # type: ignore[attr-defined]
         breaking = is_strict_breaking(article)
         article.is_breaking = breaking
         disable_notification = not breaking
@@ -393,16 +405,19 @@ class TelegramPublisher:
                 }
             )
             try:
-                branded_video_path = await download_and_brand_video(article.video_url)
+                branded_video_path = await download_and_brand_video(video_url)
             except WatermarkRejectedError as exc:
                 if getattr(config, "ALLOW_WATERMARKED_MEDIA", True):
                     logger.debug("Watermark detector notice ignored (ALLOW_WATERMARKED_MEDIA=True): %s", exc)
+                    article._video_fallback_reason = f"watermark_notice:{exc}"  # type: ignore[attr-defined]
                     branded_video_path = None
                 else:
                     article._watermark_rejected_reason = str(exc)  # type: ignore[attr-defined]
+                    article._video_fallback_reason = f"watermark_rejected:{exc}"  # type: ignore[attr-defined]
                     logger.info("Video rejected by watermark policy: %s", exc)
                     return None
             except Exception as exc:
+                article._video_fallback_reason = f"video_branding_exception:{type(exc).__name__}:{str(exc)[:140]}"  # type: ignore[attr-defined]
                 logger.warning("Video download/branding raised error for '%s': %s", (article.original_title or "")[:60], str(exc)[:180])
                 return None
             finally:
@@ -410,12 +425,14 @@ class TelegramPublisher:
             if not branded_video_path:
                 fb_info = get_last_video_fallback_info() or {}
                 fb_thumb = str(fb_info.get("thumbnail_url") or "").strip()
-                fb_reason = str(fb_info.get("reason") or "").strip()
+                fb_reason = str(fb_info.get("reason") or "").strip() or "download_or_branding_failed"
+                article._video_fallback_reason = fb_reason  # type: ignore[attr-defined]
                 if fb_thumb and not (getattr(article, "image_url", "") or "").strip():
                     article.image_url = fb_thumb
                 logger.warning(
-                    "Video unavailable (%s); degrading to branded image card for '%s'.",
-                    fb_reason or "download_or_branding_failed",
+                    "Video unavailable (reason=%s, url=%s); degrading to branded image card for '%s'.",
+                    fb_reason,
+                    video_url[:90],
                     (article.original_title or "")[:60],
                 )
                 return None
@@ -427,27 +444,61 @@ class TelegramPublisher:
         try:
             with open(branded_video_path, "rb") as video_file:
                 send_extra = {"reply_markup": reply_markup} if reply_markup is not None else {}
-                message = await self._send_with_optional_reply(
-                    self._bot.send_video,
-                    reply_to_message_id=reply_root_id,
-                    rewind_file=video_file,
-                    allow_ambiguous_retry=self._allow_ambiguous_network_retry(article),
-                    article_ref=article,
-                    chat_id=self._channel_id,
-                    video=video_file,
-                    caption=caption,
-                    parse_mode=ParseMode.HTML,
-                    supports_streaming=True,
-                    disable_notification=disable_notification,
-                    **send_extra,
-                )
+                try:
+                    message = await self._send_with_optional_reply(
+                        self._bot.send_video,
+                        reply_to_message_id=reply_root_id,
+                        rewind_file=video_file,
+                        allow_ambiguous_retry=self._allow_ambiguous_network_retry(article),
+                        article_ref=article,
+                        chat_id=self._channel_id,
+                        video=video_file,
+                        caption=caption,
+                        parse_mode=ParseMode.HTML,
+                        supports_streaming=True,
+                        disable_notification=disable_notification,
+                        **send_extra,
+                    )
+                except BadRequest as cap_err:
+                    err_low = str(cap_err).lower()
+                    if any(tok in err_low for tok in ("caption", "parse", "entities", "can't parse")):
+                        logger.warning(
+                            "Telegram rejected video caption (%s); retrying send_video with compact caption.",
+                            str(cap_err)[:150],
+                        )
+                        video_file.seek(0)
+                        kurdish_cat, emoji = resolve_category_display(article.category)
+                        safe_headline = self._formatter._escape_html(self._formatter._format_headline(article))[:220]
+                        compact_caption = (
+                            f"{emoji} <b>{safe_headline}</b>\n"
+                            f"📂 {self._formatter._escape_html(kurdish_cat)}"
+                        )
+                        if article.source_name:
+                            compact_caption += f"\n📡 {self._formatter._escape_html(article.source_name)}"
+                        message = await self._send_with_optional_reply(
+                            self._bot.send_video,
+                            reply_to_message_id=reply_root_id,
+                            rewind_file=video_file,
+                            allow_ambiguous_retry=self._allow_ambiguous_network_retry(article),
+                            article_ref=article,
+                            chat_id=self._channel_id,
+                            video=video_file,
+                            caption=compact_caption[:900],
+                            parse_mode=ParseMode.HTML,
+                            supports_streaming=True,
+                            disable_notification=disable_notification,
+                            **send_extra,
+                        )
+                    else:
+                        raise
             if message:
                 article._telegram_outcome = "published"  # type: ignore[attr-defined]
                 article._last_published_has_media = True  # type: ignore[attr-defined]
                 article._last_published_text = caption  # type: ignore[attr-defined]
                 logger.info(
-                    "Published branded video: msg_id=%d, reply_to=%s, breaking=%s, silent=%s, source=%s, category=%s, title='%s'",
+                    "Published branded video: msg_id=%d, is_thread_update=%s, reply_to=%s, breaking=%s, silent=%s, source=%s, category=%s, title='%s'",
                     message.message_id,
+                    bool(getattr(article, "is_thread_update", False)),
                     reply_root_id,
                     breaking,
                     disable_notification,
@@ -456,15 +507,19 @@ class TelegramPublisher:
                     article.original_title[:60],
                 )
                 return message.message_id
+            article._video_fallback_reason = "send_video_returned_none"  # type: ignore[attr-defined]
         except BadRequest as e:
             article._telegram_outcome = "definitive_failure"  # type: ignore[attr-defined]
-            logger.warning("Telegram rejected branded video: %s", str(e)[:200])
+            article._video_fallback_reason = f"telegram_send_video_bad_request:{str(e)[:140]}"  # type: ignore[attr-defined]
+            logger.warning("Telegram rejected branded video (BadRequest): %s", str(e)[:200])
         except (TimedOut, NetworkError, asyncio.TimeoutError, httpx.TimeoutException) as e:
             article._telegram_outcome = "ambiguous"  # type: ignore[attr-defined]
+            article._video_fallback_reason = f"telegram_send_video_timeout_or_network:{str(e)[:140]}"  # type: ignore[attr-defined]
             logger.warning("Video publish ambiguous timeout/network error: %s", str(e)[:200])
         except Exception as e:
             if getattr(article, "_telegram_outcome", "") != "ambiguous":
                 article._telegram_outcome = "ambiguous" if isinstance(e, TelegramError) else "definitive_failure"  # type: ignore[attr-defined]
+            article._video_fallback_reason = f"telegram_send_video_error:{type(e).__name__}:{str(e)[:140]}"  # type: ignore[attr-defined]
             logger.error("Video publish error: %s", str(e)[:200])
         finally:
             cleanup_video_file(branded_video_path)

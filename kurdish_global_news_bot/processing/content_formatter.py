@@ -551,12 +551,14 @@ _FLAG_OUTLET_DATELINE_STRIP_RE = re.compile(
     re.IGNORECASE,
 )
 
-# Multi-language (English, Arabic, Sorani) country & international bloc flag table.
-# Tuples: (flag_emoji, case_insensitive_terms, case_sensitive_acronyms)
-_COUNTRY_FLAG_EMOJI_SPECS: tuple[tuple[str, tuple[str, ...], tuple[str, ...]], ...] = (
-    # North Korea & South Korea first so compound "North/South Korea" phrases match cleanly
+# Complete World Country & International Bloc Flag Table (~149 countries & blocs)
+# Shared by Telegram caption flags (`content_formatter.py`) and branded photo card badges (`card_generator.py`).
+# Tuples: (flag_emoji, png_filename, case_insensitive_terms, case_sensitive_acronyms)
+_WORLD_COUNTRY_FLAG_SPECS: tuple[tuple[str, str, tuple[str, ...], tuple[str, ...]], ...] = (
+    # Compound names first for clarity (matcher also sorts hits by earliest position + longest span)
     (
         "🇰🇵",
+        "north_korea.png",
         (
             "North Korea", "North Korean", "Pyongyang", "Kim Jong Un", "Kim Jong-un",
             "کۆریای باکوور", "کۆریای باکور", "پیۆنگ یانگ", "پیۆنگیانگ", "کیم جۆنگ ئون",
@@ -566,6 +568,7 @@ _COUNTRY_FLAG_EMOJI_SPECS: tuple[tuple[str, tuple[str, ...], tuple[str, ...]], .
     ),
     (
         "🇰🇷",
+        "south_korea.png",
         (
             "South Korea", "South Korean", "Seoul",
             "کۆریای باشوور", "کۆریای باشور", "سیۆل", "سیئۆل", "سێئول",
@@ -574,45 +577,98 @@ _COUNTRY_FLAG_EMOJI_SPECS: tuple[tuple[str, tuple[str, ...], tuple[str, ...]], .
         ("ROK",),
     ),
     (
+        "🇸🇸",
+        "south_sudan.png",
+        (
+            "South Sudan", "South Sudanese", "Juba",
+            "باشووری سوودان", "باشوری سوودان", "باشووری سودان", "باشوری سودان", "جوبا",
+            "جنوب السودان", "جوبا",
+        ),
+        (),
+    ),
+    (
+        "🇿🇦",
+        "south_africa.png",
+        (
+            "South Africa", "South African", "Pretoria", "Johannesburg", "Cape Town",
+            "ئەفریقای باشوور", "ئەفریقای باشور", "پریتۆریا", "جۆهانسبێرگ", "کەیپ تاون",
+            "جنوب أفريقيا", "جنوب إفريقيا", "بريتوريا", "جوهانسبرغ", "كيب تاون",
+        ),
+        (),
+    ),
+    (
+        "🇲🇰",
+        "north_macedonia.png",
+        (
+            "North Macedonia", "Macedonian", "Skopje",
+            "مەقدۆنیای باکوور", "مەقدۆنیا", "سکۆپیە",
+            "مقدونيا الشمالية", "مقدونيا", "سكوبيه",
+        ),
+        (),
+    ),
+    # Core Middle East, Kurdistan & Major Powers
+    (
         "🇺🇸",
+        "usa.png",
         (
             "United States", "U.S.A.", "U.S.", "American", "Washington", "White House",
             "Pentagon", "Trump",
             "ئەمریکا", "ئەمەریکا", "ویلایەتە یەکگرتووەکان", "واشنتۆن", "واشنتن",
-            "کۆشکی سپی", "پنتاگۆن", "پێنتاگۆن", "ترەمپ",
-            "الولايات المتحدة", "أمريكا", "أميركا", "واشنطن", "البيت الأبيض", "البنتاغون", "ترامب",
+            "کۆشکی سپی", "پنتاگۆن", "پێنتاگۆن", "ترەمپ", "ترامپ",
+            "الولايات المتحدة", "أمريكا", "أميركا", "امريكا", "واشنطن", "البيت الأبيض", "البنتاغون", "ترامب", "ترمب",
         ),
         ("USA", "US", "CENTCOM"),
     ),
     (
         "🇮🇱",
+        "israel.png",
         (
             "Israel", "Israeli", "Tel Aviv", "Netanyahu",
             "ئیسرائیل", "تەلئەبیب", "تەلئەڤیڤ", "نەتەنیاهۆ",
-            "إسرائيل", "تل أبيب", "نتنياهو",
+            "إسرائيل", "اسرائيل", "تل أبيب", "نتنياهو",
         ),
         ("IDF",),
     ),
     (
         "🇮🇷",
+        "iran.png",
         (
             "Iran", "Iranian", "Tehran", "Isfahan",
-            "ئێران", "تاران", "تەهران", "سپای پاسداران", "ئەسفەهان",
-            "إيران", "طهران", "الحرس الثوري",
+            "ئێران", "تاران", "تەهران", "سپای پاسداران", "ئەسفەهان", "مەشهەد",
+            "إيران", "ايران", "طهران", "الحرس الثوري", "أصفهان",
         ),
         ("IRGC",),
     ),
     (
         "🇮🇶",
+        "iraq.png",
         (
             "Iraq", "Iraqi", "Baghdad", "Basra", "Mosul", "Anbar", "Najaf", "Karbala",
             "عێراق", "بەغدا", "بەسرە", "مووسڵ", "موسڵ", "ئەنبار", "نەجەف", "کەربەلا",
-            "العراق", "بغداد", "البصرة", "الموصل",
+            "بابل", "دیالە", "نەینەوا", "سەڵاحەدین", "زیقار", "میسان", "واست", "موسەننا", "قادسیە",
+            "العراق", "بغداد", "البصرة", "الموصل", "النجف", "كربلاء", "الأنبار",
         ),
         (),
     ),
+    # Kurdistan: strictly explicit Kurdistan/Kurdish entities (never bare باشوور/ڕۆژئاوا/هەرێم)
+    (
+        "☀️",
+        "kurdistan.png",
+        (
+            "Kurdistan Region", "Iraqi Kurdistan", "Kurdistan", "Kurdish", "Erbil", "Hewler",
+            "Sulaymaniyah", "Duhok", "Halabja", "Kirkuk", "Peshmerga", "Rojava", "Qamishli", "Kobani",
+            "هەرێمی کوردستان", "باشووری کوردستان", "باشوری کوردستان", "باکووری کوردستان",
+            "ڕۆژهەڵاتی کوردستان", "رۆژهەڵاتی کوردستان", "رۆژهەلاتی کوردستان",
+            "ڕۆژئاوای کوردستان", "رۆژئاوای کوردستان",
+            "کوردستان", "هەولێر", "سلێمانی", "دهۆک", "هەڵەبجە", "کەرکووک", "کەرکوک",
+            "پێشمەرگە", "قامیشلۆ", "کۆبانێ",
+            "إقليم كردستان", "كردستان", "أربيل", "السليمانية", "دهوك", "كركوك", "البيشمركة",
+        ),
+        ("KRG", "SDF"),
+    ),
     (
         "🇷🇺",
+        "russia.png",
         (
             "Russia", "Russian", "Moscow", "Kremlin", "Putin",
             "ڕووسیا", "روسیا", "مۆسکۆ", "کرێملین", "پوتین", "پووتین",
@@ -622,33 +678,37 @@ _COUNTRY_FLAG_EMOJI_SPECS: tuple[tuple[str, tuple[str, ...], tuple[str, ...]], .
     ),
     (
         "🇺🇦",
+        "ukraine.png",
         (
             "Ukraine", "Ukrainian", "Kyiv", "Kiev", "Zelensky", "Zelenskyy",
             "ئۆکراینا", "ئۆکرانیا", "کیێڤ", "زێلێنسکی", "زیلینسکی",
-            "أوكرانيا", "كييف", "زيلينسكي",
+            "أوكرانيا", "اوكرانيا", "كييف", "زيلينسكي",
         ),
         (),
     ),
     (
         "🇹🇷",
+        "turkey.png",
         (
             "Turkey", "Türkiye", "Turkish", "Ankara", "Istanbul", "Erdogan",
             "تورکیا", "ئەنقەرە", "ئەنکەرە", "ئیستەنبوڵ", "ئەردۆغان",
-            "تركيا", "أنقرة", "إسطنبول", "أردوغان",
+            "تركيا", "أنقرة", "إسطنبول", "اسطنبول", "أردوغان",
         ),
         (),
     ),
     (
         "🇸🇾",
+        "syria.png",
         (
             "Syria", "Syrian", "Damascus", "Aleppo", "Tartous", "Tartus", "Latakia",
             "سووریا", "سوریا", "دیمەشق", "حەلەب", "حومس", "تەرتووس", "تەرتوس",
-            "سوريا", "دمشق", "حلب", "طرطوس", "اللاذقية",
+            "سوريا", "سورية", "دمشق", "حلب", "حمص", "طرطوس", "اللاذقية",
         ),
         (),
     ),
     (
         "🇱🇧",
+        "lebanon.png",
         (
             "Lebanon", "Lebanese", "Beirut", "Hezbollah",
             "لوبنان", "بەیروت", "بەیرووت", "حیزبوڵڵا", "حزبوڵڵا",
@@ -658,33 +718,38 @@ _COUNTRY_FLAG_EMOJI_SPECS: tuple[tuple[str, tuple[str, ...], tuple[str, ...]], .
     ),
     (
         "🇵🇸",
+        "palestine.png",
         (
             "Palestine", "Palestinian", "Gaza", "West Bank", "Ramallah", "Rafah", "Hamas",
-            "فەلەستین", "غەززە", "غەزە", "کەرتی غەززە", "کەرتی ڕۆژئاوا", "ڕامەڵڵا", "ڕەفەح", "حەماس",
-            "فلسطين", "غزة", "الضفة الغربية", "رام الله", "رفح", "حماس",
+            "کەرتی ڕۆژئاوا", "کەرتی رۆژئاوا", "کەرتی غەززە", "فەلەستینییەکان", "فەلەستینی",
+            "فەلەستین", "غەززە", "غەزە", "ڕامەڵڵا", "ڕەفەح", "خان یونس", "حەماس",
+            "فلسطين", "غزة", "الضفة الغربية", "رام الله", "رفح", "خان يونس", "حماس",
         ),
         (),
     ),
     (
         "🇾🇪",
+        "yemen.png",
         (
-            "Yemen", "Yemeni", "Sanaa", "Houthi", "Houthis", "Ansarallah",
-            "یەمەن", "سەنعا", "حووسی", "حوسی", "حووسییەکان", "ئەنساروڵڵا",
-            "اليمن", "صنعاء", "الحوثي", "الحوثيون", "الحوثيين",
+            "Yemen", "Yemeni", "Sanaa", "Aden", "Houthi", "Houthis", "Ansarallah",
+            "یەمەن", "سەنعا", "عەدەن", "حووسی", "حوسی", "حووسییەکان", "ئەنساروڵڵا",
+            "اليمن", "صنعاء", "عدن", "الحوثي", "الحوثيون", "الحوثيين",
         ),
         (),
     ),
     (
         "🇨🇳",
+        "china.png",
         (
-            "China", "Chinese", "Beijing",
-            "چین", "پەکین", "بێیجینگ",
-            "الصين", "بكين",
+            "China", "Chinese", "Beijing", "Shanghai",
+            "چین", "پەکین", "بێیجینگ", "شەنگەهای",
+            "الصين", "بكين", "شنغهاي",
         ),
         (),
     ),
     (
         "🇬🇧",
+        "uk.png",
         (
             "United Kingdom", "Britain", "British", "London",
             "بەریتانیا", "شانشینی یەکگرتوو", "لەندەن",
@@ -694,6 +759,7 @@ _COUNTRY_FLAG_EMOJI_SPECS: tuple[tuple[str, tuple[str, ...], tuple[str, ...]], .
     ),
     (
         "🇫🇷",
+        "france.png",
         (
             "France", "French", "Paris", "Macron",
             "فەرەنسا", "فەڕەنسا", "پاریس", "ماکرۆن",
@@ -703,24 +769,27 @@ _COUNTRY_FLAG_EMOJI_SPECS: tuple[tuple[str, tuple[str, ...], tuple[str, ...]], .
     ),
     (
         "🇩🇪",
+        "germany.png",
         (
             "Germany", "German", "Berlin",
             "ئەڵمانیا", "بەرلین",
-            "ألمانيا", "برلين",
+            "ألمانيا", "المانيا", "برلين",
         ),
         (),
     ),
     (
         "🇮🇹",
+        "italy.png",
         (
             "Italy", "Italian", "Rome", "Meloni",
             "ئیتاڵیا", "ئیتاڵی", "ڕۆما", "مێلۆنی",
-            "إيطاليا", "روما", "ميلوني",
+            "إيطاليا", "ايطاليا", "روما", "ميلوني",
         ),
         (),
     ),
     (
         "🇪🇺",
+        "eu.png",
         (
             "European Union", "European Parliament", "Brussels",
             "یەکێتیی ئەورووپا", "یەکێتی ئەورووپا", "یەکێتیی ئەوروپا", "یەکێتی ئەوروپا",
@@ -731,6 +800,7 @@ _COUNTRY_FLAG_EMOJI_SPECS: tuple[tuple[str, tuple[str, ...], tuple[str, ...]], .
     ),
     (
         "🇺🇳",
+        "un.png",
         (
             "United Nations", "UN Security Council",
             "نەتەوە یەکگرتووەکان", "ئەنجوومەنی ئاسایشی نەتەوە یەکگرتووەکان",
@@ -738,26 +808,30 @@ _COUNTRY_FLAG_EMOJI_SPECS: tuple[tuple[str, tuple[str, ...], tuple[str, ...]], .
         ),
         ("UN", "UNSC"),
     ),
+    # Gulf & Arab World
     (
         "🇸🇦",
+        "saudi.png",
         (
-            "Saudi Arabia", "Saudi", "Riyadh",
-            "سعوودیە", "سعودیە", "عەرەبستانی سعوودی", "ڕیاز",
-            "السعودية", "الرياض",
+            "Saudi Arabia", "Saudi", "Riyadh", "Jeddah",
+            "سعوودیە", "سعودیە", "عەرەبستانی سعوودی", "ڕیاز", "جددە", "جەددە",
+            "السعودية", "الرياض", "جدة",
         ),
         (),
     ),
     (
         "🇦🇪",
+        "uae.png",
         (
-            "United Arab Emirates", "Abu Dhabi", "Dubai",
-            "ئیمارات", "ئەبوزەبی", "ئەبووزەبی", "دوبەی",
-            "الإمارات", "أبوظبي", "دبي",
+            "United Arab Emirates", "Emirates", "Emirati", "Abu Dhabi", "Dubai",
+            "ئیمارات", "ئەبوزەبی", "ئەبووزەبی", "دوبەی", "شاریقە",
+            "الإمارات", "أبوظبي", "أبو ظبي", "دبي", "الشارقة",
         ),
         ("UAE",),
     ),
     (
         "🇶🇦",
+        "qatar.png",
         (
             "Qatar", "Qatari", "Doha",
             "قەتەر", "دەوحە",
@@ -766,53 +840,1247 @@ _COUNTRY_FLAG_EMOJI_SPECS: tuple[tuple[str, tuple[str, ...], tuple[str, ...]], .
         (),
     ),
     (
-        "🇪🇬",
+        "🇰🇼",
+        "kuwait.png",
         (
-            "Egypt", "Egyptian", "Cairo",
-            "میسر", "قاهیرە",
-            "مصر", "القاهرة",
+            "Kuwait", "Kuwaiti",
+            "کوەیت", "کوێت",
+            "الكويت",
+        ),
+        (),
+    ),
+    (
+        "🇧🇭",
+        "bahrain.png",
+        (
+            "Bahrain", "Bahraini", "Manama",
+            "بەحرەین", "مەنامە",
+            "البحرين", "المنامة",
+        ),
+        (),
+    ),
+    (
+        "🇴🇲",
+        "oman.png",
+        (
+            "Oman", "Omani", "Muscat",
+            "سەڵتەنەتی عومان", "عومان", "مەسقەت",
+            "سلطنة عمان", "عُمان", "مسقط",
+        ),
+        (),
+    ),
+    (
+        "🇪🇬",
+        "egypt.png",
+        (
+            "Egypt", "Egyptian", "Cairo", "Suez", "Sinai",
+            "میسر", "قاهیرە", "سینا", "سوێس",
+            "مصر", "القاهرة", "سيناء", "السويس",
         ),
         (),
     ),
     (
         "🇯🇴",
+        "jordan.png",
         (
             "Jordan", "Jordanian", "Amman",
             "ئوردن", "عەممان",
-            "الأردن", "عمان",
+            "الأردن", "الاردن", "عمان",
         ),
         (),
     ),
-    # Kurdistan: strictly explicit Kurdistan/Kurdish entities (never bare باشوور/ڕۆژئاوا/هەرێم)
+    # Americas
     (
-        "☀️",
+        "🇨🇺",
+        "cuba.png",
         (
-            "Kurdistan Region", "Iraqi Kurdistan", "Kurdistan", "Kurdish", "Erbil", "Hewler",
-            "Sulaymaniyah", "Duhok", "Halabja", "Kirkuk", "Peshmerga", "Rojava", "Qamishli", "Kobani",
-            "هەرێمی کوردستان", "کوردستان", "هەولێر", "سلێمانی", "دهۆک", "هەڵەبجە", "کەرکووک", "کەرکوک",
-            "پێشمەرگە", "قامیشلۆ", "کۆبانێ",
-            "إقليم كردستان", "كردستان", "أربيل", "السليمانية", "دهوك", "كركوك", "البيشمركة",
+            "Cuba", "Cuban", "Havana",
+            "کووبا", "کوبا", "کوبایی", "کووبایی", "هاڤانا", "هافانا",
+            "كوبا", "كوبي", "كوبية", "هافانا",
         ),
-        ("KRG", "SDF"),
+        (),
     ),
-    # Additional key international countries for global coverage
-    ("🇦🇫", ("Afghanistan", "Afghan", "Kabul", "Taliban", "ئەفغانستان", "کابول", "کابوڵ", "تالیبان", "أفغانستان", "كابل"), ()),
-    ("🇸🇩", ("Sudan", "Sudanese", "Khartoum", "Darfur", "سوودان", "سودان", "خەرتووم", "دارفور", "السودان", "الخرطوم", "دارفور"), ()),
-    ("🇸🇴", ("Somalia", "Somali", "Mogadishu", "Baidoa", "سۆماڵ", "مۆگادیشۆ", "بەیدۆوا", "الصومال", "مقديشو"), ()),
-    ("🇱🇾", ("Libya", "Libyan", "Tripoli", "لیبیا", "تەرابلوس", "ليبيا", "طرابلس"), ()),
-    ("🇵🇰", ("Pakistan", "Pakistani", "Islamabad", "پاکستان", "ئیسلامئاباد", "باكستان"), ()),
-    ("🇮🇳", ("India", "Indian", "New Delhi", "هیندستان", "نیودەلهی", "الهند"), ()),
-    ("🇯🇵", ("Japan", "Japanese", "Tokyo", "ژاپۆن", "تۆکیۆ", "اليابان", "طوكيو"), ()),
-    ("🇹🇼", ("Taiwan", "Taiwanese", "Taipei", "تایوان", "تایپێ", "تايوان"), ()),
-    ("🇨🇦", ("Canada", "Canadian", "Ottawa", "کەنەدا", "ئۆتاوا", "كندا"), ()),
-    ("🇪🇸", ("Spain", "Spanish", "Madrid", "ئیسپانیا", "مەدرید", "إسبانيا"), ()),
-    ("🇵🇱", ("Poland", "Polish", "Warsaw", "پۆڵەندا", "وارسۆ", "بولندا"), ()),
-    ("🇻🇪", ("Venezuela", "Venezuelan", "Caracas", "ڤەنزوێلا", "کاراکاس", "فنزويلا"), ()),
+    (
+        "🇻🇪",
+        "venezuela.png",
+        (
+            "Venezuela", "Venezuelan", "Caracas", "Maduro",
+            "ڤەنزوێلا", "ڤێنزوێلا", "کاراکاس", "مادورۆ",
+            "فنزويلا", "كاراكاس", "مادورو",
+        ),
+        (),
+    ),
+    (
+        "🇲🇽",
+        "mexico.png",
+        (
+            "Mexico", "Mexican", "Mexico City",
+            "مەکسیک", "مێکسیک", "مەکسیکۆ",
+            "المكسيك", "مكسيكو",
+        ),
+        (),
+    ),
+    (
+        "🇨🇦",
+        "canada.png",
+        (
+            "Canada", "Canadian", "Ottawa", "Toronto",
+            "کەنەدا", "ئۆتاوا", "تۆرۆنتۆ",
+            "كندا", "أوتاوا", "تورنتو",
+        ),
+        (),
+    ),
+    (
+        "🇧🇷",
+        "brazil.png",
+        (
+            "Brazil", "Brazilian", "Brasilia", "Rio de Janeiro", "Sao Paulo",
+            "بەرازیل", "بڕازیل", "برازیل", "بەرازیلیا",
+            "البرازيل", "برازيليا", "ساو باولو",
+        ),
+        (),
+    ),
+    (
+        "🇦🇷",
+        "argentina.png",
+        (
+            "Argentina", "Argentine", "Argentinian", "Buenos Aires",
+            "ئەرژەنتین", "ئەرجەنتین", "بۆینس ئایرێس",
+            "الأرجنتين", "الارجنتين", "بوينس آيرس",
+        ),
+        (),
+    ),
+    (
+        "🇨🇴",
+        "colombia.png",
+        (
+            "Colombia", "Colombian", "Bogota",
+            "کۆڵۆمبیا", "کۆلۆمبیا", "بۆگۆتا",
+            "كولومبيا", "بوغوتا",
+        ),
+        (),
+    ),
+    (
+        "🇨🇱",
+        "chile.png",
+        (
+            "Chile", "Chilean", "Santiago",
+            "چیلی", "شیلی", "سانتیاگۆ",
+            "تشيلي", "سانتياغو",
+        ),
+        (),
+    ),
+    (
+        "🇵🇪",
+        "peru.png",
+        (
+            "Peru", "Peruvian", "Lima",
+            "پیرۆ", "پێروو", "لیما",
+            "بيرو", "ليما",
+        ),
+        (),
+    ),
+    (
+        "🇪🇨",
+        "ecuador.png",
+        (
+            "Ecuador", "Ecuadorian", "Quito",
+            "ئیکوادۆر", "ئێکوادۆر", "کیتۆ",
+            "الإكوادور", "الاكوادور", "كيتو",
+        ),
+        (),
+    ),
+    (
+        "🇧🇴",
+        "bolivia.png",
+        (
+            "Bolivia", "Bolivian", "La Paz",
+            "بۆلیڤیا", "لاپاز",
+            "بوليفيا", "لاباز",
+        ),
+        (),
+    ),
+    (
+        "🇵🇾",
+        "paraguay.png",
+        (
+            "Paraguay", "Paraguayan", "Asuncion",
+            "پاراگوای", "ئاسونسیۆن",
+            "باراغواي", "أسونسيون",
+        ),
+        (),
+    ),
+    (
+        "🇺🇾",
+        "uruguay.png",
+        (
+            "Uruguay", "Uruguayan", "Montevideo",
+            "ئۆرۆگوای", "ئوروگوای", "مۆنتیڤیدیۆ",
+            "أوروغواي", "الأوروغواي", "مونتيفيديو",
+        ),
+        (),
+    ),
+    (
+        "🇵🇦",
+        "panama.png",
+        (
+            "Panama", "Panamanian", "Panama Canal",
+            "پەنەما", "کەناڵی پەنەما",
+            "بنما", "قناة بنما",
+        ),
+        (),
+    ),
+    (
+        "🇨🇷",
+        "costa_rica.png",
+        (
+            "Costa Rica", "Costa Rican",
+            "کۆستاریکا", "کۆستا ڕیکا",
+            "كوستاريكا",
+        ),
+        (),
+    ),
+    (
+        "🇬🇹",
+        "guatemala.png",
+        (
+            "Guatemala", "Guatemalan",
+            "گواتیمالا",
+            "غواتيمالا",
+        ),
+        (),
+    ),
+    (
+        "🇭🇳",
+        "honduras.png",
+        (
+            "Honduras", "Honduran",
+            "هۆندوراس",
+            "هندوراس",
+        ),
+        (),
+    ),
+    (
+        "🇸🇻",
+        "el_salvador.png",
+        (
+            "El Salvador", "Salvadoran",
+            "ئێل سەلڤادۆر", "سەلڤادۆر",
+            "السلفادور",
+        ),
+        (),
+    ),
+    (
+        "🇳🇮",
+        "nicaragua.png",
+        (
+            "Nicaragua", "Nicaraguan", "Managua",
+            "نیکاراگوا", "ماناگوا",
+            "نيكاراغوا", "ماناغوا",
+        ),
+        (),
+    ),
+    (
+        "🇭🇹",
+        "haiti.png",
+        (
+            "Haiti", "Haitian", "Port-au-Prince",
+            "هایتی", "پۆرت ئۆ پرێنس",
+            "هايتي", "بورت أو برنس",
+        ),
+        (),
+    ),
+    (
+        "🇩🇴",
+        "dominican_republic.png",
+        (
+            "Dominican Republic", "Santo Domingo",
+            "کۆماری دۆمینیکان", "دۆمینیکان",
+            "جمهورية الدومينيكان", "الدومينيكان",
+        ),
+        (),
+    ),
+    (
+        "🇯🇲",
+        "jamaica.png",
+        (
+            "Jamaica", "Jamaican", "Kingston",
+            "جامایکا", "کینگستۆن",
+            "جامايكا",
+        ),
+        (),
+    ),
+    (
+        "🇬🇱",
+        "greenland.png",
+        (
+            "Greenland", "Greenlandic", "Nuuk",
+            "گرینلاند", "گرینلەند",
+            "غرينلاند", "جرينلاند",
+        ),
+        (),
+    ),
+    # Asia & Oceania
+    (
+        "🇮🇳",
+        "india.png",
+        (
+            "India", "Indian", "New Delhi", "Mumbai",
+            "هیندستان", "هیند", "نیودەلهی", "مۆمبای",
+            "الهند", "نيودلهي", "مومباي",
+        ),
+        (),
+    ),
+    (
+        "🇵🇰",
+        "pakistan.png",
+        (
+            "Pakistan", "Pakistani", "Islamabad", "Karachi", "Lahore",
+            "پاکستان", "ئیسلامئاباد", "کەراچی", "لاهۆر",
+            "باكستان", "إسلام آباد", "كراتشي",
+        ),
+        (),
+    ),
+    (
+        "🇦🇫",
+        "afghanistan.png",
+        (
+            "Afghanistan", "Afghan", "Kabul", "Kandahar", "Taliban",
+            "ئەفغانستان", "کابول", "کابوڵ", "کۆنار", "قەندەهار", "تالیبان",
+            "أفغانستان", "افغانستان", "كابل", "قندهار", "طالبان",
+        ),
+        (),
+    ),
+    (
+        "🇯🇵",
+        "japan.png",
+        (
+            "Japan", "Japanese", "Tokyo",
+            "ژاپۆن", "تۆکیۆ",
+            "اليابان", "طوكيو",
+        ),
+        (),
+    ),
+    (
+        "🇹🇼",
+        "taiwan.png",
+        (
+            "Taiwan", "Taiwanese", "Taipei",
+            "تایوان", "تایپێ", "تایپێی",
+            "تايوان", "تايبيه",
+        ),
+        (),
+    ),
+    (
+        "🇦🇺",
+        "australia.png",
+        (
+            "Australia", "Australian", "Canberra", "Sydney", "Melbourne",
+            "ئوسترالیا", "ئوستورالیا", "کانبێرا", "سیدنی",
+            "أستراليا", "استراليا", "كانبرا", "سيدني",
+        ),
+        (),
+    ),
+    (
+        "🇳🇿",
+        "new_zealand.png",
+        (
+            "New Zealand", "Wellington", "Auckland",
+            "نیوزیلەندا", "نیوزلەندا", "وێلینگتۆن",
+            "نيوزيلندا", "ويلينغتون",
+        ),
+        (),
+    ),
+    (
+        "🇮🇩",
+        "indonesia.png",
+        (
+            "Indonesia", "Indonesian", "Jakarta",
+            "ئیندۆنیزیا", "ئەندۆنیزیا", "جاکارتا",
+            "إندونيسيا", "اندونيسيا", "جاكرتا",
+        ),
+        (),
+    ),
+    (
+        "🇲🇾",
+        "malaysia.png",
+        (
+            "Malaysia", "Malaysian", "Kuala Lumpur",
+            "مالیزیا", "کوالالامپور",
+            "ماليزيا", "كوالالمبور",
+        ),
+        (),
+    ),
+    (
+        "🇸🇬",
+        "singapore.png",
+        (
+            "Singapore", "Singaporean",
+            "سەنگافوورە", "سەنگافورە", "سینگاپوور",
+            "سنغافورة",
+        ),
+        (),
+    ),
+    (
+        "🇹🇭",
+        "thailand.png",
+        (
+            "Thailand", "Thai", "Bangkok",
+            "تایلەند", "تایلاند", "بانکۆک",
+            "تايلاند", "تايلند", "بانكوك",
+        ),
+        (),
+    ),
+    (
+        "🇻🇳",
+        "vietnam.png",
+        (
+            "Vietnam", "Vietnamese", "Hanoi",
+            "ڤێتنام", "ڤیەتنام", "هانۆی",
+            "فيتنام", "هانوي",
+        ),
+        (),
+    ),
+    (
+        "🇵🇭",
+        "philippines.png",
+        (
+            "Philippines", "Philippine", "Filipino", "Manila",
+            "فلیپین", "فلیپینییەکان", "مانێلا", "مانیلا",
+            "الفلبين", "مانيلا",
+        ),
+        (),
+    ),
+    (
+        "🇲🇲",
+        "myanmar.png",
+        (
+            "Myanmar", "Burma", "Burmese", "Yangon", "Naypyidaw",
+            "میانمار", "بۆرما",
+            "ميانمار", "بورما",
+        ),
+        (),
+    ),
+    (
+        "🇰🇭",
+        "cambodia.png",
+        (
+            "Cambodia", "Cambodian", "Phnom Penh",
+            "کەمبۆدیا", "پنۆم پێن",
+            "كمبوديا", "بنوم بنه",
+        ),
+        (),
+    ),
+    (
+        "🇲🇳",
+        "mongolia.png",
+        (
+            "Mongolia", "Mongolian", "Ulaanbaatar",
+            "مەنگۆلیا", "ئۆلانباتۆر",
+            "منغوليا", "أولان باتور",
+        ),
+        (),
+    ),
+    (
+        "🇧🇩",
+        "bangladesh.png",
+        (
+            "Bangladesh", "Bangladeshi", "Dhaka",
+            "بەنگلادیش", "بەنگلادێش", "داکا",
+            "بنغلاديش", "بنغلادش", "دكا",
+        ),
+        (),
+    ),
+    (
+        "🇱🇰",
+        "sri_lanka.png",
+        (
+            "Sri Lanka", "Sri Lankan", "Colombo",
+            "سریلانکا", "کۆڵۆمبۆ",
+            "سريلانكا", "كولومبو",
+        ),
+        (),
+    ),
+    (
+        "🇳🇵",
+        "nepal.png",
+        (
+            "Nepal", "Nepalese", "Nepali", "Kathmandu",
+            "نیپاڵ", "کاتماندۆ",
+            "نيبال", "كاتماندو",
+        ),
+        (),
+    ),
+    # Caucasus & Central Asia
+    (
+        "🇦🇲",
+        "armenia.png",
+        (
+            "Armenia", "Armenian", "Yerevan",
+            "ئەرمینیا", "ئەرمەنستان", "یەریڤان", "یێرێڤان",
+            "أرمينيا", "ارمينيا", "يريفان",
+        ),
+        (),
+    ),
+    (
+        "🇦🇿",
+        "azerbaijan.png",
+        (
+            "Azerbaijan", "Azerbaijani", "Baku",
+            "ئازەربایجان", "ئازەربیجان", "باکۆ",
+            "أذربيجان", "اذربيجان", "باكو",
+        ),
+        (),
+    ),
+    (
+        "🇬🇪",
+        "georgia.png",
+        (
+            "Georgia", "Georgian", "Tbilisi",
+            "جۆرجیا", "گورجستان", "تەبلیس", "تبلیسی",
+            "جورجيا", "تبليسي",
+        ),
+        (),
+    ),
+    (
+        "🇰🇿",
+        "kazakhstan.png",
+        (
+            "Kazakhstan", "Kazakh", "Astana", "Almaty",
+            "کازاخستان", "ئاستانا",
+            "كازاخستان", "أستانا",
+        ),
+        (),
+    ),
+    (
+        "🇺🇿",
+        "uzbekistan.png",
+        (
+            "Uzbekistan", "Uzbek", "Tashkent",
+            "ئۆزبەکستان", "تاشکەند",
+            "أوزبكستان", "اوزبكستان", "طشقند",
+        ),
+        (),
+    ),
+    (
+        "🇹🇲",
+        "turkmenistan.png",
+        (
+            "Turkmenistan", "Ashgabat",
+            "تورکمانستان", "ئەشقاباد",
+            "تركمانستان", "عشق آباد",
+        ),
+        (),
+    ),
+    (
+        "🇰🇬",
+        "kyrgyzstan.png",
+        (
+            "Kyrgyzstan", "Kyrgyz", "Bishkek",
+            "قیرغیزستان", "قرغیزستان", "بیشکێک",
+            "قيرغيزستان", "قرغيزستان", "بيشكيك",
+        ),
+        (),
+    ),
+    (
+        "🇹🇯",
+        "tajikistan.png",
+        (
+            "Tajikistan", "Tajik", "Dushanbe",
+            "تاجیکستان", "دوشەنبە",
+            "طاجيكستان", "دوشنبه",
+        ),
+        (),
+    ),
+    # Europe
+    (
+        "🇪🇸",
+        "spain.png",
+        (
+            "Spain", "Spanish", "Madrid", "Barcelona",
+            "ئیسپانیا", "مەدرید", "بارسێلۆنا",
+            "إسبانيا", "اسبانيا", "مدريد",
+        ),
+        (),
+    ),
+    (
+        "🇵🇱",
+        "poland.png",
+        (
+            "Poland", "Polish", "Warsaw",
+            "پۆڵەندا", "پۆڵۆنیا", "وارسۆ",
+            "بولندا", "وارسو",
+        ),
+        (),
+    ),
+    (
+        "🇬🇷",
+        "greece.png",
+        (
+            "Greece", "Greek", "Athens",
+            "یۆنان", "ئەسینا",
+            "اليونان", "أثينا",
+        ),
+        (),
+    ),
+    (
+        "🇨🇾",
+        "cyprus.png",
+        (
+            "Cyprus", "Cypriot", "Nicosia",
+            "قوبرس", "نیکۆسیا",
+            "قبرص", "نيقوسيا",
+        ),
+        (),
+    ),
+    (
+        "🇧🇾",
+        "belarus.png",
+        (
+            "Belarus", "Belarusian", "Minsk", "Lukashenko",
+            "بیلاڕووس", "بیلاڕوس", "بیلاڕووسیا", "مینسک", "لوکاشینکۆ",
+            "بيلاروسيا", "بيلاروس", "مينسك", "لوكاشينكو",
+        ),
+        (),
+    ),
+    (
+        "🇸🇪",
+        "sweden.png",
+        (
+            "Sweden", "Swedish", "Stockholm",
+            "سوید", "ستۆکهۆڵم",
+            "السويد", "ستوكهولم",
+        ),
+        (),
+    ),
+    (
+        "🇫🇮",
+        "finland.png",
+        (
+            "Finland", "Finnish", "Helsinki",
+            "فینلەندا", "فینلاند", "هێلسنکی",
+            "فنلندا", "هلسنكي",
+        ),
+        (),
+    ),
+    (
+        "🇳🇴",
+        "norway.png",
+        (
+            "Norway", "Norwegian", "Oslo",
+            "نەرویج", "نەرویژ", "ئۆسلۆ",
+            "النرويج", "أوسلو",
+        ),
+        (),
+    ),
+    (
+        "🇩🇰",
+        "denmark.png",
+        (
+            "Denmark", "Danish", "Copenhagen",
+            "دانیمارک", "کۆپنهاگن",
+            "الدنمارك", "كوبنهاغن",
+        ),
+        (),
+    ),
+    (
+        "🇮🇸",
+        "iceland.png",
+        (
+            "Iceland", "Icelandic", "Reykjavik",
+            "ئایسلەندا", "ئایسلاند", "ڕێکیاڤیک",
+            "آيسلندا", "أيسلندا", "ريكيافيك",
+        ),
+        (),
+    ),
+    (
+        "🇮🇪",
+        "ireland.png",
+        (
+            "Ireland", "Irish", "Dublin",
+            "ئێرلەندا", "ئایرلەندا", "دەبلن",
+            "أيرلندا", "ايرلندا", "دبلن",
+        ),
+        (),
+    ),
+    (
+        "🇳🇱",
+        "netherlands.png",
+        (
+            "Netherlands", "Dutch", "Amsterdam", "The Hague",
+            "هۆڵەندا", "ئەمستردام", "لاهای",
+            "هولندا", "أمستردام", "لاهاي",
+        ),
+        (),
+    ),
+    (
+        "🇧🇪",
+        "belgium.png",
+        (
+            "Belgium", "Belgian",
+            "بەلجیکا",
+            "بلجيكا",
+        ),
+        (),
+    ),
+    (
+        "🇱🇺",
+        "luxembourg.png",
+        (
+            "Luxembourg",
+            "لۆکسمبۆرگ",
+            "لوكسمبورغ",
+        ),
+        (),
+    ),
+    (
+        "🇨🇭",
+        "switzerland.png",
+        (
+            "Switzerland", "Swiss", "Geneva", "Zurich", "Bern",
+            "سویسرا", "جنێڤ", "زیورخ",
+            "سويسرا", "جنيف", "زيورخ",
+        ),
+        (),
+    ),
+    (
+        "🇦🇹",
+        "austria.png",
+        (
+            "Austria", "Austrian", "Vienna",
+            "نەمسا", "ڤییەنا", "ڤیەننا",
+            "النمسا", "فيينا",
+        ),
+        (),
+    ),
+    (
+        "🇭🇺",
+        "hungary.png",
+        (
+            "Hungary", "Hungarian", "Budapest", "Orban",
+            "هەنگاریا", "مەجەرستان", "بوداپێست", "ئۆربان",
+            "المجر", "هنغاريا", "بودابست", "أوربان",
+        ),
+        (),
+    ),
+    (
+        "🇷🇸",
+        "serbia.png",
+        (
+            "Serbia", "Serbian", "Belgrade",
+            "سربیا", "سڕبیا", "بەلگراد",
+            "صربيا", "بلغراد",
+        ),
+        (),
+    ),
+    (
+        "🇵🇹",
+        "portugal.png",
+        (
+            "Portugal", "Portuguese", "Lisbon",
+            "پورتوگال", "پرتوگال", "لشبۆنە",
+            "البرتغال", "لشبونة",
+        ),
+        (),
+    ),
+    (
+        "🇨🇿",
+        "czechia.png",
+        (
+            "Czech Republic", "Czechia", "Czech", "Prague",
+            "کۆماری چیک", "چیک", "پراگ",
+            "التشيك", "جمهورية التشيك", "براغ",
+        ),
+        (),
+    ),
+    (
+        "🇸🇰",
+        "slovakia.png",
+        (
+            "Slovakia", "Slovak", "Bratislava",
+            "سلۆڤاکیا", "براتیسلاڤا",
+            "سلوفاكيا", "براتيسلافا",
+        ),
+        (),
+    ),
+    (
+        "🇷🇴",
+        "romania.png",
+        (
+            "Romania", "Romanian", "Bucharest",
+            "ڕۆمانیا", "رۆمانیا", "بوخارست",
+            "رومانيا", "بوخارست",
+        ),
+        (),
+    ),
+    (
+        "🇧🇬",
+        "bulgaria.png",
+        (
+            "Bulgaria", "Bulgarian", "Sofia",
+            "بولگاریا", "سۆفیا",
+            "بلغاريا", "صوفيا",
+        ),
+        (),
+    ),
+    (
+        "🇭🇷",
+        "croatia.png",
+        (
+            "Croatia", "Croatian", "Zagreb",
+            "کرواتیا", "زاگرێب",
+            "كرواتيا", "زغرب",
+        ),
+        (),
+    ),
+    (
+        "🇸🇮",
+        "slovenia.png",
+        (
+            "Slovenia", "Slovenian", "Ljubljana",
+            "سلۆڤینیا", "لوبلیانا",
+            "سلوفينيا", "ليوبليانا",
+        ),
+        (),
+    ),
+    (
+        "🇧🇦",
+        "bosnia.png",
+        (
+            "Bosnia and Herzegovina", "Bosnia", "Bosnian", "Sarajevo",
+            "بۆسنە", "بۆسنیا", "سارایێڤۆ",
+            "البوسنة والهرسك", "البوسنة", "سراييفو",
+        ),
+        (),
+    ),
+    (
+        "🇦🇱",
+        "albania.png",
+        (
+            "Albania", "Albanian", "Tirana",
+            "ئەلبانیا", "تیرانا",
+            "ألبانيا", "البانيا", "تيرانا",
+        ),
+        (),
+    ),
+    (
+        "🇽🇰",
+        "kosovo.png",
+        (
+            "Kosovo", "Kosovar", "Pristina",
+            "کۆسۆڤۆ", "پریشتینا",
+            "كوسوفو", "بريشتينا",
+        ),
+        (),
+    ),
+    (
+        "🇲🇪",
+        "montenegro.png",
+        (
+            "Montenegro", "Podgorica",
+            "مۆنتینیگرۆ", "چیای ڕەش",
+            "الجبل الأسود", "مونتينيغرو",
+        ),
+        (),
+    ),
+    (
+        "🇲🇩",
+        "moldova.png",
+        (
+            "Moldova", "Moldovan", "Chisinau",
+            "مۆلدۆڤا", "کیشیناۆ",
+            "مولدوفا", "كيشيناو",
+        ),
+        (),
+    ),
+    (
+        "🇪🇪",
+        "estonia.png",
+        (
+            "Estonia", "Estonian", "Tallinn",
+            "ئیستۆنیا", "تالین",
+            "إستونيا", "استونيا", "تالين",
+        ),
+        (),
+    ),
+    (
+        "🇱🇻",
+        "latvia.png",
+        (
+            "Latvia", "Latvian", "Riga",
+            "لاتڤیا", "ڕیگا",
+            "لاتفيا", "ريغا",
+        ),
+        (),
+    ),
+    (
+        "🇱🇹",
+        "lithuania.png",
+        (
+            "Lithuania", "Lithuanian", "Vilnius",
+            "لیتوانیا", "ڤیلنیوس",
+            "ليتوانيا", "فيلنيوس",
+        ),
+        (),
+    ),
+    (
+        "🇲🇹",
+        "malta.png",
+        (
+            "Malta", "Maltese", "Valletta",
+            "ماڵتا", "ڤالێتا",
+            "مالطا", "فاليتا",
+        ),
+        (),
+    ),
+    (
+        "🇻🇦",
+        "vatican.png",
+        (
+            "Vatican", "Holy See",
+            "ڤاتیکان",
+            "الفاتيكان",
+        ),
+        (),
+    ),
+    # Africa
+    (
+        "🇸🇩",
+        "sudan.png",
+        (
+            "Sudan", "Sudanese", "Khartoum", "Darfur",
+            "سوودان", "سودان", "خەرتووم", "دارفور",
+            "السودان", "الخرطوم", "دارفور",
+        ),
+        (),
+    ),
+    (
+        "🇸🇴",
+        "somalia.png",
+        (
+            "Somalia", "Somali", "Mogadishu", "Baidoa",
+            "سۆماڵ", "سۆماڵیا", "مۆگادیشۆ", "بەیدۆوا",
+            "الصومال", "مقديشو",
+        ),
+        (),
+    ),
+    (
+        "🇱🇾",
+        "libya.png",
+        (
+            "Libya", "Libyan", "Tripoli", "Benghazi",
+            "لیبیا", "تەرابلوس", "بەنغازی",
+            "ليبيا", "طرابلس", "بنغازي",
+        ),
+        (),
+    ),
+    (
+        "🇲🇦",
+        "morocco.png",
+        (
+            "Morocco", "Moroccan", "Rabat", "Casablanca",
+            "مەغریب", "مەراکیش", "ڕیبات",
+            "المغرب", "الرباط", "الدار البيضاء",
+        ),
+        (),
+    ),
+    (
+        "🇩🇿",
+        "algeria.png",
+        (
+            "Algeria", "Algerian", "Algiers",
+            "جەزائیر", "ئەلجەزائیر",
+            "الجزائر",
+        ),
+        (),
+    ),
+    (
+        "🇹🇳",
+        "tunisia.png",
+        (
+            "Tunisia", "Tunisian", "Tunis",
+            "توونس", "تونس",
+            "تونس",
+        ),
+        (),
+    ),
+    (
+        "🇲🇷",
+        "mauritania.png",
+        (
+            "Mauritania", "Mauritanian", "Nouakchott",
+            "مۆریتانیا", "نواکشۆت",
+            "موريتانيا", "نواكشوط",
+        ),
+        (),
+    ),
+    (
+        "🇳🇬",
+        "nigeria.png",
+        (
+            "Nigeria", "Nigerian", "Abuja", "Lagos",
+            "نایجیریا", "نێجیریا", "ئەبوجا", "لاگۆس",
+            "نيجيريا", "أبوجا", "لاغوس",
+        ),
+        (),
+    ),
+    (
+        "🇪🇹",
+        "ethiopia.png",
+        (
+            "Ethiopia", "Ethiopian", "Addis Ababa",
+            "ئەسیوبیا", "ئەسیوپیا", "ئەدیس ئەبابا",
+            "إثيوبيا", "اثيوبيا", "أديس أبابا",
+        ),
+        (),
+    ),
+    (
+        "🇰🇪",
+        "kenya.png",
+        (
+            "Kenya", "Kenyan", "Nairobi",
+            "کینیا", "نایرۆبی",
+            "كينيا", "نيروبي",
+        ),
+        (),
+    ),
+    (
+        "🇪🇷",
+        "eritrea.png",
+        (
+            "Eritrea", "Eritrean", "Asmara",
+            "ئەریتریا", "ئەسمەرە",
+            "إريتريا", "اريتريا", "أسمرة",
+        ),
+        (),
+    ),
+    (
+        "🇩🇯",
+        "djibouti.png",
+        (
+            "Djibouti",
+            "جیبۆتی",
+            "جيبوتي",
+        ),
+        (),
+    ),
+    (
+        "🇺🇬",
+        "uganda.png",
+        (
+            "Uganda", "Ugandan", "Kampala",
+            "ئۆگەندا", "کامپالا",
+            "أوغندا", "اوغندا", "كمبالا",
+        ),
+        (),
+    ),
+    (
+        "🇹🇿",
+        "tanzania.png",
+        (
+            "Tanzania", "Tanzanian", "Dodoma", "Dar es Salaam",
+            "تەنزانیا", "داروسەلام",
+            "تنزانيا", "دار السلام",
+        ),
+        (),
+    ),
+    (
+        "🇷🇼",
+        "rwanda.png",
+        (
+            "Rwanda", "Rwandan", "Kigali",
+            "ڕواندا", "رواندا", "کیگالی",
+            "رواندا", "كيغالي",
+        ),
+        (),
+    ),
+    (
+        "🇨🇩",
+        "dr_congo.png",
+        (
+            "Democratic Republic of the Congo", "DR Congo", "Congolese", "Kinshasa",
+            "کۆنگۆی دیموکرات", "کۆنگۆ", "کینشاسا",
+            "الكونغو الديمقراطية", "الكونغو", "كينشاسا",
+        ),
+        ("DRC",),
+    ),
+    (
+        "🇬🇭",
+        "ghana.png",
+        (
+            "Ghana", "Ghanaian", "Accra",
+            "گانا", "ئەکرا",
+            "غانا", "أكرا",
+        ),
+        (),
+    ),
+    (
+        "🇸🇳",
+        "senegal.png",
+        (
+            "Senegal", "Senegalese", "Dakar",
+            "سەنیگال", "داکار",
+            "السنغال", "داكار",
+        ),
+        (),
+    ),
+    (
+        "🇨🇮",
+        "ivory_coast.png",
+        (
+            "Ivory Coast", "Cote d'Ivoire", "Côte d'Ivoire", "Abidjan",
+            "کۆتدیڤوار", "کەناری عاج", "ئابیدجان",
+            "ساحل العاج", "كوت ديفوار", "أبيدجان",
+        ),
+        (),
+    ),
+    (
+        "🇨🇲",
+        "cameroon.png",
+        (
+            "Cameroon", "Cameroonian", "Yaounde",
+            "کامیرۆن", "یاوندی",
+            "الكاميرون", "ياوندي",
+        ),
+        (),
+    ),
+    (
+        "🇦🇴",
+        "angola.png",
+        (
+            "Angola", "Angolan", "Luanda",
+            "ئەنگۆلا", "لواندا",
+            "أنغولا", "انغولا", "لواندا",
+        ),
+        (),
+    ),
+    (
+        "🇲🇿",
+        "mozambique.png",
+        (
+            "Mozambique", "Mozambican", "Maputo",
+            "مۆزەمبیق", "ماپوتۆ",
+            "موزمبيق", "مابوتو",
+        ),
+        (),
+    ),
+    (
+        "🇿🇼",
+        "zimbabwe.png",
+        (
+            "Zimbabwe", "Zimbabwean", "Harare",
+            "زیمبابۆی", "هاراری",
+            "زيمبابوي", "هراري",
+        ),
+        (),
+    ),
+    (
+        "🇿🇲",
+        "zambia.png",
+        (
+            "Zambia", "Zambian", "Lusaka",
+            "زامبیا", "لوساکا",
+            "زامبيا", "لوساكا",
+        ),
+        (),
+    ),
+    (
+        "🇲🇱",
+        "mali.png",
+        (
+            # Avoid bare Arabic/Persian "مالي" which means "financial" in Arabic news!
+            "Mali", "Malian", "Bamako",
+            "وڵاتی مالی", "باماکۆ",
+            "دولة مالي", "جمهورية مالي", "باماكو",
+        ),
+        (),
+    ),
+    (
+        "🇳🇪",
+        "niger.png",
+        (
+            "Niger", "Nigerien", "Niamey",
+            "نیجەر", "نیامی",
+            "النيجر", "نيامي",
+        ),
+        (),
+    ),
+    (
+        "🇧🇫",
+        "burkina_faso.png",
+        (
+            "Burkina Faso", "Ouagadougou",
+            "بۆرکینا فاسۆ", "بورکینا فاسۆ",
+            "بوركينا فاسو", "واغادوغو",
+        ),
+        (),
+    ),
+    (
+        "🇹🇩",
+        "chad.png",
+        (
+            "Chad", "Chadian", "N'Djamena",
+            "چاد", "ئەنجامینا",
+            "تشاد", "نجامينا",
+        ),
+        (),
+    ),
+    (
+        "🇲🇬",
+        "madagascar.png",
+        (
+            "Madagascar", "Antananarivo",
+            "ماداگاسکار",
+            "مدغشقر",
+        ),
+        (),
+    ),
+    (
+        "🇳🇦",
+        "namibia.png",
+        (
+            "Namibia", "Namibian", "Windhoek",
+            "نامیبیا", "ویندهۆک",
+            "ناميبيا", "ويندهوك",
+        ),
+        (),
+    ),
+    (
+        "🇧🇼",
+        "botswana.png",
+        (
+            "Botswana", "Gaborone",
+            "بۆتسوانا",
+            "بوتسوانا",
+        ),
+        (),
+    ),
+    (
+        "🇬🇦",
+        "gabon.png",
+        (
+            "Gabon", "Gabonese", "Libreville",
+            "گابۆن", "لیبرڤیل",
+            "الغابون", "ليبرفيل",
+        ),
+        (),
+    ),
 )
+
+# Backward-compatible 3-tuple view + flag emoji <-> card PNG filename lookup maps
+_COUNTRY_FLAG_EMOJI_SPECS: tuple[tuple[str, tuple[str, ...], tuple[str, ...]], ...] = tuple(
+    (flag, ci_terms, cs_terms) for flag, _fname, ci_terms, cs_terms in _WORLD_COUNTRY_FLAG_SPECS
+)
+FLAG_EMOJI_TO_FILENAME: dict[str, str] = {
+    flag: fname for flag, fname, _ci, _cs in _WORLD_COUNTRY_FLAG_SPECS
+}
+FILENAME_TO_FLAG_EMOJI: dict[str, str] = {
+    fname: flag for flag, fname, _ci, _cs in _WORLD_COUNTRY_FLAG_SPECS
+}
 
 _KURDISH_SCRIPT_WORD_RE = re.compile(r"[\u0621-\u064A\u0671-\u06D5]")
 # Allow common Sorani/Arabic attached inflectional suffixes (ی، یی، ەکان، ان، دا، ش، ...) on non-Latin terms
-_RTL_TERM_RIGHT = r"(?:(?:ی|یی|ییەکان|ەکان|ان|انی|دا|ش|یش|ە)?)(?![A-Za-z0-9_\u0621-\u064A\u0660-\u0669\u0671-\u06D5\u06F0-\u06F9\u200C])"
+_RTL_TERM_RIGHT = r"(?:(?:یەکان|ییەکان|ەکان|یی|انی|ان|دا|ش|یش|ی|ە)?)(?![A-Za-z0-9_\u0621-\u064A\u0660-\u0669\u0671-\u06D5\u06F0-\u06F9\u200C])"
 
 
 def _compile_flag_emoji_matchers() -> list[tuple[str, re.Pattern[str]]]:
@@ -822,7 +2090,7 @@ def _compile_flag_emoji_matchers() -> list[tuple[str, re.Pattern[str]]]:
         for term in sorted(ci_terms, key=len, reverse=True):
             esc = re.escape(term).replace(r"\ ", r"\s+")
             if _KURDISH_SCRIPT_WORD_RE.search(term):
-                ci_parts.append(rf"{_BOUNDARY_LEFT}(?:[وبلف])?(?:ال|بە|لە)?{esc}{_RTL_TERM_RIGHT}")
+                ci_parts.append(rf"{_BOUNDARY_LEFT}(?:[وبلف])?(?:ال|بە|لە|بۆ)?{esc}{_RTL_TERM_RIGHT}")
             elif term.endswith("."):
                 ci_parts.append(rf"(?<![A-Za-z0-9_]){esc}(?![A-Za-z0-9_])")
             else:
@@ -914,8 +2182,10 @@ def extract_article_country_flags(
 ) -> str:
     """
     Extract up to `max_flags` unique country/region flag emojis for an Article:
-      1. Prefer translated Sorani headline (`clean_title`), then `original_title`.
-      2. Fall back to `clean_summary`, then `original_summary` only when headlines match nothing.
+      1. ALWAYS place countries detected in the headline first (`clean_title`, then `original_title`).
+      2. If fewer than `max_flags` countries appear in the headline, top up with additional unique
+         countries mentioned in the body (`clean_summary`, then `original_summary`), preserving
+         strict headline-first ordering.
       3. Never emit `☀️` when the article fails `is_genuine_kurdistan_event` and targets a foreign country.
     """
     cap = int(getattr(config, "TELEGRAM_MAX_HEADLINE_FLAGS", 3)) if max_flags is None else max(1, int(max_flags))
@@ -928,22 +2198,29 @@ def extract_article_country_flags(
     except Exception:
         pass
 
-    def _filter_flags(found: list[str]) -> list[str]:
-        if allow_kurdistan_flag:
-            return found[:cap]
-        return [f for f in found if f != "☀️"][:cap]
+    collected: list[str] = []
 
+    def _append_from(text: str) -> None:
+        if not text or len(collected) >= cap:
+            return
+        for flag in _extract_flags_from_text(text, max_flags=cap + 2):
+            if flag == "☀️" and not allow_kurdistan_flag:
+                continue
+            if flag not in collected:
+                collected.append(flag)
+                if len(collected) >= cap:
+                    break
+
+    # 1. Headline candidates strictly first (translated headline, then original headline)
     for candidate_headline in (clean_title, getattr(article, "original_title", "") or ""):
-        found = _filter_flags(_extract_flags_from_text(candidate_headline, max_flags=cap + 1))
-        if found:
-            return "".join(found)
+        _append_from(candidate_headline)
 
-    for candidate_body in (clean_summary, getattr(article, "original_summary", "") or ""):
-        found = _filter_flags(_extract_flags_from_text(candidate_body, max_flags=cap + 1))
-        if found:
-            return "".join(found)
+    # 2. Top up remaining slots (or fall back if headline had none) from body
+    if len(collected) < cap:
+        for candidate_body in (clean_summary, getattr(article, "original_summary", "") or ""):
+            _append_from(candidate_body)
 
-    return ""
+    return "".join(collected[:cap])
 _DUPLICATE_PUNCT_RE = re.compile(r"[.!؟?،,؛;:\"'«»“”‘’()\[\]{}\-–—_|/\\]+")
 _ALL_DIGITS_TO_ASCII = str.maketrans("٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹", "01234567890123456789")
 _SAFE_SENTENCE_SPLIT_RE = re.compile(

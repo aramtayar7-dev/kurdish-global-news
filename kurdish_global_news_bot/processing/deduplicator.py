@@ -741,6 +741,13 @@ def deduplicate_in_batch_clusters(
             if idx == winner_idx:
                 continue
             dropped_art = articles[idx]
+            # Defensively ensure a cluster winner never loses an available video/image from a dropped duplicate
+            dropped_vid = (getattr(dropped_art, "video_url", None) or "").strip()
+            if dropped_vid and not (getattr(winner_art, "video_url", None) or "").strip():
+                winner_art.video_url = dropped_vid
+            dropped_img = (getattr(dropped_art, "image_url", None) or "").strip()
+            if dropped_img and not (getattr(winner_art, "image_url", None) or "").strip():
+                winner_art.image_url = dropped_img
             reason = edge_reasons.get((winner_idx, idx)) or "in_batch_osint_cluster_duplicate"
             dropped_records.append((dropped_art, winner_art, reason))
             dropped_ids.append(str(dropped_art.id if dropped_art.id is not None else dropped_art.source_name))

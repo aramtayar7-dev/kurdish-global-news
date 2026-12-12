@@ -105,9 +105,10 @@ def test_somalia_baidoa_southwest_state_never_classified_as_kurdistan(article_fa
     assert "☀️" not in message
     assert "📂 کوردستان" not in message
 
-    # Card generator must NOT resolve kurdistan pill color (amber) or Kurdistan flag
+    # Card generator must NOT resolve kurdistan pill color (amber) or Kurdistan flag (resolves Somalia instead)
     gen = NewsCardGenerator()
-    assert gen._resolve_article_flag_path(art_forced) is None
+    resolved_flag = gen._resolve_article_flag_path(art_forced)
+    assert resolved_flag is not None and resolved_flag.name == "somalia.png"
     with patch("processing.card_generator.resolve_category_display", wraps=__import__("processing.content_formatter", fromlist=["resolve_category_display"]).resolve_category_display) as spy_disp:
         card_bytes = gen.render_card_sync(art_forced)
         assert len(card_bytes) > 1000

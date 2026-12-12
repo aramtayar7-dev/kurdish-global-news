@@ -453,6 +453,18 @@ class LivePostUpdater:
         if not isinstance(published_event, PublishedEvent) or not published_event.telegram_message_id:
             return LiveUpdateResult(False, "skipped", reason="no_matching_published_event")
 
+        # Never collapse a video update into an in-place text/caption edit; anchor it as a threaded send_video reply.
+        if (getattr(article, "video_url", None) or "").strip():
+            if getattr(article, "thread_root_message_id", None) is None:
+                article.thread_root_message_id = int(published_event.telegram_message_id)
+            article.is_thread_update = True
+            return LiveUpdateResult(
+                False,
+                "skipped",
+                message_id=published_event.telegram_message_id,
+                reason="video_update_requires_send_video",
+            )
+
         ref = now or datetime.now(timezone.utc)
         if ref.tzinfo is None:
             ref = ref.replace(tzinfo=timezone.utc)

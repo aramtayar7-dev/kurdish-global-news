@@ -892,6 +892,11 @@ class NewsEngine:
                 clean.append(art)
                 continue
 
+            # Telethon videos (`telethon://...`) are strictly lazy-downloaded ONLY for final winners right before send_video
+            if str(video_url).strip().lower().startswith("telethon://"):
+                clean.append(art)
+                continue
+
             # If tests replaced publish_article with a mock, defer handling to mocked publisher
             pub_fn = getattr(self._publisher, "publish_article", None)
             if hasattr(pub_fn, "assert_awaited"):
