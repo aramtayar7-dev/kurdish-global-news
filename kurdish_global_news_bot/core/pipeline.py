@@ -352,53 +352,10 @@ class ArticlePipeline:
         same_batch_winners: Optional[list[Article]],
     ) -> Optional[Article]:
         """
-        When a same-batch duplicate carries a `video_url` (e.g., `telethon://...` or direct MP4)
-        and matches an already-accepted text-only winner in the same batch, attach `video_url`
-        (and fallback `image_url`) onto the winner so videos are never lost to text-only breaking alerts.
+        Cross-article media transplantation is intentionally disabled to prevent
+        attaching one story's `video_url` or `media_group` onto a different article.
+        Each published article must strictly retain only its own original source media.
         """
-        if not same_batch_winners:
-            return None
-        dup_vid = (getattr(duplicate_art, "video_url", None) or "").strip()
-        dup_mg = getattr(duplicate_art, "media_group", None) or []
-        if not dup_vid and len(dup_mg) < 2:
-            return None
-
-        target: Optional[Article] = None
-        if matched_id is not None:
-            for w in same_batch_winners:
-                if w.id is not None and w.id == matched_id:
-                    target = w
-                    break
-        if target is None and matched_title:
-            mt = matched_title.strip()
-            for w in same_batch_winners:
-                if mt and mt in {(w.original_title or "").strip(), (w.translated_title or "").strip()}:
-                    target = w
-                    break
-        if target is None:
-            return None
-
-        preserved_any = False
-        if dup_vid and not (getattr(target, "video_url", None) or "").strip():
-            target.video_url = dup_vid
-            preserved_any = True
-        if len(dup_mg) >= 2 and len(getattr(target, "media_group", None) or []) < 2:
-            target.media_group = [dict(item) for item in dup_mg]
-            preserved_any = True
-        if preserved_any:
-            dup_img = (getattr(duplicate_art, "image_url", None) or "").strip()
-            if dup_img and not (getattr(target, "image_url", None) or "").strip():
-                target.image_url = dup_img
-            logger.info(
-                "[BATCH DEDUP MEDIA PRESERVED] Attached video_url=%s album_items=%d from duplicate #%s (%s) to winner #%s (%s).",
-                (dup_vid or "none")[:90],
-                len(dup_mg),
-                duplicate_art.id,
-                duplicate_art.source_name,
-                target.id,
-                target.source_name,
-            )
-            return target
         return None
 
     async def _local_pre_screen_candidate(
@@ -499,12 +456,6 @@ class ArticlePipeline:
                 logger.info("Article %s is a meaningful update to existing event.", article_id)
 
         if dedup_res.is_duplicate:
-            self._preserve_video_from_same_batch_duplicate(
-                article,
-                matched_id=dedup_res.matched_id,
-                matched_title=dedup_res.matched_title,
-                same_batch_winners=same_batch_winners,
-            )
             return await self._reject_duplicate_event(
                 article,
                 matched_id=dedup_res.matched_id,
@@ -628,12 +579,6 @@ class ArticlePipeline:
                 article, extra_recent=combined_extra, recent_history=recent_history
             )
             if ev_dup.is_duplicate:
-                self._preserve_video_from_same_batch_duplicate(
-                    article,
-                    matched_id=ev_dup.matched_id,
-                    matched_title=ev_dup.matched_title,
-                    same_batch_winners=same_batch_winners,
-                )
                 article.thread_root_message_id = None
                 article.is_thread_update = False
                 return await self._reject_duplicate_event(

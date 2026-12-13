@@ -115,11 +115,17 @@ class TestTelethonDiscoveryAndSizeCaps:
                 "Field reporter sends circular video note from border crossing as aid convoy prepares to enter.",
                 round_size=4 * mb,
             ),
-            # 4. Oversized video (60 MB > 45 MB) -> skipped cleanly (`video_url is None`)
+            # 4. Compressible HD video (60 MB: between 48 MB and 100 MB) -> kept for FFmpeg compression
             _fake_tg_message(
                 1004,
-                "Full press conference briefing exceeds Telegram Bot API upload cap for video publishing.",
+                "TRT World field report covers survivor rescue operations in eastern Ukraine after strike.",
                 video_size=60 * mb,
+            ),
+            # 4b. Truly oversized video (120 MB > 100 MB compression cap) -> skipped cleanly (`video_url is None`)
+            _fake_tg_message(
+                1007,
+                "Full press conference briefing exceeds maximum compressible Telegram video limit.",
+                video_size=120 * mb,
             ),
             # 5. Grouped album: message 1005 holds caption text, sibling 1006 holds video (18 MB)
             _fake_tg_message(
@@ -139,11 +145,12 @@ class TestTelethonDiscoveryAndSizeCaps:
         articles = parse_telethon_channel_messages(messages, ch_cfg, max_age_hours=24.0)
         by_url = {a.url: a for a in articles}
 
-        assert len(articles) == 5
+        assert len(articles) == 6
         assert by_url["https://t.me/clashreport/1001"].video_url == "telethon://clashreport/1001"
         assert by_url["https://t.me/clashreport/1002"].video_url == "telethon://clashreport/1002"
         assert by_url["https://t.me/clashreport/1003"].video_url == "telethon://clashreport/1003"
-        assert by_url["https://t.me/clashreport/1004"].video_url is None
+        assert by_url["https://t.me/clashreport/1004"].video_url == "telethon://clashreport/1004"
+        assert by_url["https://t.me/clashreport/1007"].video_url is None
         # Album post uses captioned msg 1005 for canonical URL and sibling video msg 1006 for lazy URI!
         assert by_url["https://t.me/clashreport/1005"].video_url == "telethon://clashreport/1006"
 
@@ -451,9 +458,14 @@ class TestCrossLanguageBatchDedupVideoPreservation:
             with patch.object(pipeline._ranker, "evaluate_batch_relevance", side_effect=_fake_batch_eval):
                 eligible, _counts = await pipeline.evaluate_batch_candidates([aj_text, clash_vid])
 
-            # Exactly ONE winner survives, and it MUST retain the telethon:// video_url!
+            # Exactly ONE winner survives, and it MUST strictly retain only its OWN original media
+            # (never transplanting another article's video_url onto a different post!)
             assert len(eligible) == 1
-            assert eligible[0].video_url == "telethon://clashreport/81002"
+            if eligible[0].id == aj_text.id:
+                assert eligible[0].video_url is None
+            else:
+                assert eligible[0].id == clash_vid.id
+                assert eligible[0].video_url == "telethon://clashreport/81002"
         finally:
             await db.close()
 
@@ -472,7 +484,7 @@ def test_telethon_config_workflow_requirements_and_session_script_present():
     for var_name in ("TG_API_ID", "TG_API_HASH", "TG_SESSION_STRING", "TG_MAX_VIDEO_MB"):
         assert var_name in env_example
         assert hasattr(config, var_name)
-    assert config.TG_MAX_VIDEO_MB == 45
+    assert config.TG_MAX_VIDEO_MB == 48
     assert "${{ secrets.TG_API_ID }}" in workflow_yml
     assert "${{ secrets.TG_API_HASH }}" in workflow_yml
     assert "${{ secrets.TG_SESSION_STRING }}" in workflow_yml

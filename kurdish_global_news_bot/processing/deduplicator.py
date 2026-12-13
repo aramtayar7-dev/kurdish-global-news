@@ -742,16 +742,8 @@ def deduplicate_in_batch_clusters(
             if idx == winner_idx:
                 continue
             dropped_art = articles[idx]
-            # Defensively ensure a cluster winner never loses an available video/album/image from a dropped duplicate
-            dropped_vid = (getattr(dropped_art, "video_url", None) or "").strip()
-            if dropped_vid and not (getattr(winner_art, "video_url", None) or "").strip():
-                winner_art.video_url = dropped_vid
-            dropped_mg = getattr(dropped_art, "media_group", None) or []
-            if len(dropped_mg) >= 2 and len(getattr(winner_art, "media_group", None) or []) < 2:
-                winner_art.media_group = [dict(item) for item in dropped_mg]
-            dropped_img = (getattr(dropped_art, "image_url", None) or "").strip()
-            if dropped_img and not (getattr(winner_art, "image_url", None) or "").strip():
-                winner_art.image_url = dropped_img
+            # Strictly never copy/transplant video_url, media_group, or image_url from a dropped
+            # duplicate onto the winner: each published article must use only its own original media.
             reason = edge_reasons.get((winner_idx, idx)) or "in_batch_osint_cluster_duplicate"
             dropped_records.append((dropped_art, winner_art, reason))
             dropped_ids.append(str(dropped_art.id if dropped_art.id is not None else dropped_art.source_name))
