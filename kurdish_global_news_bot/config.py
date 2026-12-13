@@ -117,6 +117,12 @@ MIN_GLOBAL_RELEVANCE_SCORE: int = _int(os.getenv("MIN_GLOBAL_RELEVANCE_SCORE"), 
 ENABLE_IMAGES: bool = _bool(os.getenv("ENABLE_IMAGES"), True)
 # Overlay circular KGN corner logo onto photos uploaded via send_media_group albums
 BRAND_ALBUM_PHOTO_WATERMARK: bool = _bool(os.getenv("BRAND_ALBUM_PHOTO_WATERMARK"), True)
+# Maximum manual admin video size (MB) watermarked in serverless runtime before falling back to file_id
+ADMIN_VIDEO_WATERMARK_MAX_MB: int = max(1, min(48, _int(os.getenv("ADMIN_VIDEO_WATERMARK_MAX_MB"), 20)))
+# Bounded FFmpeg timeout (seconds) for manual admin video watermarking in serverless webhooks
+ADMIN_VIDEO_WATERMARK_TIMEOUT_SECONDS: float = max(
+    5.0, min(55.0, _float(os.getenv("ADMIN_VIDEO_WATERMARK_TIMEOUT_SECONDS"), 25.0))
+)
 # Allow videos/images carrying channel watermarks or corner logos without rejecting them
 ALLOW_WATERMARKED_MEDIA: bool = _bool(os.getenv("ALLOW_WATERMARKED_MEDIA"), True)
 # Subtle corner watermark branding on uploaded videos (fast ultrafast/crf26/copy-audio with safe fallback)

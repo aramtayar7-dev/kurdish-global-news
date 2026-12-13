@@ -15,8 +15,10 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 import asyncio
+import inspect
 import logging
 import re
+import tempfile
 from pathlib import Path
 from typing import Any, Optional
 
@@ -253,6 +255,144 @@ def extract_admin_video_file_id(message: Optional[Message]) -> Optional[str]:
     return None
 
 
+def extract_admin_video_file_size(message: Optional[Message]) -> Optional[int]:
+    """Return declared byte size of an attached admin video/animation/video-document if available."""
+    if message is None:
+        return None
+    for attr in ("video", "animation"):
+        media = getattr(message, attr, None)
+        if media is not None and isinstance(getattr(media, "file_id", None), str):
+            raw_size = getattr(media, "file_size", None)
+            if isinstance(raw_size, (int, float)) and raw_size > 0:
+                return int(raw_size)
+    doc = getattr(message, "document", None)
+    if doc is not None:
+        mime = str(getattr(doc, "mime_type", "") or "").strip().lower()
+        if mime.startswith("video/") and isinstance(getattr(doc, "file_id", None), str):
+            raw_size = getattr(doc, "file_size", None)
+            if isinstance(raw_size, (int, float)) and raw_size > 0:
+                return int(raw_size)
+    return None
+
+
+def _resolve_serverless_tmp_dir() -> str:
+    """Use `/tmp` on Linux/Vercel serverless (read-only `/var/task`), falling back to OS tempdir on Windows."""
+    if Path("/tmp").is_dir():
+        return "/tmp"
+    return tempfile.gettempdir()
+
+
+async def _download_and_watermark_admin_video(
+    bot: Bot,
+    file_id: str,
+    *,
+    work_dir: Path,
+    max_bytes: int,
+    timeout_sec: float,
+    declared_size: Optional[int] = None,
+) -> Optional[Path]:
+    """
+    Download an admin Telegram video `file_id` into `work_dir` (inside `/tmp` on Vercel)
+    and apply the subtle top-right KGN circular logo watermark via `processing.video_processor`.
+
+    Returns the watermarked `.mp4` `Path` on success, or `None` (logging a `WARNING`)
+    when the video exceeds `max_bytes` or downloading/watermarking fails or times out,
+    so the caller safely falls back to sending the original `file_id`.
+    """
+    from processing.video_processor import apply_brand_watermark, resolve_logo_path
+
+    if declared_size is not None and declared_size > max_bytes:
+        logger.warning(
+            "Admin video size (%.1f MB) exceeds ADMIN_VIDEO_WATERMARK_MAX_MB (%.0f MB); "
+            "falling back to original file_id.",
+            declared_size / (1024 * 1024),
+            max_bytes / (1024 * 1024),
+        )
+        return None
+
+    try:
+        tg_file = await asyncio.wait_for(bot.get_file(file_id), timeout=min(15.0, timeout_sec))
+        tg_file_size = getattr(tg_file, "file_size", None)
+        if isinstance(tg_file_size, (int, float)) and tg_file_size > max_bytes:
+            logger.warning(
+                "Admin video Telegram file_size (%.1f MB) exceeds ADMIN_VIDEO_WATERMARK_MAX_MB (%.0f MB); "
+                "falling back to original file_id.",
+                float(tg_file_size) / (1024 * 1024),
+                max_bytes / (1024 * 1024),
+            )
+            return None
+
+        raw_path = work_dir / "admin_input.mp4"
+        dl_to_drive = getattr(tg_file, "download_to_drive", None)
+        if inspect.iscoroutinefunction(dl_to_drive):
+            await asyncio.wait_for(
+                dl_to_drive(custom_path=str(raw_path)),
+                timeout=min(20.0, timeout_sec),
+            )
+        else:
+            raw_bytes = await asyncio.wait_for(
+                tg_file.download_as_bytearray(),
+                timeout=min(20.0, timeout_sec),
+            )
+            await asyncio.to_thread(raw_path.write_bytes, bytes(raw_bytes))
+
+        if not raw_path.exists():
+            logger.warning(
+                "Admin video download produced no local file (%s); falling back to original file_id.",
+                file_id[:32],
+            )
+            return None
+
+        actual_size = raw_path.stat().st_size
+        if actual_size <= 0:
+            logger.warning(
+                "Admin video download was empty (0 bytes); falling back to original file_id."
+            )
+            return None
+        if actual_size > max_bytes:
+            logger.warning(
+                "Downloaded admin video (%.1f MB) exceeds ADMIN_VIDEO_WATERMARK_MAX_MB (%.0f MB); "
+                "falling back to original file_id.",
+                actual_size / (1024 * 1024),
+                max_bytes / (1024 * 1024),
+            )
+            return None
+
+        branded_str, was_branded = await apply_brand_watermark(
+            raw_path,
+            timeout_sec=timeout_sec,
+            logo_path=resolve_logo_path(),
+            corner="top_right",
+            output_dir=work_dir,
+        )
+        if not was_branded or not branded_str:
+            logger.warning(
+                "Admin video KGN watermarking did not succeed; falling back to original file_id."
+            )
+            return None
+
+        branded_path = Path(branded_str)
+        if not branded_path.exists() or branded_path.stat().st_size <= 0:
+            logger.warning(
+                "Admin watermarked video file missing/empty; falling back to original file_id."
+            )
+            return None
+        return branded_path
+    except asyncio.TimeoutError:
+        logger.warning(
+            "Admin video download/watermarking timed out after %.1fs; falling back to original file_id.",
+            timeout_sec,
+        )
+        return None
+    except Exception as exc:
+        logger.warning(
+            "Admin video watermarking failed (%s: %s); falling back to original file_id.",
+            type(exc).__name__,
+            _redact_error(str(exc))[:160],
+        )
+        return None
+
+
 def _build_channel_message_link(
     channel_id: Any,
     message_id: Optional[int],
@@ -473,15 +613,55 @@ async def publish_admin_manual_post(
 
         caption = fmt.format_caption(article, has_inline_source_button=False)
 
+        video_watermarked = False
         if resolved_video_id:
-            sent_msg = await bot.send_video(
-                chat_id=target_channel,
-                video=resolved_video_id,
-                caption=caption[:1024],
-                parse_mode=ParseMode.HTML,
-                disable_notification=not article.is_breaking,
-                supports_streaming=True,
+            brand_video = bool(getattr(config, "BRAND_VIDEO_WATERMARK", True))
+            max_wm_mb = max(
+                1, min(48, int(getattr(config, "ADMIN_VIDEO_WATERMARK_MAX_MB", 20) or 20))
             )
+            wm_timeout = max(
+                5.0,
+                float(getattr(config, "ADMIN_VIDEO_WATERMARK_TIMEOUT_SECONDS", 25.0) or 25.0),
+            )
+            declared_size = extract_admin_video_file_size(message)
+            sent_msg = None
+
+            if brand_video:
+                tmp_base = _resolve_serverless_tmp_dir()
+                tmp_dir_ctx = tempfile.TemporaryDirectory(prefix="kgn_admin_vid_", dir=tmp_base)
+                try:
+                    work_dir = Path(tmp_dir_ctx.name)
+                    branded_path = await _download_and_watermark_admin_video(
+                        bot,
+                        resolved_video_id,
+                        work_dir=work_dir,
+                        max_bytes=max_wm_mb * 1024 * 1024,
+                        timeout_sec=wm_timeout,
+                        declared_size=declared_size,
+                    )
+                    if branded_path is not None and branded_path.exists():
+                        with open(branded_path, "rb") as vid_fh:
+                            sent_msg = await bot.send_video(
+                                chat_id=target_channel,
+                                video=vid_fh,
+                                caption=caption[:1024],
+                                parse_mode=ParseMode.HTML,
+                                disable_notification=not article.is_breaking,
+                                supports_streaming=True,
+                            )
+                        video_watermarked = True
+                finally:
+                    tmp_dir_ctx.cleanup()
+
+            if sent_msg is None:
+                sent_msg = await bot.send_video(
+                    chat_id=target_channel,
+                    video=resolved_video_id,
+                    caption=caption[:1024],
+                    parse_mode=ParseMode.HTML,
+                    disable_notification=not article.is_breaking,
+                    supports_streaming=True,
+                )
             used_photo = False
             used_video = True
         else:
@@ -528,6 +708,7 @@ async def publish_admin_manual_post(
             "category": article.category,
             "used_photo": used_photo,
             "used_video": used_video,
+            "video_watermarked": video_watermarked,
             "channel_link": link,
         }
     except Exception as exc:

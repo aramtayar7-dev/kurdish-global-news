@@ -172,6 +172,29 @@ def build_ffmpeg_compress_ultrafast_command(
     ]
 
 
+def _resolve_imageio_ffmpeg_exe() -> Optional[str]:
+    """Return static ffmpeg binary path bundled by `imageio-ffmpeg` if installed, else None."""
+    try:
+        import imageio_ffmpeg  # type: ignore[import-untyped]
+
+        exe = imageio_ffmpeg.get_ffmpeg_exe()
+        return str(exe).strip() if exe else None
+    except Exception:
+        return None
+
+
+def resolve_ffmpeg_binary() -> Optional[str]:
+    """
+    Resolve ffmpeg executable via system PATH (`shutil.which('ffmpeg')`) first,
+    falling back to `imageio_ffmpeg.get_ffmpeg_exe()` for serverless runtimes (e.g., Vercel)
+    where system `ffmpeg` is not installed.
+    """
+    sys_ffmpeg = shutil.which("ffmpeg")
+    if sys_ffmpeg:
+        return sys_ffmpeg
+    return _resolve_imageio_ffmpeg_exe()
+
+
 async def compress_video_ultrafast_for_telegram(
     input_path: Path,
     *,
@@ -183,7 +206,7 @@ async def compress_video_ultrafast_for_telegram(
     `ffmpeg -crf 28 -preset ultrafast`, falling back to a tighter bitrate/CRF pass
     only if the first pass is still above `target_max_bytes`.
     """
-    ffmpeg_bin = shutil.which("ffmpeg")
+    ffmpeg_bin = resolve_ffmpeg_binary()
     if not ffmpeg_bin or not input_path.exists():
         return None
 
@@ -242,7 +265,7 @@ async def compress_video_for_telegram(
     timeout_sec: float = 90.0,
 ) -> Optional[Path]:
     """Re-encode an oversized video (>48 MB) to fit cleanly under Telegram's 48 MB limit."""
-    ffmpeg_bin = shutil.which("ffmpeg")
+    ffmpeg_bin = resolve_ffmpeg_binary()
     if not ffmpeg_bin or not input_path.exists():
         return None
     dur = max(1.0, float(duration_sec or 1.0))
@@ -689,6 +712,7 @@ async def apply_brand_watermark(
     logo_path: Optional[Path] = None,
     watermark_text: Optional[str] = None,
     corner: str = "top_right",
+    output_dir: Optional[str | Path] = None,
 ) -> tuple[str, bool]:
     """
     Apply subtle semi-transparent KGN corner watermark to a prepared local `.mp4` file
@@ -707,10 +731,10 @@ async def apply_brand_watermark(
         logger.warning("Subtle video watermark skipped (source missing/empty): %s", src_path)
         return str(src_path), False
 
-    ffmpeg_bin = shutil.which("ffmpeg")
+    ffmpeg_bin = resolve_ffmpeg_binary()
     if not ffmpeg_bin:
         logger.warning(
-            "ffmpeg not found on PATH; uploading original video without watermark (%s).",
+            "ffmpeg not found on PATH or via imageio-ffmpeg; uploading original video without watermark (%s).",
             src_path.name,
         )
         return str(src_path), False
@@ -719,7 +743,12 @@ async def apply_brand_watermark(
     output_path: Optional[Path] = None
     proc: Optional[asyncio.subprocess.Process] = None
     try:
-        output_path = await asyncio.to_thread(_create_temp_path, "kgn_subtle_wm_", ".mp4")
+        if output_dir is not None:
+            output_path = await asyncio.to_thread(
+                _create_temp_path, "kgn_subtle_wm_", ".mp4", output_dir
+            )
+        else:
+            output_path = await asyncio.to_thread(_create_temp_path, "kgn_subtle_wm_", ".mp4")
         probed_dims = await asyncio.to_thread(_probe_video_display_dimensions, src_path)
         logo_size = compute_square_logo_size(*probed_dims) if probed_dims else None
         cmd = build_subtle_watermark_command(
@@ -794,9 +823,14 @@ def _guess_video_suffix(video_url: str) -> str:
     return ext if ext in _ALLOWED_VIDEO_EXTENSIONS else ".mp4"
 
 
-def _create_temp_path(prefix: str, suffix: str) -> Path:
+def _create_temp_path(
+    prefix: str,
+    suffix: str,
+    directory: Optional[str | Path] = None,
+) -> Path:
     """Create a closed named temp file and return its Path."""
-    with tempfile.NamedTemporaryFile(prefix=prefix, suffix=suffix, delete=False) as tmp:
+    dir_arg = str(directory) if directory is not None else None
+    with tempfile.NamedTemporaryFile(prefix=prefix, suffix=suffix, dir=dir_arg, delete=False) as tmp:
         return Path(tmp.name)
 
 
@@ -971,12 +1005,12 @@ async def download_and_brand_video(
     fallback_to_original = bool(ctx.get("fallback_to_original", False))
     brand_enabled = bool(getattr(config, "BRAND_VIDEO_WATERMARK", True))
 
-    ffmpeg_bin = shutil.which("ffmpeg")
+    ffmpeg_bin = resolve_ffmpeg_binary()
     logo_path = resolve_logo_path()
     if not is_telethon and not fallback_to_original:
         if not ffmpeg_bin:
             _record_video_fallback("ffmpeg_not_found_on_path")
-            logger.warning("ffmpeg not found on PATH; skipping video branding and falling back to card.")
+            logger.warning("ffmpeg not found on PATH or via imageio-ffmpeg; skipping video branding and falling back to card.")
             return None
         if logo_path is None:
             _record_video_fallback("kgn_logo_asset_missing")
