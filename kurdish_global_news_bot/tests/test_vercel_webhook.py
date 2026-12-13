@@ -184,6 +184,7 @@ def test_pyproject_covers_full_webhook_import_graph_without_trailing_commas():
         "dateutil": "python-dateutil",
         "dotenv": "python-dotenv",
         "httpx": "httpx",
+        "imageio_ffmpeg": "imageio-ffmpeg",
         "rapidfuzz": "rapidfuzz",
         "telegram": "python-telegram-bot",
     }

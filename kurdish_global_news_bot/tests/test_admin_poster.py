@@ -166,7 +166,11 @@ async def test_admin_post_with_url_strips_raw_url_and_renders_clean_source_link(
 async def test_admin_manual_video_post_publishes_directly_via_send_video(
     media_kwargs: dict,
     expected_file_id: str,
+    monkeypatch,
 ):
+    import config
+
+    monkeypatch.setattr(config, "BRAND_VIDEO_WATERMARK", False)
     bot = _make_mock_bot()
     card_gen = MagicMock()
     card_gen.generate_card_file = AsyncMock()

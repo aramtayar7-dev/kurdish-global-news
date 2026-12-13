@@ -120,6 +120,8 @@ class TestSubtleVideoWatermarkAndFallback:
         caplog.clear()
         with caplog.at_level(logging.WARNING, logger="processing.video_processor"), patch(
             "processing.video_processor.shutil.which", return_value=None
+        ), patch(
+            "processing.video_processor._resolve_imageio_ffmpeg_exe", return_value=None
         ):
             out_no_ff, branded_no_ff = await apply_brand_watermark(raw_mp4)
         assert branded_no_ff is False

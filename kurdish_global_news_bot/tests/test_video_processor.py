@@ -196,7 +196,9 @@ class TestVideoProcessor:
     async def test_returns_none_when_ffmpeg_missing_or_invalid_url(self):
         assert await download_and_brand_video("ftp://invalid.com/v.mp4") is None
 
-        with patch("processing.video_processor.shutil.which", return_value=None):
+        with patch("processing.video_processor.shutil.which", return_value=None), patch(
+            "processing.video_processor._resolve_imageio_ffmpeg_exe", return_value=None
+        ):
             res = await download_and_brand_video("https://cdn4.telegram-cdn.org/file/v1.mp4")
         assert res is None
 
