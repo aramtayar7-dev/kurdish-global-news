@@ -128,6 +128,112 @@ async def probe_video_file(video_path: Path, timeout_sec: float = 15.0) -> Video
     return await asyncio.to_thread(_probe_video_file_sync, video_path, timeout_sec)
 
 
+def build_ffmpeg_compress_ultrafast_command(
+    input_path: str | Path,
+    output_path: str | Path,
+    *,
+    crf: int = 28,
+    ffmpeg_bin: str = "ffmpeg",
+) -> list[str]:
+    """
+    Build fast FFmpeg compression command (`-crf 28 -preset ultrafast`) to shrink
+    48–100 MB HD Telethon videos below Telegram's 48 MB upload limit while keeping
+    square pixels (`setsar=1`) and streaming-ready MP4 (`yuv420p`, `+faststart`).
+    """
+    return [
+        ffmpeg_bin,
+        "-y",
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-i",
+        str(input_path),
+        "-vf",
+        (
+            "scale=trunc(iw*sar/2)*2:trunc(ih/2)*2,setsar=1,"
+            "scale='if(gte(iw,ih),min(1280,iw),min(720,iw))':'if(gte(iw,ih),min(720,ih),min(1280,ih))':force_original_aspect_ratio=decrease,"
+            "scale=trunc(iw/2)*2:trunc(ih/2)*2,setsar=1"
+        ),
+        "-c:v",
+        "libx264",
+        "-crf",
+        str(int(crf)),
+        "-preset",
+        "ultrafast",
+        "-pix_fmt",
+        "yuv420p",
+        "-movflags",
+        "+faststart",
+        "-c:a",
+        "aac",
+        "-b:a",
+        "96k",
+        str(output_path),
+    ]
+
+
+async def compress_video_ultrafast_for_telegram(
+    input_path: Path,
+    *,
+    target_max_bytes: int = MAX_TELEGRAM_VIDEO_BYTES,
+    timeout_sec: float = 90.0,
+) -> Optional[Path]:
+    """
+    Compress a 48–100 MB video down below `target_max_bytes` (default 48 MB) using
+    `ffmpeg -crf 28 -preset ultrafast`, falling back to a tighter bitrate/CRF pass
+    only if the first pass is still above `target_max_bytes`.
+    """
+    ffmpeg_bin = shutil.which("ffmpeg")
+    if not ffmpeg_bin or not input_path.exists():
+        return None
+
+    out_path = await asyncio.to_thread(_create_temp_path, "kgn_comp_uf_", ".mp4")
+    cmd = build_ffmpeg_compress_ultrafast_command(
+        input_path,
+        out_path,
+        crf=28,
+        ffmpeg_bin=ffmpeg_bin,
+    )
+    proc: Optional[asyncio.subprocess.Process] = None
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            *cmd,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+        await asyncio.wait_for(proc.communicate(), timeout=timeout_sec)
+        if proc.returncode == 0 and out_path.exists():
+            out_size = out_path.stat().st_size
+            if 0 < out_size <= target_max_bytes:
+                return out_path
+            if out_size > target_max_bytes:
+                # Second pass: bitrate-targeted compression if CRF 28 remained > 48 MB
+                probe = await probe_video_file(out_path)
+                if probe.valid and probe.duration > 0:
+                    tight = await compress_video_for_telegram(
+                        out_path,
+                        probe.duration,
+                        target_max_bytes=int(target_max_bytes * 0.90),
+                        timeout_sec=timeout_sec,
+                    )
+                    cleanup_video_file(out_path)
+                    if tight is not None and tight.exists() and 0 < tight.stat().st_size <= target_max_bytes:
+                        return tight
+                    cleanup_video_file(tight)
+                    return None
+        cleanup_video_file(out_path)
+        return None
+    except Exception:
+        if proc is not None and proc.returncode is None:
+            try:
+                proc.kill()
+                await proc.wait()
+            except Exception:
+                pass
+        cleanup_video_file(out_path)
+        return None
+
+
 async def compress_video_for_telegram(
     input_path: Path,
     duration_sec: float,
@@ -880,13 +986,48 @@ async def download_and_brand_video(
     if is_telethon:
         tg_cap_bytes = min(MAX_TELEGRAM_VIDEO_BYTES, get_max_telethon_video_bytes())
         raw_path, tg_err = await download_telethon_video_to_temp(
-            video_url.strip(), max_bytes=tg_cap_bytes, timeout_sec=float(timeout_sec)
+            video_url.strip(),
+            allow_compressible=True,
+            timeout_sec=float(timeout_sec),
         )
         if raw_path is None:
             reason = tg_err or "telethon_download_failed"
             _record_video_fallback(reason)
             logger.warning("Telethon lazy video download failed (%s): %s", video_url[:90], reason)
             return None
+
+        # Compress 48–100 MB HD Telethon videos cleanly down below TG_MAX_VIDEO_MB (48 MB)
+        raw_size = raw_path.stat().st_size if raw_path.exists() else 0
+        if raw_size > tg_cap_bytes:
+            logger.info(
+                "Compressing oversized Telethon video (%.1f MB > %.0f MB) with ffmpeg -crf 28 -preset ultrafast: %s",
+                raw_size / (1024 * 1024),
+                tg_cap_bytes / (1024 * 1024),
+                video_url[:90],
+            )
+            compressed_path = await compress_video_ultrafast_for_telegram(
+                raw_path,
+                target_max_bytes=tg_cap_bytes,
+                timeout_sec=float(timeout_sec),
+            )
+            cleanup_video_file(raw_path)
+            if compressed_path is None or not compressed_path.exists() or compressed_path.stat().st_size > tg_cap_bytes:
+                cleanup_video_file(compressed_path)
+                _record_video_fallback(f"telethon_video_compression_failed:{raw_size}>{tg_cap_bytes}")
+                logger.warning(
+                    "Failed to compress oversized Telethon video (%.1f MB) below %.0f MB: %s",
+                    raw_size / (1024 * 1024),
+                    tg_cap_bytes / (1024 * 1024),
+                    video_url[:90],
+                )
+                return None
+            logger.info(
+                "Compressed Telethon video %.1f MB -> %.1f MB (%s).",
+                raw_size / (1024 * 1024),
+                compressed_path.stat().st_size / (1024 * 1024),
+                video_url[:90],
+            )
+            raw_path = compressed_path
     else:
         max_bytes = max(1, int(max_download_mb)) * 1024 * 1024
         raw_path = await _download_video_to_temp(

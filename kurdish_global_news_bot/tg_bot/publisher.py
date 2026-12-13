@@ -45,6 +45,10 @@ from processing.content_formatter import (
     resolve_category_display,
     sanitize_neutral_sorani_text,
 )
+from processing.image_processor import (
+    download_telethon_image_bytes,
+    stamp_kgn_logo_on_photo_async,
+)
 from processing.translator import is_valid_kurdish_sorani, trim_at_sentence_boundary
 from processing.video_processor import (
     WatermarkRejectedError,
@@ -440,7 +444,8 @@ class TelegramPublisher:
         disable_notification = not breaking
         reply_root_id = getattr(article, "thread_root_message_id", None)
         brand_enabled = bool(getattr(config, "BRAND_VIDEO_WATERMARK", True))
-        logo_path = resolve_logo_path() if brand_enabled else None
+        photo_brand_enabled = bool(getattr(config, "BRAND_ALBUM_PHOTO_WATERMARK", True))
+        logo_path = resolve_logo_path() if (brand_enabled or photo_brand_enabled) else None
 
         temp_paths: list[Path] = []
         open_handles: list[object] = []
@@ -452,6 +457,26 @@ class TelegramPublisher:
             if path_obj not in temp_paths:
                 temp_paths.append(path_obj)
             return path_obj
+
+        async def _brand_album_photo_safe(raw_photo_path: Path, ref_url: str) -> Path:
+            if not photo_brand_enabled:
+                return raw_photo_path
+            try:
+                stamped_path, was_stamped = await stamp_kgn_logo_on_photo_async(
+                    raw_photo_path,
+                    logo_path=logo_path,
+                    corner="top_right",
+                )
+                if was_stamped and stamped_path.exists():
+                    _register_temp(stamped_path)
+                    return stamped_path
+            except Exception as photo_wm_exc:
+                logger.warning(
+                    "Album photo logo overlay failed (%s); keeping original photo: %s",
+                    ref_url[:80],
+                    str(photo_wm_exc)[:140],
+                )
+            return raw_photo_path
 
         try:
             # 1. Batch-download any `telethon://` items via ONE shared Telethon session
@@ -507,6 +532,8 @@ class TelegramPublisher:
                                 m_url[:80],
                                 str(wm_exc)[:140],
                             )
+                    if m_type == "photo":
+                        local_path = await _brand_album_photo_safe(local_path, m_url)
                     prepared_media.append((m_type, local_path))
                     continue
 
@@ -523,7 +550,8 @@ class TelegramPublisher:
                         if img_bytes:
                             img_tmp = await asyncio.to_thread(self._write_album_photo_temp, img_bytes)
                             _register_temp(img_tmp)
-                            prepared_media.append(("photo", img_tmp))
+                            final_img = await _brand_album_photo_safe(img_tmp, m_url)
+                            prepared_media.append(("photo", final_img))
                     except Exception as img_exc:
                         logger.warning("Album photo download failed (%s): %s", m_url[:80], str(img_exc)[:120])
                     continue
@@ -1010,6 +1038,7 @@ class TelegramPublisher:
         image_bytes: Optional[bytes] = None
         if article.image_url:
             from unittest.mock import NonCallableMock
+            from sources.telethon_client import is_telethon_video_url
 
             dl_attr = getattr(self._image_handler, "download_image", None)
             has_mock_downloader = (
@@ -1017,7 +1046,9 @@ class TelegramPublisher:
                 or isinstance(dl_attr, NonCallableMock)
                 or type(self._image_handler) is not ImageHandler
             )
-            if is_telegram_cdn_url(article.image_url) and not has_mock_downloader:
+            if is_telethon_video_url(article.image_url):
+                image_bytes = await download_telethon_image_bytes(article.image_url)
+            elif is_telegram_cdn_url(article.image_url) and not has_mock_downloader:
                 job_token = str(getattr(article, "id", "") or id(article))
                 image_bytes = await self._download_telegram_cdn_image(
                     article.image_url,

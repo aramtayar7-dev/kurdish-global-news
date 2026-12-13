@@ -58,6 +58,11 @@ class ImageHandler:
         if not image_url or not image_url.strip():
             return None
 
+        if image_url.strip().lower().startswith("telethon://"):
+            from processing.image_processor import download_telethon_image_bytes
+
+            return await download_telethon_image_bytes(image_url.strip())
+
         # Validate URL
         if not self._is_safe_url(image_url):
             logger.debug("Unsafe image URL rejected: %s", image_url[:100])

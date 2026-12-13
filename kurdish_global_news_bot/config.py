@@ -45,7 +45,11 @@ NOTIFY_DAILY_DIGEST: bool = _bool(os.getenv("NOTIFY_DAILY_DIGEST"), False)
 TG_API_ID: int | None = _int(os.getenv("TG_API_ID"), 0) or None
 TG_API_HASH: str = os.getenv("TG_API_HASH", "").strip()
 TG_SESSION_STRING: str = os.getenv("TG_SESSION_STRING", "").strip()
-TG_MAX_VIDEO_MB: int = max(1, min(48, _int(os.getenv("TG_MAX_VIDEO_MB"), 45)))
+TG_MAX_VIDEO_MB: int = max(1, min(48, _int(os.getenv("TG_MAX_VIDEO_MB"), 48)))
+# Upper Telethon video size (MB) eligible for FFmpeg compression down below TG_MAX_VIDEO_MB
+TG_COMPRESSIBLE_VIDEO_MAX_MB: int = max(
+    TG_MAX_VIDEO_MB, min(150, _int(os.getenv("TG_COMPRESSIBLE_VIDEO_MAX_MB"), 100))
+)
 # Telegram Bot API limit for `send_media_group` (2..10 items per album)
 MAX_MEDIA_GROUP_ITEMS: int = max(2, min(10, _int(os.getenv("MAX_MEDIA_GROUP_ITEMS"), 10)))
 
@@ -111,6 +115,8 @@ MIN_GLOBAL_RELEVANCE_SCORE: int = _int(os.getenv("MIN_GLOBAL_RELEVANCE_SCORE"), 
 # Feature Toggles
 # ═══════════════════════════════════════════════════
 ENABLE_IMAGES: bool = _bool(os.getenv("ENABLE_IMAGES"), True)
+# Overlay circular KGN corner logo onto photos uploaded via send_media_group albums
+BRAND_ALBUM_PHOTO_WATERMARK: bool = _bool(os.getenv("BRAND_ALBUM_PHOTO_WATERMARK"), True)
 # Allow videos/images carrying channel watermarks or corner logos without rejecting them
 ALLOW_WATERMARKED_MEDIA: bool = _bool(os.getenv("ALLOW_WATERMARKED_MEDIA"), True)
 # Subtle corner watermark branding on uploaded videos (fast ultrafast/crf26/copy-audio with safe fallback)
