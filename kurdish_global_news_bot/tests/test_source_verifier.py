@@ -131,8 +131,8 @@ class TestChannelRosterAndMetadata:
             "osintdefender",
         }.issubset(lower_usernames)
         assert "rudawdigital" not in lower_usernames
-        assert "sabrennewss" not in lower_usernames
-        assert "sabren_news1" not in lower_usernames
+        assert "sabrennewss" in lower_usernames
+        assert "sabren_news1" in lower_usernames
 
         by_user = {ch["username"]: ch for ch in TELEGRAM_SOURCE_CHANNELS}
         aja = by_user["AjaNews"]

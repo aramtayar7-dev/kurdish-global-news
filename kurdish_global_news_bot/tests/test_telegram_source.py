@@ -187,9 +187,10 @@ class TestTelegramConfig:
         assert "AjaNews" in by_user
         assert "Kurdistan24news" in by_user
         assert "rudawdigital" not in by_user
-        assert "SabrenNewss" not in by_user
-        assert "Sabren_News1" not in by_user
-        assert all("sabereen" not in (ch.get("name") or "").lower() for ch in TELEGRAM_SOURCE_CHANNELS)
+        assert "SabrenNewss" in by_user
+        assert "Sabren_News1" in by_user
+        assert by_user["SabrenNewss"]["name"] == "Sabereen News"
+        assert by_user["Sabren_News1"]["name"] == "Sabereen News Plus"
 
         assert by_user["AjaNews"]["name"] == "Al Jazeera"
         assert by_user["AjaNews"]["region_hint"] == "middle_east"
@@ -206,13 +207,15 @@ class TestTelegramConfig:
         ok_aja, _ = validator._validate_url("https://t.me/AjaNews/12345")
         ok_k24, _ = validator._validate_url("https://t.me/Kurdistan24news/12345")
         bad_rudaw_tg, _ = validator._validate_url("https://t.me/rudawdigital/12345")
-        bad_removed, _ = validator._validate_url("https://t.me/SabrenNewss/12345")
+        ok_sabereen, _ = validator._validate_url("https://t.me/SabrenNewss/12345")
+        ok_sabereen_plus, _ = validator._validate_url("https://t.me/Sabren_News1/12345")
         bad_spam, reason_spam = validator._validate_url("https://t.me/unknown_spam_channel/99")
         bad_invite, _ = validator._validate_url("https://t.me/+secretInviteCode")
         assert ok_aja is True
         assert ok_k24 is True
         assert bad_rudaw_tg is False
-        assert bad_removed is False
+        assert ok_sabereen is True
+        assert ok_sabereen_plus is True
         assert bad_spam is False and "Blocked domain" in reason_spam
         assert bad_invite is False
 
@@ -1365,8 +1368,8 @@ class TestAjaNewsOfficialIntegration:
 
         by_user = {ch["username"]: ch for ch in TELEGRAM_SOURCE_CHANNELS}
         assert "AjaNews" in by_user
-        assert "SabrenNewss" not in by_user
-        assert "Sabren_News1" not in by_user
+        assert "SabrenNewss" in by_user
+        assert "Sabren_News1" in by_user
 
         aja = by_user["AjaNews"]
         assert aja["name"] == "Al Jazeera"

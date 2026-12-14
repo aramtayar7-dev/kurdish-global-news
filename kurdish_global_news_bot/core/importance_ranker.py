@@ -1271,12 +1271,46 @@ def classify_priority_tier(article: Article) -> str:
     return PRIORITY_TIER_3
 
 
+def is_priority_video_article(article: Article) -> bool:
+    """
+    Return True when `article` carries a valid `video_url` (Telethon or direct MP4)
+    and originates from a configured `PRIORITY_VIDEO_SOURCES` channel
+    (e.g., Sabereen News / Sabereen News Plus).
+    """
+    vid = (getattr(article, "video_url", None) or "").strip()
+    if not vid:
+        return False
+    prio_sources = {
+        str(s).strip().lower()
+        for s in (getattr(config, "PRIORITY_VIDEO_SOURCES", None) or set())
+        if str(s).strip()
+    }
+    if not prio_sources:
+        return False
+    src_name = (getattr(article, "source_name", None) or "").strip().lower()
+    if src_name in prio_sources:
+        return True
+    # Also match canonical Telegram channel URLs for configured priority sources
+    art_url = (
+        (getattr(article, "original_url", None) or "")
+        + " "
+        + (getattr(article, "canonical_url", None) or "")
+    ).lower()
+    if ("sabereen news" in prio_sources or "sabereen news plus" in prio_sources) and (
+        "/sabrennewss/" in art_url or "/sabren_news1/" in art_url
+    ):
+        return True
+    return False
+
+
 def article_selection_sort_key(article: Article) -> tuple:
     """
     Sort key ordering candidates within selection pools:
       - Bashur Priority 1A (politics & war) strictly ahead of 1B (local/economic Bashur)
       - Global Priority 2 (politics & war; regional Middle East/Iraq/Iran/Turkey/Syria/US first)
         strictly ahead of Priority 3 (non-political/other global)
+      - Priority video sources (`PRIORITY_VIDEO_SOURCES` with valid `video_url`) ranked ahead
+        of text-only candidates within the same tier/breaking band
       - Higher importance_score wins within the same sub-tier
     """
     tier = classify_priority_tier(article)
@@ -1287,11 +1321,12 @@ def article_selection_sort_key(article: Article) -> tuple:
         PRIORITY_TIER_3: 3,
     }[tier]
     breaking_rank = 0 if is_strict_breaking(article) else 1
+    prio_video_rank = 0 if is_priority_video_article(article) else 1
     regional_rank = 0 if is_regional_geopolitics(article) else 1
     src_prio = get_source_priority_rank(getattr(article, "source_name", "") or "")
     score = -float(getattr(article, "importance_score", 0.0) or 0.0)
     pub = getattr(article, "published_at", "") or getattr(article, "publication_date", "") or ""
-    return (tier_order, breaking_rank, regional_rank, src_prio, score, pub)
+    return (tier_order, breaking_rank, prio_video_rank, regional_rank, src_prio, score, pub)
 
 
 class ImportanceRanker:

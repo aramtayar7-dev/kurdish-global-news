@@ -45,6 +45,9 @@ _SOURCE_GROUP_MAP: dict[str, str] = {
     # Sabereen faction (both channels → "sabereen")
     "sabereen news": "sabereen",
     "sabereen plus": "sabereen",
+    "sabereen news plus": "sabereen",
+    "sabrennewss": "sabereen",
+    "sabren_news1": "sabereen",
     # Kurdish media (Telegram + RSS → same group)
     "rudaw": "rudaw",
     "rudaw sorani": "rudaw",
