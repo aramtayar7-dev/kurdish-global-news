@@ -193,6 +193,75 @@ class TestVideoProcessor:
         assert abs(bw - sq_size) <= 4 and abs(bh - sq_size) <= 4
 
     @pytest.mark.asyncio
+    async def test_build_subtle_watermark_scales_proportionally_without_hardcoded_oversized_logo(self, tmp_path):
+        from processing.image_processor import stamp_kgn_logo_on_photo
+        from processing.video_processor import (
+            WATERMARK_LOGO_MAX_PX,
+            WATERMARK_LOGO_MIN_PX,
+            build_subtle_watermark_command,
+        )
+
+        # 1. Proportional sizing across low-res (240p/360p/480p) and high-res (720p/1080p/4K)
+        assert compute_square_logo_size(240, 426) == 26
+        assert compute_square_logo_size(360, 640) == 38
+        assert compute_square_logo_size(640, 360) == 38
+        assert compute_square_logo_size(854, 480) == 52
+        assert compute_square_logo_size(1280, 720) == 78
+        assert compute_square_logo_size(1920, 1080) == 118
+        assert compute_square_logo_size(3840, 2160) == WATERMARK_LOGO_MAX_PX == 120
+        assert WATERMARK_LOGO_MIN_PX == 24
+
+        logo = resolve_logo_path()
+        assert logo is not None
+
+        # 2. FFmpeg >= 7 filter graph uses proportional reference scale (rw/rh), 0.78 opacity, and 12px padding
+        with patch("processing.video_processor._detect_ffmpeg_major_version", return_value=7):
+            cmd_v7 = build_subtle_watermark_command(
+                "/tmp/lowres.mp4", "/tmp/out.mp4", logo_path=logo, ffmpeg_bin="/opt/ffmpeg7"
+            )
+        fc_v7 = cmd_v7[cmd_v7.index("-filter_complex") + 1]
+        assert "min(rw,rh)*0.11" in fc_v7
+        assert "min(120,max(24," in fc_v7
+        assert "h='ow'" in fc_v7
+        assert "format=rgba,colorchannelmixer=aa=0.78" in fc_v7
+        assert "overlay=x=W-w-12:y=12" in fc_v7
+        # Must NEVER evaluate main_w against the 1756px logo or hardcode 150-200px
+        assert "main_w" not in fc_v7
+        for bad_px in ("scale=150:", "scale=160:", "scale=180:", "scale=200:"):
+            assert bad_px not in fc_v7
+
+        # 3. FFmpeg 6 (Ubuntu 24.04) filter graph uses clamped scale2ref proportionally
+        with patch("processing.video_processor._detect_ffmpeg_major_version", return_value=6):
+            cmd_v6 = build_subtle_watermark_command(
+                "/tmp/lowres.mp4", "/tmp/out.mp4", logo_path=logo, ffmpeg_bin="/usr/bin/ffmpeg6"
+            )
+        fc_v6 = cmd_v6[cmd_v6.index("-filter_complex") + 1]
+        assert "scale2ref=w='min(120,max(24,trunc(min(main_w,main_h)*0.11/2)*2))':h='ow'" in fc_v6
+        assert "format=rgba,colorchannelmixer=aa=0.78" in fc_v6
+        assert "overlay=x=W-w-12:y=12" in fc_v6
+
+        # 4. Album photo logo overlay scales proportionally on low-res 360x640 vs high-res 1280x720
+        from PIL import Image
+        import numpy as np
+
+        for dims, expected_sq in (((360, 640), 38), ((1280, 720), 78)):
+            src_img = tmp_path / f"photo_{dims[0]}x{dims[1]}.jpg"
+            Image.new("RGB", dims, (0, 220, 0)).save(src_img, format="JPEG", quality=95)
+            out_img, ok = stamp_kgn_logo_on_photo(src_img, logo_path=logo)
+            try:
+                assert ok is True
+                with Image.open(out_img) as im:
+                    arr = np.array(im.convert("RGB")).astype(np.int32)
+                bg = arr[-10, 10]
+                ys, xs = np.where(np.abs(arr - bg).max(axis=2) > 20)
+                bw = int(xs.max() - xs.min() + 1)
+                bh = int(ys.max() - ys.min() + 1)
+                assert abs(bw - expected_sq) <= 4 and abs(bh - expected_sq) <= 4
+                assert bw / min(dims) <= 0.13
+            finally:
+                out_img.unlink(missing_ok=True)
+
+    @pytest.mark.asyncio
     async def test_returns_none_when_ffmpeg_missing_or_invalid_url(self):
         assert await download_and_brand_video("ftp://invalid.com/v.mp4") is None
 
