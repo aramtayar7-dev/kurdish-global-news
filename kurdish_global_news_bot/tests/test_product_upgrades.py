@@ -309,11 +309,14 @@ class TestMorningBriefingAndMarkets:
         assert len(res.briefing_text) <= 4096
 
     @pytest.mark.asyncio
-    async def test_market_snapshot_partial_failure_omits_only_failed_quote(self):
+    async def test_market_snapshot_partial_failure_omits_only_failed_quote(self, monkeypatch):
+        monkeypatch.setattr(config, "TG_SESSION_STRING", "")
+
         class _FakeResp:
-            def __init__(self, status: int, data: dict | None = None):
+            def __init__(self, status: int, data: dict | None = None, body_text: str = ""):
                 self.status = status
                 self._data = data
+                self._body_text = body_text
 
             async def __aenter__(self):
                 return self
@@ -323,6 +326,9 @@ class TestMorningBriefingAndMarkets:
 
             async def json(self, **_kwargs):
                 return self._data
+
+            async def text(self):
+                return self._body_text
 
         class _FakeSession:
             closed = False
@@ -336,21 +342,21 @@ class TestMorningBriefingAndMarkets:
                 if "GC=F" in url:
                     # Simulate Gold endpoint failure (HTTP 503)
                     return _FakeResp(503, None)
-                if "IQD=X" in url:
+                if "t.me/s/bazari_dolaraka" in url:
                     return _FakeResp(
                         200,
-                        {"chart": {"result": [{"meta": {"regularMarketPrice": 1310.0}}]}},
+                        body_text='<div class="tgme_widget_message_text">نرخی ئەمڕۆی بازاڕ: $100 = 168,250</div>',
                     )
                 return _FakeResp(404, None)
 
         snap = await fetch_market_snapshot(timeout_sec=5.0, session=_FakeSession())
         assert snap.brent is not None and snap.brent.price == pytest.approx(84.10)
         assert snap.gold is None  # Failed quote cleanly omitted!
-        assert snap.usd_iqd is not None and snap.usd_iqd.price == pytest.approx(1310.0)
+        assert snap.usd_iqd is not None and snap.usd_iqd.price == pytest.approx(168250.0)
 
         formatted = format_morning_briefing([], snap, date_str="2026-12-12")
         assert "نەوتی برێنت" in formatted.briefing_text
-        assert "دۆلار / دینار" in formatted.briefing_text
+        assert "💵 دۆلار / دینار (بازاڕ): <b>$100 = 168,250 دینار</b>" in formatted.briefing_text
         assert "زێڕ (Gold)" not in formatted.briefing_text
 
     def test_cli_morning_briefing_flag_and_github_workflow_cron(self):

@@ -15,9 +15,11 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 import html
 import logging
+import re
 from typing import Any, Optional
 
 import aiohttp
+from bs4 import BeautifulSoup
 
 import config
 from config import CHANNEL_HANDLE, TELEGRAM_CHANNEL_ID
@@ -37,9 +39,28 @@ logger = logging.getLogger("core.morning_briefing")
 MORNING_BRIEFING_HEADER_PREFIX = "☀️ پوختەی بەیانیان"
 MORNING_BRIEFING_STATE_KEY = "morning_briefing_last_date"
 DEFAULT_MARKET_TIMEOUT_SECONDS = 5.0
+USD_IQD_MARKET_FETCH_LIMIT = 10
 
 YAHOO_CHART_URL = "https://query1.finance.yahoo.com/v8/finance/chart/{symbol}?interval=1d&range=2d"
-OPEN_ER_USD_URL = "https://open.er-api.com/v6/latest/USD"
+TELEGRAM_PUBLIC_WEB_CHANNEL_URL = "https://t.me/s/{username}"
+
+_EASTERN_TO_ASCII_DIGITS = str.maketrans("٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹", "01234567890123456789")
+_USD_100_RATE_PATTERNS: tuple[re.Pattern[str], ...] = (
+    # Forward: `$100 = 168,250`, `100$ = 168,250`, `$100=168250`, `100$ : 168,250`, `100 دۆلار = 168,250`
+    re.compile(
+        r"(?:(?:\$\s*100|100\s*\$|(?<![0-9])100\s*(?:دۆلار|دولار|USD))(?![0-9]))"
+        r"\s*(?:==|=|:|[-–—]|بە|بۆ)\s*"
+        r"(?P<rate>\d{3}[,٬،.]\d{3}|\d{6})(?![0-9])",
+        re.IGNORECASE,
+    ),
+    # Reversed RTL/LTR: `168,250 = $100`, `168,250 دینار = 100$`
+    re.compile(
+        r"(?<![0-9])(?P<rate>\d{3}[,٬،.]\d{3}|\d{6})"
+        r"\s*(?:دینار|دينار|IQD)?\s*(?:==|=|:)\s*"
+        r"(?:\$\s*100|100\s*\$|100\s*(?:دۆلار|دولار|USD))(?![0-9])",
+        re.IGNORECASE,
+    ),
+)
 
 _MARKET_HEADERS: dict[str, str] = {
     "User-Agent": (
@@ -48,6 +69,11 @@ _MARKET_HEADERS: dict[str, str] = {
         "Chrome/124.0.0.0 Safari/537.36"
     ),
     "Accept": "application/json,*/*;q=0.8",
+}
+_TELEGRAM_WEB_HEADERS: dict[str, str] = {
+    "User-Agent": _MARKET_HEADERS["User-Agent"],
+    "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+    "Accept-Language": "ckb,ar,en-US;q=0.9,en;q=0.8",
 }
 
 
@@ -197,39 +223,200 @@ async def fetch_gold_quote(
     )
 
 
+def parse_usd_iqd_100_rate(
+    text: str,
+    *,
+    min_rate: Optional[int] = None,
+    max_rate: Optional[int] = None,
+) -> Optional[int]:
+    """
+    Parse a Kurdistan/Erbil parallel market `$100` -> IQD integer rate from a Telegram post
+    (e.g. `$100 = 168,250`, `100$ = ١٦٨,٢٥٠`, `$100=168250`), enforcing sanity bounds
+    `[USD_IQD_RATE_MIN_100, USD_IQD_RATE_MAX_100]` so ads/phone numbers are ignored.
+    """
+    if not isinstance(text, str) or not text.strip():
+        return None
+
+    eff_min = (
+        int(getattr(config, "USD_IQD_RATE_MIN_100", 120_000) or 120_000)
+        if min_rate is None
+        else int(min_rate)
+    )
+    eff_max = (
+        int(getattr(config, "USD_IQD_RATE_MAX_100", 300_000) or 300_000)
+        if max_rate is None
+        else int(max_rate)
+    )
+
+    normalized = html.unescape(text).translate(_EASTERN_TO_ASCII_DIGITS)
+    for pattern in _USD_100_RATE_PATTERNS:
+        for match in pattern.finditer(normalized):
+            raw_digits = re.sub(r"[,٬،.\s]", "", match.group("rate"))
+            if not raw_digits.isdigit():
+                continue
+            val = int(raw_digits)
+            if eff_min <= val <= eff_max:
+                return val
+    return None
+
+
+async def _fetch_bazari_messages_via_telethon(
+    channel: str,
+    *,
+    limit: int = USD_IQD_MARKET_FETCH_LIMIT,
+    timeout_sec: float = DEFAULT_MARKET_TIMEOUT_SECONDS,
+) -> list[str]:
+    """Fetch latest ~10 post texts (newest-first) from `channel` via Telethon when configured."""
+    from sources.telethon_client import (
+        _build_telethon_client,
+        _extract_msg_raw_text,
+        get_telethon_credentials,
+    )
+
+    api_id, api_hash, session_string = get_telethon_credentials()
+    if not (api_id and api_hash and session_string):
+        return []
+
+    try:
+        client = _build_telethon_client(session_string, api_id, api_hash)
+    except Exception as exc:
+        logger.debug("Telethon unavailable for USD/IQD channel @%s: %s", channel, str(exc)[:120])
+        return []
+
+    eff_timeout = max(3.0, float(timeout_sec))
+    try:
+        await asyncio.wait_for(client.connect(), timeout=eff_timeout)
+        if hasattr(client, "is_user_authorized"):
+            authorized = await asyncio.wait_for(client.is_user_authorized(), timeout=eff_timeout)
+            if not authorized:
+                logger.warning("Telethon unauthorized when fetching USD/IQD rate from @%s; falling back to t.me/s/.", channel)
+                return []
+        raw_msgs = await asyncio.wait_for(
+            client.get_messages(channel, limit=max(1, int(limit))),
+            timeout=eff_timeout,
+        )
+        texts: list[str] = []
+        for msg in (list(raw_msgs) if raw_msgs is not None else []):
+            txt = _extract_msg_raw_text(msg)
+            if txt:
+                texts.append(txt)
+        return texts
+    except Exception as exc:
+        logger.warning(
+            "Telethon USD/IQD fetch from @%s failed (%s); falling back to t.me/s/.",
+            channel,
+            str(exc)[:140],
+        )
+        return []
+    finally:
+        try:
+            await client.disconnect()
+        except Exception:
+            pass
+
+
+async def _fetch_bazari_messages_via_public_web(
+    session: aiohttp.ClientSession,
+    channel: str,
+    *,
+    limit: int = USD_IQD_MARKET_FETCH_LIMIT,
+    timeout_sec: float = DEFAULT_MARKET_TIMEOUT_SECONDS,
+) -> list[str]:
+    """
+    Fetch latest ~10 post texts (newest-first) from `https://t.me/s/{channel}`.
+    Public Telegram web lists messages oldest-to-newest, so we reverse the tail.
+    """
+    url = TELEGRAM_PUBLIC_WEB_CHANNEL_URL.format(username=channel)
+    try:
+        timeout = aiohttp.ClientTimeout(total=max(1.0, float(timeout_sec)))
+        async with session.get(url, headers=_TELEGRAM_WEB_HEADERS, timeout=timeout) as resp:
+            if resp.status != 200:
+                logger.warning("Public Telegram USD/IQD page %s returned HTTP %d.", url, resp.status)
+                return []
+            html_body = await resp.text()
+    except asyncio.TimeoutError:
+        logger.warning("Public Telegram USD/IQD page timed out after %.1fs: %s", timeout_sec, url)
+        return []
+    except Exception as exc:
+        logger.warning("Public Telegram USD/IQD page failed (%s): %s", url, str(exc)[:120])
+        return []
+
+    if not html_body or not html_body.strip():
+        return []
+
+    soup = BeautifulSoup(html_body, "html.parser")
+    nodes = soup.select(".tgme_widget_message_text")
+    if not nodes:
+        return []
+
+    # Take the most recent `limit` messages and reverse so index 0 is the newest post
+    recent_nodes = nodes[-max(1, int(limit)):]
+    texts: list[str] = []
+    for node in reversed(recent_nodes):
+        txt = node.get_text(" ", strip=True)
+        if txt:
+            texts.append(txt)
+    return texts
+
+
 async def fetch_usd_iqd_quote(
     session: aiohttp.ClientSession,
     *,
     timeout_sec: float = DEFAULT_MARKET_TIMEOUT_SECONDS,
+    channel: Optional[str] = None,
 ) -> Optional[MarketQuote]:
-    """Fetch USD/IQD exchange rate (Yahoo `IQD=X` with public open.er-api fallback)."""
-    rate: Optional[float] = None
-    payload = await _fetch_json_short(session, YAHOO_CHART_URL.format(symbol="IQD=X"), timeout_sec=timeout_sec)
-    parsed = _parse_yahoo_chart_payload(payload)
-    if parsed is not None:
-        rate = parsed[0]
-    else:
-        er_payload = await _fetch_json_short(session, OPEN_ER_USD_URL, timeout_sec=timeout_sec)
-        if isinstance(er_payload, dict):
-            rates = er_payload.get("rates")
-            if isinstance(rates, dict) and rates.get("IQD") is not None:
-                try:
-                    cand = float(rates["IQD"])
-                    if cand > 0:
-                        rate = cand
-                except (TypeError, ValueError):
-                    rate = None
+    """
+    Fetch the live Kurdistan/Erbil parallel-market `$100` USD/IQD rate from Telegram
+    channel `bazari_dolaraka` (Telethon primary if configured, automatic fallback to
+    `https://t.me/s/bazari_dolaraka`).
 
-    if rate is None or rate <= 0:
+    NEVER falls back to the inaccurate international bank forex rate; returns `None`
+    cleanly if the channel is unreachable or has no valid rate within sanity bounds.
+    """
+    target_channel = (
+        (channel if channel is not None else getattr(config, "USD_IQD_MARKET_CHANNEL", "bazari_dolaraka"))
+        or "bazari_dolaraka"
+    ).strip().lstrip("@")
+    if not target_channel:
         return None
 
-    per_100_usd = int(round(rate * 100.0))
+    rate_100: Optional[int] = None
+
+    # 1. Primary: Telethon (when TG_SESSION_STRING + API credentials are configured)
+    tg_texts = await _fetch_bazari_messages_via_telethon(
+        target_channel,
+        limit=USD_IQD_MARKET_FETCH_LIMIT,
+        timeout_sec=timeout_sec,
+    )
+    for msg_text in tg_texts:
+        parsed = parse_usd_iqd_100_rate(msg_text)
+        if parsed is not None:
+            rate_100 = parsed
+            break
+
+    # 2. Automatic fallback: public Telegram web (`https://t.me/s/bazari_dolaraka`)
+    if rate_100 is None:
+        web_texts = await _fetch_bazari_messages_via_public_web(
+            session,
+            target_channel,
+            limit=USD_IQD_MARKET_FETCH_LIMIT,
+            timeout_sec=timeout_sec,
+        )
+        for msg_text in web_texts:
+            parsed = parse_usd_iqd_100_rate(msg_text)
+            if parsed is not None:
+                rate_100 = parsed
+                break
+
+    if rate_100 is None:
+        return None
+
     return MarketQuote(
         key="usd_iqd",
         emoji="💵",
-        label_ku="دۆلار / دینار (USD/IQD)",
-        price=rate,
-        formatted_value=f"{rate:,.0f} دینار ($100 ≈ {per_100_usd:,})",
+        label_ku="دۆلار / دینار (بازاڕ)",
+        price=float(rate_100),
+        formatted_value=f"$100 = {rate_100:,} دینار",
         change_pct=None,
     )
 

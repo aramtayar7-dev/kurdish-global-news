@@ -144,6 +144,16 @@ TELEGRAM_MESSAGE_MAX_CHARS: int = 4096
 TELEGRAM_SUMMARY_MAX_CHARS: int = max(650, min(1000, _int(os.getenv("TELEGRAM_SUMMARY_MAX_CHARS"), 900)))
 # Maximum unique country/region flag emojis prepended to a Telegram headline
 TELEGRAM_MAX_HEADLINE_FLAGS: int = max(1, min(5, _int(os.getenv("TELEGRAM_MAX_HEADLINE_FLAGS"), 3)))
+# Telegram channel providing live Kurdistan/Erbil parallel-market USD/IQD ($100) rate for Morning Briefing
+USD_IQD_MARKET_CHANNEL: str = (
+    os.getenv("USD_IQD_MARKET_CHANNEL", "bazari_dolaraka").strip().lstrip("@")
+    or "bazari_dolaraka"
+)
+# Sanity bounds for parsed $100 -> IQD parallel market rate (filters ads/phone numbers)
+USD_IQD_RATE_MIN_100: int = max(50_000, _int(os.getenv("USD_IQD_RATE_MIN_100"), 120_000))
+USD_IQD_RATE_MAX_100: int = max(
+    USD_IQD_RATE_MIN_100, _int(os.getenv("USD_IQD_RATE_MAX_100"), 300_000)
+)
 ENABLE_RSS: bool = _bool(os.getenv("ENABLE_RSS"), True)
 ENABLE_DDG: bool = _bool(os.getenv("ENABLE_DDG"), True)
 ENABLE_GDELT: bool = _bool(os.getenv("ENABLE_GDELT"), True)
