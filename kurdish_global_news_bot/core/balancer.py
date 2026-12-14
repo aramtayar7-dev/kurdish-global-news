@@ -47,6 +47,7 @@ from core.importance_ranker import (
     classify_geographic_region,
     get_source_priority_rank,
     is_bashur_article,
+    is_priority_video_article,
     is_regional_geopolitics,
     is_strict_breaking,
 )
@@ -168,7 +169,7 @@ def can_admit_global_post(
     return True
 
 _TELEGRAM_BUCKET_DOMAINS = {"t.me", "telegram.me", "telegram.dog"}
-_TELEGRAM_ONLY_NAMES = {"ajanews", "sabereen", "sabereen news", "sabereen plus", "sabrennewss", "sabren_news1"}
+_TELEGRAM_ONLY_NAMES = {"ajanews", "sabereen", "sabereen news", "sabereen plus", "sabereen news plus", "sabrennewss", "sabren_news1"}
 _TME_CHANNEL_PATH_RE = re.compile(r"^/(?:s/)?([A-Za-z0-9_]{3,})(?:/|$)")
 _GENERIC_ADAPTER_SOURCE_NAMES = frozenset({
     "",
@@ -408,6 +409,8 @@ def batch_publish_sort_key(article: Article) -> tuple:
         band_rank = 0
     elif is_thread or (bashur_rank == 0 and tier_rank == 0):
         band_rank = 0
+    elif is_priority_video_article(article):
+        band_rank = 1
     elif bashur_rank == 0:
         band_rank = 1
     elif tier_rank <= 2:
@@ -415,11 +418,12 @@ def batch_publish_sort_key(article: Article) -> tuple:
     else:
         band_rank = 3
 
+    prio_video_rank = 0 if is_priority_video_article(article) else 1
     regional_rank = 0 if is_regional_geopolitics(article) else 1
     src_prio = get_source_priority_rank(getattr(article, "source_name", "") or "")
     score = -float(getattr(article, "importance_score", 0.0) or 0.0)
     pub = getattr(article, "published_at", "") or getattr(article, "publication_date", "") or ""
-    return (breaking_rank, band_rank, bashur_rank, tier_rank, regional_rank, src_prio, score, pub)
+    return (breaking_rank, band_rank, prio_video_rank, bashur_rank, tier_rank, regional_rank, src_prio, score, pub)
 
 
 class QuotaBalancer:

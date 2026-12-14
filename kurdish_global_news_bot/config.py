@@ -854,6 +854,9 @@ _DEFAULT_TELEGRAM_SOURCE_CHANNELS: list[dict[str, str]] = [
     {"username": "liveuamap", "url": "https://t.me/s/liveuamap", "name": "Liveuamap", "region_hint": "global", "lang": "en", "credibility_tier": "2", "source_group": "liveuamap"},
     {"username": "BellumActaNews", "url": "https://t.me/s/BellumActaNews", "name": "Bellum Acta", "region_hint": "global", "lang": "en", "credibility_tier": "2", "source_group": "bellumacta"},
     {"username": "disclosetv", "url": "https://t.me/s/disclosetv", "name": "Disclose.tv", "region_hint": "global", "lang": "en", "credibility_tier": "2", "source_group": "disclosetv"},
+    # High-Speed Regional Breaking News & Video Channels (strictly neutralized via 2-layer terminology filter)
+    {"username": "SabrenNewss", "url": "https://t.me/s/SabrenNewss", "name": "Sabereen News", "region_hint": "middle_east", "lang": "ar", "credibility_tier": "3", "source_group": "sabereen"},
+    {"username": "Sabren_News1", "url": "https://t.me/s/Sabren_News1", "name": "Sabereen News Plus", "region_hint": "middle_east", "lang": "ar", "credibility_tier": "3", "source_group": "sabereen"},
 ]
 
 
@@ -934,6 +937,14 @@ def _load_telegram_source_channels() -> list[dict[str, str]]:
 
 
 TELEGRAM_SOURCE_CHANNELS: list[dict[str, str]] = _load_telegram_source_channels()
+
+# High-speed video sources prioritized ahead of text-only candidates when a post carries a valid `video_url`
+_raw_priority_video_sources = os.getenv("PRIORITY_VIDEO_SOURCES", "").strip()
+PRIORITY_VIDEO_SOURCES: set[str] = (
+    {s.strip() for s in _raw_priority_video_sources.split(",") if s.strip()}
+    if _raw_priority_video_sources
+    else {"Sabereen News", "Sabereen News Plus"}
+)
 
 # ═══════════════════════════════════════════════════
 # Source Verification & Dominance Caps
@@ -1018,6 +1029,7 @@ SOURCE_CREDIBILITY: dict[str, float] = {
     "bleepingcomputer": 0.35,
     "sabereen news": 0.72,
     "sabereen plus": 0.72,
+    "sabereen news plus": 0.72,
     "google news": 0.78,
     "default": 0.50,
 }
