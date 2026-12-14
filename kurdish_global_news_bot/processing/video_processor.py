@@ -14,6 +14,7 @@ from dataclasses import dataclass
 import json
 import logging
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import tempfile
@@ -402,13 +403,93 @@ _OVERLAY_EXPRESSIONS: dict[str, str] = {
     "bottom_right": "W-w-W*0.035:y=H-h-W*0.035",
     "bottom_left": "W*0.035:y=H-h-W*0.035",
 }
+_SUBTLE_OVERLAY_EXPRESSIONS: dict[str, str] = {
+    "top_right": "W-w-12:y=12",
+    "top_left": "12:y=12",
+    "bottom_right": "W-w-12:y=H-h-12",
+    "bottom_left": "12:y=H-h-12",
+}
+
+WATERMARK_LOGO_SCALE_RATIO: float = 0.11  # ~10-11% of video/photo shorter side
+WATERMARK_LOGO_MIN_PX: int = 24  # Clean subtle floor for low-res 240p/360p videos
+WATERMARK_LOGO_MAX_PX: int = 120  # Clean subtle ceiling for high-res 1080p/4K videos
+
+_FFMPEG_MAJOR_VERSION_CACHE: dict[str, int] = {}
+_FFMPEG_VERSION_RE = re.compile(r"ffmpeg\s+version\s+(?:n)?(\d+)\.", re.IGNORECASE)
+_FFMPEG_STREAM_DIM_RE = re.compile(
+    r"Stream\s+#\d+:\d+.*?Video:.*?(?:,\s*|\s)(\d{2,5})x(\d{2,5})(?:\s*\[SAR\s+(\d+:\d+))?",
+    re.IGNORECASE,
+)
+_FFMPEG_ROTATION_RE = re.compile(r"rotation\s+of\s+(-?\d+(?:\.\d+)?)\s+degrees", re.IGNORECASE)
 
 
 def compute_square_logo_size(width: int, height: int) -> int:
-    """Compute a strict even 1:1 square watermark size (~11% of the video's shorter side)."""
+    """
+    Compute a strict even 1:1 square watermark size (~10–11% of the video/photo's
+    shorter side, clamped cleanly to `[WATERMARK_LOGO_MIN_PX, WATERMARK_LOGO_MAX_PX]`)
+    so low-res 360p/480p clips get a subtle ~38px/52px mark instead of an oversized badge.
+    """
     short_side = min(max(1, int(width)), max(1, int(height)))
-    raw_dim = max(48, min(140, int(short_side * 0.11)))
-    return max(48, raw_dim - (raw_dim % 2))
+    raw_dim = max(
+        WATERMARK_LOGO_MIN_PX,
+        min(WATERMARK_LOGO_MAX_PX, int(short_side * WATERMARK_LOGO_SCALE_RATIO)),
+    )
+    return max(WATERMARK_LOGO_MIN_PX, raw_dim - (raw_dim % 2))
+
+
+def _detect_ffmpeg_major_version(ffmpeg_bin: str) -> int:
+    """
+    Return the major version integer of `ffmpeg_bin` (cached per executable path).
+    Defaults to `7` when the binary cannot be executed (e.g., mocked path in unit tests),
+    so modern `scale=w=...rw,rh...` syntax is preferred by default.
+    """
+    key = str(ffmpeg_bin or "").strip()
+    if key in _FFMPEG_MAJOR_VERSION_CACHE:
+        return _FFMPEG_MAJOR_VERSION_CACHE[key]
+    major = 7
+    try:
+        resolved = key if Path(key).exists() else (shutil.which(key) or "")
+        if resolved:
+            proc = subprocess.run(
+                [resolved, "-version"],
+                capture_output=True,
+                text=True,
+                timeout=3.0,
+                check=False,
+            )
+            first_line = (proc.stdout or "").splitlines()[0] if proc.stdout else ""
+            m = _FFMPEG_VERSION_RE.search(first_line)
+            if m:
+                major = int(m.group(1))
+    except Exception:
+        major = 7
+    _FFMPEG_MAJOR_VERSION_CACHE[key] = major
+    return major
+
+
+def _build_proportional_logo_filter_clause(ffmpeg_bin: str) -> str:
+    """
+    Build the FFmpeg filter_complex clause that scales `[logo_sq]` proportionally to
+    ~10–11% of `[base_sq]`'s shorter dimension (`[WATERMARK_LOGO_MIN_PX, WATERMARK_LOGO_MAX_PX]`):
+      - FFmpeg >= 7: uses native two-input `scale` with `rw`/`rh` (reference width/height)
+        because FFmpeg 7+ deprecated `scale2ref` and evaluates `main_w`/`main_h` against the
+        1756px logo instead of the video.
+      - FFmpeg <= 6 (e.g. Ubuntu 24.04): uses `scale2ref` with `main_w`/`main_h`.
+    Outputs `[base]` and `[logo]` streams ready for `overlay`.
+    """
+    lo = WATERMARK_LOGO_MIN_PX
+    hi = WATERMARK_LOGO_MAX_PX
+    ratio = f"{WATERMARK_LOGO_SCALE_RATIO:.2f}"
+    if _detect_ffmpeg_major_version(ffmpeg_bin) >= 7:
+        return (
+            "[base_sq]split[base][base_ref];"
+            f"[logo_sq][base_ref]scale=w='min({hi},max({lo},trunc(min(rw,rh)*{ratio}/2)*2))':h='ow':flags=lanczos,"
+            "setsar=1[logo];"
+        )
+    return (
+        f"[logo_sq][base_sq]scale2ref=w='min({hi},max({lo},trunc(min(main_w,main_h)*{ratio}/2)*2))':h='ow'[logo_scaled][base];"
+        "[logo_scaled]setsar=1[logo];"
+    )
 
 
 def _parse_sar_ratio(raw_sar: Optional[str]) -> float:
@@ -427,13 +508,54 @@ def _parse_sar_ratio(raw_sar: Optional[str]) -> float:
     return 1.0
 
 
-def _probe_video_display_dimensions(input_path: Path, timeout_sec: float = 10.0) -> Optional[tuple[int, int]]:
-    """Probe effective square-pixel (width, height) via ffprobe, honoring SAR and rotation."""
-    ffprobe_bin = shutil.which("ffprobe")
-    if not ffprobe_bin or "ffprobe" not in Path(ffprobe_bin).name.lower():
+def _probe_video_display_dimensions_via_ffmpeg(
+    input_path: Path, timeout_sec: float = 8.0
+) -> Optional[tuple[int, int]]:
+    """
+    Fallback dimension probe using `ffmpeg -hide_banner -i <file>` stderr parsing
+    for serverless runtimes (e.g., Vercel with `imageio-ffmpeg`) where `ffprobe` is absent.
+    """
+    ffmpeg_bin = resolve_ffmpeg_binary()
+    if not ffmpeg_bin or not Path(ffmpeg_bin).exists():
         return None
+    try:
+        proc = subprocess.run(
+            [ffmpeg_bin, "-hide_banner", "-i", str(input_path)],
+            capture_output=True,
+            text=True,
+            timeout=timeout_sec,
+            check=False,
+        )
+        stderr = proc.stderr or ""
+        m = _FFMPEG_STREAM_DIM_RE.search(stderr)
+        if not m:
+            return None
+        raw_w = int(m.group(1))
+        raw_h = int(m.group(2))
+        if raw_w <= 0 or raw_h <= 0:
+            return None
+        sar = _parse_sar_ratio(m.group(3))
+        disp_w = max(2, (int(raw_w * sar) // 2) * 2)
+        disp_h = max(2, (raw_h // 2) * 2)
+        rot_m = _FFMPEG_ROTATION_RE.search(stderr)
+        if rot_m:
+            try:
+                if abs(int(float(rot_m.group(1)))) % 180 == 90:
+                    disp_w, disp_h = disp_h, disp_w
+            except (TypeError, ValueError):
+                pass
+        return (disp_w, disp_h)
+    except Exception:
+        return None
+
+
+def _probe_video_display_dimensions(input_path: Path, timeout_sec: float = 10.0) -> Optional[tuple[int, int]]:
+    """Probe effective square-pixel (width, height) via ffprobe, with `ffmpeg -i` fallback."""
     if not input_path.exists() or input_path.stat().st_size <= 0:
         return None
+    ffprobe_bin = shutil.which("ffprobe")
+    if not ffprobe_bin or "ffprobe" not in Path(ffprobe_bin).name.lower():
+        return _probe_video_display_dimensions_via_ffmpeg(input_path, timeout_sec=timeout_sec)
     try:
         proc = subprocess.run(
             [
@@ -454,15 +576,15 @@ def _probe_video_display_dimensions(input_path: Path, timeout_sec: float = 10.0)
             check=False,
         )
         if proc.returncode != 0 or not proc.stdout:
-            return None
+            return _probe_video_display_dimensions_via_ffmpeg(input_path, timeout_sec=timeout_sec)
         streams = json.loads(proc.stdout).get("streams") or []
         if not streams:
-            return None
+            return _probe_video_display_dimensions_via_ffmpeg(input_path, timeout_sec=timeout_sec)
         stream = streams[0]
         raw_w = int(stream.get("width") or 0)
         raw_h = int(stream.get("height") or 0)
         if raw_w <= 0 or raw_h <= 0:
-            return None
+            return _probe_video_display_dimensions_via_ffmpeg(input_path, timeout_sec=timeout_sec)
 
         sar = _parse_sar_ratio(stream.get("sample_aspect_ratio"))
         disp_w = max(2, (int(raw_w * sar) // 2) * 2)
@@ -488,7 +610,7 @@ def _probe_video_display_dimensions(input_path: Path, timeout_sec: float = 10.0)
             disp_w, disp_h = disp_h, disp_w
         return (disp_w, disp_h)
     except Exception:
-        return None
+        return _probe_video_display_dimensions_via_ffmpeg(input_path, timeout_sec=timeout_sec)
 
 
 def build_ffmpeg_watermark_command(
@@ -521,7 +643,8 @@ def build_ffmpeg_watermark_command(
         "setsar=1[logo_sq];"
     )
     if logo_size is not None and int(logo_size) > 0:
-        sq = max(32, int(logo_size) - (int(logo_size) % 2))
+        sq = max(WATERMARK_LOGO_MIN_PX, min(WATERMARK_LOGO_MAX_PX, int(logo_size)))
+        sq = max(WATERMARK_LOGO_MIN_PX, sq - (sq % 2))
         filter_complex = (
             f"{base_norm}"
             f"{logo_square_fit}"
@@ -530,11 +653,11 @@ def build_ffmpeg_watermark_command(
             "scale=trunc(iw/2)*2:trunc(ih/2)*2,setsar=1[vout]"
         )
     else:
+        prop_clause = _build_proportional_logo_filter_clause(ffmpeg_bin)
         filter_complex = (
             f"{base_norm}"
             f"{logo_square_fit}"
-            "[logo_sq][base_sq]scale2ref=w='max(48,trunc(min(main_w,main_h)*0.11/2)*2)':h='ow'[logo_scaled][base];"
-            "[logo_scaled]setsar=1[logo];"
+            f"{prop_clause}"
             f"[base][logo]overlay=x={overlay_coords}:format=auto,"
             "scale=trunc(iw/2)*2:trunc(ih/2)*2,setsar=1[vout]"
         )
@@ -600,7 +723,9 @@ def build_subtle_watermark_command(
     eff_opacity = max(0.25, min(1.0, float(opacity)))
     norm_corner = (corner or "top_right").strip().lower()
     if logo_path is not None and Path(logo_path).exists():
-        overlay_coords = _OVERLAY_EXPRESSIONS.get(norm_corner, _OVERLAY_EXPRESSIONS["top_right"])
+        overlay_coords = _SUBTLE_OVERLAY_EXPRESSIONS.get(
+            norm_corner, _SUBTLE_OVERLAY_EXPRESSIONS["top_right"]
+        )
         base_norm = "[0:v]scale=trunc(iw*sar/2)*2:trunc(ih/2)*2,setsar=1[base_sq];"
         logo_square_fit = (
             f"[1:v]format=rgba,colorchannelmixer=aa={eff_opacity:.2f},setsar=1,"
@@ -609,7 +734,8 @@ def build_subtle_watermark_command(
             "setsar=1[logo_sq];"
         )
         if logo_size is not None and int(logo_size) > 0:
-            sq = max(32, int(logo_size) - (int(logo_size) % 2))
+            sq = max(WATERMARK_LOGO_MIN_PX, min(WATERMARK_LOGO_MAX_PX, int(logo_size)))
+            sq = max(WATERMARK_LOGO_MIN_PX, sq - (sq % 2))
             filter_complex = (
                 f"{base_norm}{logo_square_fit}"
                 f"[logo_sq]scale={sq}:{sq}:flags=lanczos,setsar=1[logo];"
@@ -617,10 +743,10 @@ def build_subtle_watermark_command(
                 "scale=trunc(iw/2)*2:trunc(ih/2)*2,setsar=1[vout]"
             )
         else:
+            prop_clause = _build_proportional_logo_filter_clause(ffmpeg_bin)
             filter_complex = (
                 f"{base_norm}{logo_square_fit}"
-                "[logo_sq][base_sq]scale2ref=w='max(48,trunc(min(main_w,main_h)*0.11/2)*2)':h='ow'[logo_scaled][base];"
-                "[logo_scaled]setsar=1[logo];"
+                f"{prop_clause}"
                 f"[base][logo]overlay=x={overlay_coords}:format=auto,"
                 "scale=trunc(iw/2)*2:trunc(ih/2)*2,setsar=1[vout]"
             )

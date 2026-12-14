@@ -17,6 +17,7 @@ from typing import Optional
 from PIL import Image, ImageDraw, ImageOps
 
 from processing.video_processor import (
+    WATERMARK_LOGO_MIN_PX,
     cleanup_video_file,
     compute_square_logo_size,
     resolve_logo_path,
@@ -25,7 +26,7 @@ from processing.video_processor import (
 logger = logging.getLogger("processing.image_processor")
 
 DEFAULT_PHOTO_LOGO_OPACITY: float = 0.78
-DEFAULT_PHOTO_LOGO_MARGIN_RATIO: float = 0.035
+DEFAULT_PHOTO_LOGO_MARGIN_RATIO: float = 0.025
 
 
 def _prepare_circular_logo_rgba(
@@ -38,7 +39,7 @@ def _prepare_circular_logo_rgba(
     preserving its exact aspect ratio, apply a crisp anti-aliased circular mask,
     and scale alpha by `opacity`.
     """
-    sq = max(32, int(size))
+    sq = max(WATERMARK_LOGO_MIN_PX, int(size))
     eff_opacity = max(0.25, min(1.0, float(opacity)))
 
     with Image.open(logo_path) as raw_logo:
@@ -76,8 +77,9 @@ def _compute_corner_position(
     logo_size: int,
     corner: str = "top_right",
 ) -> tuple[int, int]:
-    """Compute `(x, y)` watermark placement matching video overlay (~3.5% margin)."""
-    margin = max(8, int(width * DEFAULT_PHOTO_LOGO_MARGIN_RATIO))
+    """Compute `(x, y)` watermark placement with clean subtle padding (12px on low-res, capped at 28px)."""
+    short_side = min(max(1, int(width)), max(1, int(height)))
+    margin = max(12, min(28, int(short_side * DEFAULT_PHOTO_LOGO_MARGIN_RATIO)))
     norm = (corner or "top_right").strip().lower()
     if norm == "top_left":
         return margin, margin
@@ -126,7 +128,7 @@ def stamp_kgn_logo_on_photo(
                 logger.warning("Album photo has invalid dimensions (%dx%d); using original.", w, h)
                 return src_path, False
 
-            sq = min(compute_square_logo_size(w, h), max(32, min(w, h) // 3))
+            sq = min(compute_square_logo_size(w, h), max(WATERMARK_LOGO_MIN_PX, min(w, h) // 3))
             logo_rgba = _prepare_circular_logo_rgba(Path(resolved_logo), sq, opacity=opacity)
             pos = _compute_corner_position(w, h, sq, corner=corner)
             base.alpha_composite(logo_rgba, dest=pos)
