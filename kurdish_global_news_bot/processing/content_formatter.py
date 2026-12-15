@@ -15,6 +15,11 @@ from typing import Optional
 
 import config
 from config import CATEGORY_EMOJIS, CATEGORY_META
+from processing.neutrality_sanitizer import (
+    apply_universal_sorani_neutralizer,
+    normalize_kurdistan_region_names,
+    sanitize_arabic_source_text,
+)
 from processing.translator import (
     is_valid_kurdish_sorani,
     normalize_sorani_orthography,
@@ -235,7 +240,10 @@ _EXPLICIT_COUNTRY_NAMES_ALTERNATION = (
     r"بەریتانیا|بريطانيا|Britain|UK|"
     r"فەڕەنسا|فەرەنسا|فرنسا|France|"
     r"ئەڵمانیا|ألمانيا|المانيا|Germany|"
-    r"هەرێمی\s+کوردستان|کوردستان|إقليم\s+كردستان|كردستان|Kurdistan|"
+    r"سعودیە|سعودیه|السعودية|Saudi\s+Arabia|"
+    r"ئیمارات|الإمارات|UAE|"
+    r"هەرێمی\s+کوردستان|باشووری\s+کوردستان|باکووری\s+کوردستان|ڕۆژهەڵاتی\s+کوردستان|ڕۆژئاوای\s+کوردستان|"
+    r"کوردستان|إقليم\s+كردستان|كردستان|Kurdistan|"
     r"قەوارە[یى]\s+زایۆن[یى]|الكيان\s+الصهيوني|الكيان\s+المؤقت|[ڕر]ژێمی\s+زایۆن[یى]"
 )
 
@@ -263,13 +271,9 @@ _ATTRIBUTION_OR_LEGAL_CONTEXT_RE = re.compile(
 _PASSIVE_LABEL_SUFFIX_RE = re.compile(r"^\s+ناو\s*(?:دەبرێت|دەنرێت|برا|دەبەن|دەهێنرێت)")
 
 # Ordered longest/most-specific first; replaces partisan epithets with neutral journalistic forms
+# (Four-parts of Kurdistan geographic normalization and universal country-epithet neutralization
+# are applied first via `processing.neutrality_sanitizer` inside `_apply_neutral_term_rules`.)
 _RAW_NEUTRAL_TERM_RULES: tuple[tuple[str, str], ...] = (
-    # Kurdistan Region (normalize geopolitical misnomers to هەرێمی کوردستان)
-    (r"(?:إقليم|اقليم)\s+شمال\s+العراق", "هەرێمی کوردستان"),
-    (r"هەرێمی\s+باکوو?ری\s+عێراق", "هەرێمی کوردستان"),
-    (r"شمال\s+العراق", "هەرێمی کوردستان"),
-    (r"باکوو?ری\s+عێراق", "هەرێمی کوردستان"),
-    (r"Northern\s+Iraq", "هەرێمی کوردستان"),
     # Israel & Military (ordered specific military/government forms before bare country forms)
     (
         r"(?:سوپای|سوپاى)\s+(?:قەوارەی|قەوارەى|کیانی|کیانى|ڕژێمی|رژێمی|دوژمنی|دوژمنێ|داگیرکەر|داگیرکەری|داگیرکاری)?\s*(?:زایۆنی|زایۆنى|ئیسرائیل)",
@@ -406,9 +410,23 @@ def _restore_direct_quotations(text: str, placeholders: dict[str, str]) -> str:
 
 
 def _apply_neutral_term_rules(text: str) -> tuple[str, int]:
-    """Apply explicit neutral term replacements respecting word boundaries and attribution/legal context."""
+    """Apply universal partisan, Four-Parts Kurdistan, and explicit neutral term replacements."""
     result = text
     replacements = 0
+
+    # 1. Four Parts of Kurdistan geographic normalization (context-aware South Kurdistan + North/East/West)
+    kurdistan_norm = normalize_kurdistan_region_names(result)
+    if kurdistan_norm != result:
+        replacements += 1
+        result = kurdistan_norm
+
+    # 2. Universal country/mercenary partisan epithet neutralizer + trailing-heh country spelling fix
+    universal_norm = apply_universal_sorani_neutralizer(result)
+    if universal_norm != result:
+        replacements += 1
+        result = universal_norm
+
+    # 3. Explicit editorial & contextual neutral term rules
     for pattern, replacement in _COMPILED_NEUTRAL_TERM_RULES:
         is_contextual = replacement in _CONTEXT_SENSITIVE_REPLACEMENTS
 

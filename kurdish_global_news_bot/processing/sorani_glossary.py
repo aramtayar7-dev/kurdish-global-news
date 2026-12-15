@@ -16,10 +16,14 @@ import re
 from typing import Mapping, Optional
 
 import config
+from processing.neutrality_sanitizer import (
+    apply_universal_sorani_neutralizer,
+    normalize_kurdistan_region_names,
+)
 
 logger = logging.getLogger("processing.sorani_glossary")
 
-GLOSSARY_SCHEMA_VERSION = "v1"
+GLOSSARY_SCHEMA_VERSION = "v2"
 
 # Canonical geopolitical, diplomatic, military, and institutional newsroom terms.
 # Keys are source terms (English/Arabic/Persian) mapped to standard journalistic Sorani.
@@ -352,11 +356,22 @@ class SoraniGlossary:
         protected, urls = _protect_urls(translated_text)
         result = protected
 
+        # Run universal partisan neutralizer & 4-part Kurdistan regional normalizer BEFORE
+        # single-word glossary rules so compound patterns (e.g. `مرتزقة العدو السعودي`,
+        # `بەکرێگیراوانی دوژمنی سعودیه`, context-aware South Kurdistan) match cleanly first.
+        result = apply_universal_sorani_neutralizer(result)
+        result = normalize_kurdistan_region_names(result, context_text=source_text)
+
         for pattern, replacement in self._compiled_rules:
             result = pattern.sub(replacement, result)
 
         for calque_re, replacement in _LITERAL_CALQUE_REPAIRS:
             result = calque_re.sub(replacement, result)
+
+        # Re-apply universal neutralizer & regional normalizer after glossary/calque repairs
+        # to ensure idempotent, zero-leakage Sorani output.
+        result = apply_universal_sorani_neutralizer(result)
+        result = normalize_kurdistan_region_names(result, context_text=source_text)
 
         # Strip hallucinated/over-broad "پەرلەمانی عێراق" when the source text is not about Iraq
         if source_text and source_text.strip() and not _IRAQ_CONTEXT_RE.search(source_text):
