@@ -31,6 +31,7 @@ from config import (
 )
 from core.url_security import sanitize_untrusted_prompt_text
 from processing.gemini_client import GEMINI_API_BASE_URL, GeminiAPIError, GeminiClient
+from processing.neutrality_sanitizer import sanitize_arabic_source_text
 from processing.openrouter_client import (
     NEUTRAL_EDITORIAL_SYSTEM_INSTRUCTION,
     OpenRouterClient,
@@ -74,8 +75,13 @@ GEMINI_TRANSLATION_SYSTEM_PROMPT = (
     "- Kurdish Global News is neither aligned with nor hostile toward Iran, the United States, Israel, Iraq, the Kurdistan Region, or any political, military, religious, or ideological faction.\n"
     "- NEVER reproduce propaganda slogans, insults, slurs, mockery, curses, sectarian labels, dehumanization, glorification, or demonization from the original source.\n"
     "- Report verifiable actions and facts cleanly, attributing disputed claims or allegations directly to their sources (distinguishing confirmed facts vs claims/unverified reports) without inventing details or creating artificial false equivalence.\n"
-    "- Mandatory Neutral Terminology Normalization:\n"
-    "  * Whenever referring to the Kurdistan Region of Iraq, normalize 'شمال العراق', 'Northern Iraq', 'باکووری عێراق', or 'باکوری عێراق' -> 'هەرێمی کوردستان'.\n"
+    "- Mandatory Neutral Terminology & Four-Parts of Kurdistan Geographic Naming:\n"
+    "  * Four Parts of Kurdistan Geographic Normalization (ALWAYS use these natural Kurdish journalistic names):\n"
+    "    - South Kurdistan: Replace 'شمال العراق', 'Northern Iraq', 'باکووری عێراق', or 'باکوری عێراق' -> 'باشووری کوردستان' (use 'هەرێمی کوردستان' when referring specifically to official KRG government, institutions, or Erbil administration).\n"
+    "    - North Kurdistan: Replace 'جنوب شرق تركيا', 'Southeastern Turkey', or 'باشووری ڕۆژهەڵاتی تورکیا' -> 'باکووری کوردستان'.\n"
+    "    - East Kurdistan: Replace 'غرب إيران', 'شمال غرب إيران', 'Western Iran', 'Northwestern Iran', 'ڕۆژئاوای ئێران', or 'باکووری ڕۆژئاوای ئێران' -> 'ڕۆژهەڵاتی کوردستان'.\n"
+    "    - West Kurdistan: Replace 'شمال شرق سوريا', 'Northeastern Syria', or 'باکووری ڕۆژهەڵاتی سووریا' -> 'ڕۆژئاوای کوردستان'.\n"
+    "  * Universal Epithet Ban (ALL Countries & Factions): NEVER output partisan epithets such as 'دوژمنی ...' or 'بەکرێگیراوانی ...' for ANY state or group (Saudi Arabia, UAE, UK, France, Turkey, Iran, US, Israel, etc.). Rewrite phrases like 'مرتزقة العدو السعودي' -> 'هێزە هاوپەیمانەکانی سعودیە', '(العدو|العدوان) السعودي/الإماراتي/البريطاني/...' -> neutral country names ('سعودیە', 'ئیمارات', 'بەریتانیا', 'فەرەنسا', 'تورکیا', 'ئێران'), and always use proper Sorani country spelling ('سعودیە', never 'سعودیه').\n"
     "  * Normalize anti-US epithets ('العدو الأمريكي', 'الاحتلال الأمريكي', 'الشيطان الأكبر', 'ئەمریکای دوژمن', 'دوژمنی ئەمریکی', 'داگیرکەری ئەمریکی') -> 'ئەمریکا' or 'هێزەکانی ئەمریکا'.\n"
     "  * Normalize anti-Israel epithets ('الكيان الصهيوني', 'العدو الصهيوني', 'الكيان المؤقت', 'قەوارەی زایۆنی', 'دوژمنی زایۆنی', 'ڕژێمی زایۆنی') -> 'ئیسرائیل', and loaded military phrases ('جيش الاحتلال الصهيوني', 'قوات الاحتلال الإسرائيلي', 'سوپای داگیرکەری زایۆنی') -> 'سوپای ئیسرائیل'.\n"
     "  * Rewrite ALL sectarian slurs, propagandistic praise adjectives, or dehumanizing insult labels ('المرتزقة', 'العملاء', 'الشيطان الأكبر', 'بەکرێگیراوان', 'خۆفرۆشان') into strictly neutral, objective BBC/Reuters-style journalistic Sorani while preserving every factual event, number, and named entity.\n"
@@ -107,7 +113,12 @@ GEMINI_KURDISH_REWRITE_SYSTEM_PROMPT = (
     "The provided article is ALREADY written in Kurdish Sorani. Do NOT translate from English; instead summarize and rewrite it cleanly in neutral, objective BBC/Reuters-style journalistic Sorani.\n\n"
     "Editorial & Neutrality Rules:\n"
     "1. Non-Partisan Objectivity: Remove partisan hype, propaganda slogans, insults, slurs, or emotional epithets toward Iran, US, Israel, Iraq, the Kurdistan Region, or any leader/group (e.g. strip labels like 'تاوانبار'/'المجرم' before leader names), attributing disputed claims to their sources.\n"
-    "2. Neutral Terminology: Normalize 'باکووری عێراق'/'باکوری عێراق'/'شمال العراق' -> 'هەرێمی کوردستان'; 'ئەمریکای دوژمن'/'دوژمنی ئەمریکی' -> 'ئەمریکا'; 'قەوارەی زایۆنی'/'دوژمنی زایۆنی' -> 'ئیسرائیل'; 'سووریای داگیرکراو' -> 'سووریا', while preserving documented factual military/territorial realities.\n"
+    "2. Neutral Terminology & Four-Parts of Kurdistan Geographic Naming: ALWAYS use natural Kurdish geographic names — "
+    "'باکووری عێراق'/'شمال العراق'/'Northern Iraq' -> 'باشووری کوردستان' (or 'هەرێمی کوردستان' for official KRG government/institutions/Erbil administration); "
+    "'باشووری ڕۆژهەڵاتی تورکیا'/'جنوب شرق تركيا'/'Southeastern Turkey' -> 'باکووری کوردستان'; "
+    "'ڕۆژئاوای ئێران'/'باکووری ڕۆژئاوای ئێران'/'غرب إيران'/'Western Iran' -> 'ڕۆژهەڵاتی کوردستان'; "
+    "'باکووری ڕۆژهەڵاتی سووریا'/'شمال شرق سوريا'/'Northeastern Syria' -> 'ڕۆژئاوای کوردستان'. "
+    "NEVER output partisan epithets like 'دوژمنی ...' or 'بەکرێگیراوانی ...' for any country (e.g., neutralize 'بەکرێگیراوانی دوژمنی سعودیه' -> 'هێزە هاوپەیمانەکانی سعودیە', 'ئەمریکای دوژمن'/'دوژمنی ئەمریکی' -> 'ئەمریکا', 'قەوارەی زایۆنی'/'دوژمنی زایۆنی' -> 'ئیسرائیل', 'سووریای داگیرکراو' -> 'سووریا'), while preserving documented factual military/territorial realities.\n"
     "3. Headline & Structure: Craft a concise, neutral Sorani headline and preserve all substantive paragraphs in the body (using `\\n\\n` between paragraphs, up to ~850 characters) without repeating the headline verbatim or over-compressing multi-paragraph reports.\n"
     "4. Complete Sentences, Orthography & RTL Punctuation: End every sentence with proper punctuation (. or ؟ or !), use Kurdish RTL punctuation (، and ؟), proper Sorani letters (ڕ, ڵ, ۆ, ێ, ە, ه, ک, ی), and preserve proper nouns, numbers, dates, and URLs accurately without Persian/Arabic leakage.\n"
     "5. No Agency Datelines or Boilerplate: Strip any raw news-agency/city datelines (e.g., 'قامیشلی، سوریا (نۆرس پرێس) –', 'هەولێر -', 'واشنتۆن (ڕۆیتەرز) -'), channel signatures, or footers ('زیاتر بخوێنەوە', 'بەردەوام بە لە خوێندنەوە') and avoid broken punctuation such as ', و,' or '، و،'.\n"
@@ -737,8 +748,9 @@ class GeminiTranslationProvider(TranslationProvider):
 
         from processing.content_formatter import sanitize_neutral_sorani_text, strip_rss_boilerplate
 
-        clean_input_summary = strip_rss_boilerplate(summary or "")
-        safe_title = sanitize_untrusted_prompt_text(title, max_len=400)
+        clean_input_title = sanitize_arabic_source_text(title or "")
+        clean_input_summary = sanitize_arabic_source_text(strip_rss_boilerplate(summary or ""))
+        safe_title = sanitize_untrusted_prompt_text(clean_input_title, max_len=400)
         safe_summary = sanitize_untrusted_prompt_text(clean_input_summary, max_len=3000)
 
         extra_glossary_note = ""
@@ -848,7 +860,7 @@ class GeminiTranslationProvider(TranslationProvider):
         if not self._client.has_keys:
             raise TranslationError("GEMINI_API_KEY is not configured.")
 
-        safe_snippet = sanitize_untrusted_prompt_text(text, max_len=3000)
+        safe_snippet = sanitize_untrusted_prompt_text(sanitize_arabic_source_text(text), max_len=3000)
         glossary_block = self._glossary.format_for_prompt(safe_snippet, max_terms=16)
         base_prompt = (
             NEUTRAL_EDITORIAL_SYSTEM_INSTRUCTION
@@ -1085,8 +1097,9 @@ class OpenAICompatibleTranslationProvider(TranslationProvider):
 
         from processing.content_formatter import sanitize_neutral_sorani_text, strip_rss_boilerplate
 
-        clean_input_summary = strip_rss_boilerplate(summary or "")
-        safe_title = sanitize_untrusted_prompt_text(title, max_len=400)
+        clean_input_title = sanitize_arabic_source_text(title or "")
+        clean_input_summary = sanitize_arabic_source_text(strip_rss_boilerplate(summary or ""))
+        safe_title = sanitize_untrusted_prompt_text(clean_input_title, max_len=400)
         safe_summary = sanitize_untrusted_prompt_text(clean_input_summary, max_len=3000)
         include_why = _should_request_why_it_matters(importance_score)
         if include_why:
@@ -1180,7 +1193,7 @@ class OpenAICompatibleTranslationProvider(TranslationProvider):
         if not self.has_keys:
             raise TranslationError("LLM_API_KEY is not configured.")
 
-        safe_snippet = sanitize_untrusted_prompt_text(text, max_len=3000)
+        safe_snippet = sanitize_untrusted_prompt_text(sanitize_arabic_source_text(text), max_len=3000)
         glossary_block = self._glossary.format_for_prompt(safe_snippet, max_terms=16)
         base_prompt = (
             NEUTRAL_EDITORIAL_SYSTEM_INSTRUCTION
@@ -1368,8 +1381,10 @@ class GoogleTranslateProvider(TranslationProvider):
         if not text.strip():
             return ""
 
+        prepared_text = sanitize_arabic_source_text(text)
+
         async with self._semaphore:
-            chunks = _split_text(text, max_len=2500)
+            chunks = _split_text(prepared_text, max_len=2500)
             translated_chunks: list[str] = []
 
             for i, chunk in enumerate(chunks):
@@ -1805,7 +1820,9 @@ class TranslationEngine:
                     raise
 
         # Tier 2 Fallback: Lightweight Google Translate / deep-translator ckb safety net
-        fallback_title = await self._google_fallback.translate(title, target_lang=target_lang)
+        # Pre-sanitize Arabic partisan epithets across ALL sources before machine translation
+        pre_title = sanitize_arabic_source_text(title)
+        fallback_title = await self._google_fallback.translate(pre_title, target_lang=target_lang)
         fallback_title = sanitize_neutral_sorani_text(
             normalize_sorani_orthography(self._post_process(fallback_title, title))
         )
@@ -1819,7 +1836,9 @@ class TranslationEngine:
         if has_source_summary:
             # Keep fallback summary complete with paragraph spacing so full multi-paragraph posts fit Telegram's 1024-char limit
             summary_cap = int(getattr(config, "TELEGRAM_SUMMARY_MAX_CHARS", 900))
-            trimmed_source = trim_at_sentence_boundary(strip_news_dateline(summary.strip()), max_len=1400)
+            trimmed_source = sanitize_arabic_source_text(
+                trim_at_sentence_boundary(strip_news_dateline(summary.strip()), max_len=1400)
+            )
             raw_paras = [p.strip() for p in re.split(r"\n\s*\n", trimmed_source) if p.strip()]
             if len(raw_paras) > 1:
                 translated_paras: list[str] = []
@@ -1870,7 +1889,8 @@ class TranslationEngine:
         last_error = ""
         for provider in self._providers:
             try:
-                result = await provider.translate(text, target_lang=target_lang)
+                prepared = sanitize_arabic_source_text(text)
+                result = await provider.translate(prepared, target_lang=target_lang)
                 if result and result.strip():
                     logger.info("Translation Tier: %s translated text (%d chars)", provider.name, len(text))
                     return result, provider.name
