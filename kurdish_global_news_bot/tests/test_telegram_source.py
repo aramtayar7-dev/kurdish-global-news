@@ -583,7 +583,7 @@ class TestNeutralTerminologyNormalization:
         ("raw", "expected_present", "forbidden"),
         [
             ("شاندێکی باکووری عێراق سەردانی بەغدای کرد", "هەرێمی کوردستان", ["باکووری عێراق"]),
-            ("ڕەوشی باکوری عێراق و پەیوەندییەکان لە باکووری عێراقدا", "هەرێمی کوردستاندا", ["باکوری عێراق", "باکووری عێراقدا"]),
+            ("ڕەوشی باکوری عێراق و پەیوەندییەکان لە باکووری عێراقدا", "باشووری کوردستاندا", ["باکوری عێراق", "باکووری عێراقدا"]),
             ("وفد من شمال العراق يصل إلى بغداد", "هەرێمی کوردستان", ["شمال العراق"]),
             ("Talks held in Northern Iraq over oil exports", "هەرێمی کوردستان", ["Northern Iraq"]),
             ("ئەمریکای دوژمن و دوژمنی ئەمریکی هۆشدارییان دا", "ئەمریکا", ["ئەمریکای دوژمن", "دوژمنی ئەمریکی"]),
@@ -629,7 +629,7 @@ class TestNeutralTerminologyNormalization:
         full_msg = formatter.format_telegram_message(art)
 
         for rendered in (caption, full_msg):
-            assert "هەرێمی کوردستان" in rendered
+            assert "باشووری کوردستان" in rendered
             assert "ئیسرائیل" in rendered
             assert "ئەمریکا" in rendered
             assert "سووریا" in rendered
@@ -666,7 +666,7 @@ class TestNeutralTerminologyNormalization:
             title="Report on regional security developments",
             summary="Detailed report from Iraq and Syria border region regarding diplomatic talks.",
         )
-        assert "هەرێمی کوردستان" in tr_title
+        assert "باشووری کوردستان" in tr_title
         assert "ئیسرائیل" in tr_title
         assert "ئەمریکا" in tr_title
         assert "سووریا" in tr_summary
@@ -682,7 +682,7 @@ class TestNeutralTerminologyNormalization:
             return_value={"text": "قەوارەی زایۆنی و ئەمریکای دوژمن لە باکووری عێراق"},
         ):
             standalone_title = await engine.translate_title("Sample headline")
-        assert standalone_title == "ئیسرائیل و ئەمریکا لە هەرێمی کوردستان"
+        assert standalone_title == "ئیسرائیل و ئەمریکا لە باشووری کوردستان"
 
         # Verify DailyDigestGenerator neutralizes synthesized output too
         digest_gen = DailyDigestGenerator(api_key="gem_test_key", base_backoff=0.0)
@@ -711,7 +711,7 @@ class TestNeutralTerminologyNormalization:
         with patch.object(digest_gen._gemini, "generate_json", new_callable=AsyncMock, return_value=biased_digest):
             digest_res = await digest_gen.generate_digest(arts, digest_date="2026-11-25")
 
-        assert "هەرێمی کوردستان" in digest_res.digest_text
+        assert "باشووری کوردستان" in digest_res.digest_text
         assert "ئیسرائیل" in digest_res.digest_text
         assert "ئەمریکا" in digest_res.digest_text
         assert "سووریا" in digest_res.digest_text
@@ -1296,7 +1296,7 @@ class TestTelegramVideoAndMediaExtraction:
         sent_caption = mock_bot.send_video.call_args.kwargs["caption"]
         assert "Al Jazeera" in sent_caption
         assert "https://t.me/AjaNews/8100" in sent_caption
-        assert "هەرێمی کوردستان" in sent_caption
+        assert "باشووری کوردستان" in sent_caption
         assert "ئەمریکا" in sent_caption
         assert "باکووری عێراق" not in sent_caption
         assert "ئەمریکای دوژمن" not in sent_caption
