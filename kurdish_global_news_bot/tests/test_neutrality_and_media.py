@@ -169,7 +169,7 @@ def test_sanitize_neutralizes_editorial_phrases():
     cleaned2 = sanitize_neutral_sorani_text(raw2)
     assert "ئیسرائیل" in cleaned2
     assert "ئەمریکا" in cleaned2
-    assert "هەرێمی کوردستان" in cleaned2
+    assert "باشووری کوردستان" in cleaned2
     assert "الكيان الصهيوني" not in cleaned2
     assert "ئەمریکای دوژمن" not in cleaned2
 
@@ -287,7 +287,7 @@ async def test_sanitizer_integrated_before_publish():
     assert "!!" not in msg
     assert "؟؟؟" not in msg
     assert '"ئیسرائیل"' not in msg
-    assert "هەرێمی کوردستان" in msg
+    assert "باشووری کوردستان" in msg
 
     # 4. Verify TelegramPublisher runs sanitizer immediately before Sorani gate & send_photo
     pub = TelegramPublisher()
@@ -317,7 +317,7 @@ async def test_sanitizer_integrated_before_publish():
     sent_caption = pub._bot.send_photo.call_args.kwargs["caption"]
     assert "⚠️" not in sent_caption and "🚀" not in sent_caption
     assert "قەوارەی زایۆنی" not in sent_caption
-    assert "هەرێمی کوردستان" in sent_caption
+    assert "باشووری کوردستان" in sent_caption
     assert "ئەمریکا" in sent_caption
 
 

@@ -661,7 +661,7 @@ def test_phase5b_sorani_neutrality_preserves_quotes_and_normalizes_epithets():
     narrator = "سوپای قەوارەی زایۆنی لە باکووری عێراق ڕایگەیاند."
     cleaned = sanitize_neutral_sorani_text(normalize_neutral_terminology(narrator))
     assert "سوپای ئیسرائیل" in cleaned
-    assert "هەرێمی کوردستان" in cleaned
+    assert "باشووری کوردستان" in cleaned
 
     quoted = 'بەرپرسەکە ڕایگەیاند: «ئەم هێرشە وەک دەستدرێژییەکی ئاشکرا دەبینین».'
     cleaned_quote = sanitize_neutral_sorani_text(quoted)

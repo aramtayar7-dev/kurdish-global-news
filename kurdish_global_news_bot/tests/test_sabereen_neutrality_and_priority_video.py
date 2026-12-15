@@ -114,12 +114,14 @@ class TestTwoLayerNeutralTerminologyFilter:
         src_title = "عاجل: قصف جوي من العدو الصهيوني والعدو الأمريكي يستهدف مواقع عسكرية"
         src_body = "أفادت مصادر محلية بأن قەوارەی زایۆنی و دوژمنی ئەمریکی هێرشیان کردە سەر ٢ بنکەی سەربازی."
 
-        # Simulate literal Google Translate output that kept loaded Sorani epithets
-        fake_mt = {
-            src_title: "بەپەلە: بۆردومانی ئاسمانی لەلایەن دوژمنی زایۆنی و دوژمنی ئەمریکی بنکە سەربازییەکانی کردە ئامانج",
-            src_body: "سەرچاوە ناوخۆییەکان ڕایانگەیاند قەوارەی زایۆنی و داگیرکەری ئەمریکی هێرشیان کردە سەر ٢ بنکەی سەربازی.",
-        }
-        engine._google_fallback.translate = AsyncMock(side_effect=lambda txt, **kw: fake_mt[txt])
+        # Simulate literal Google Translate output that still emitted loaded Sorani epithets
+        # (even after pre-translation Arabic sanitization ran on src_title)
+        def _fake_mt(txt: str, **kw) -> str:
+            if "قصف" in txt:
+                return "بەپەلە: بۆردومانی ئاسمانی لەلایەن دوژمنی زایۆنی و دوژمنی ئەمریکی بنکە سەربازییەکانی کردە ئامانج"
+            return "سەرچاوە ناوخۆییەکان ڕایانگەیاند قەوارەی زایۆنی و داگیرکەری ئەمریکی هێرشیان کردە سەر ٢ بنکەی سەربازی."
+
+        engine._google_fallback.translate = AsyncMock(side_effect=_fake_mt)
 
         tr_title, tr_body = await engine.translate_article(src_title, src_body)
 
