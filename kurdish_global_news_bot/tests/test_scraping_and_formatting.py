@@ -166,7 +166,9 @@ class TestKurdishCategoriesAndCleanCaption:
         assert "زانست و بۆشایی ئاسمان" in caption
         assert "🚀" in caption
         assert "..." not in caption
-        assert '<a href="https://nasa.gov/mission/deep-space-research-report">سەرچاوە</a>' in caption
+        assert "📡 @KurdishGlobalNews" in caption
+        assert "nasa.gov" not in caption
+        assert "سەرچاوە" not in caption
 
     @pytest.mark.asyncio
     async def test_publish_text_only_disables_link_preview(self):

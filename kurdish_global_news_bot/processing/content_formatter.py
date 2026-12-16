@@ -2350,20 +2350,68 @@ def _is_duplicate_summary(headline: str, summary: str) -> bool:
     return False
 
 
+_EXTERNAL_URL_WITH_LABEL_RE = re.compile(
+    r"(?:(?:🔗|🌐)?\s*(?:سەرچاوە|لینک|source|via|link)\s*[:：\-–—]\s*)?"
+    r"(?:https?://[^\s<>\"')]+|(?<![A-Za-z0-9_@])(?:www\.)?(?:t\.me|telegram\.me|telegram\.dog)/[^\s<>\"')]+|(?<![A-Za-z0-9_@])www\.[A-Za-z0-9.-]+\.[A-Za-z]{2,}(?:/[^\s<>\"')]*)?)",
+    re.IGNORECASE,
+)
+
+
+def resolve_channel_handle(channel_handle: str = "", channel_id: str = "") -> str:
+    """
+    Resolve our own public Telegram channel handle (e.g. `@KurdishGlobalNews`).
+    Prefers explicit `channel_handle` or configured `CHANNEL_HANDLE` / `@`-prefixed
+    `TELEGRAM_CHANNEL_ID` (ignoring numeric chat IDs or placeholders), falling back
+    to `@KurdishGlobalNews`.
+    """
+    candidates = (
+        channel_handle,
+        getattr(config, "CHANNEL_HANDLE", ""),
+        channel_id,
+        getattr(config, "TELEGRAM_CHANNEL_ID", ""),
+    )
+    for raw in candidates:
+        val = str(raw or "").strip()
+        if val.startswith("@") and val != "@your_channel_id_here" and len(val) > 1:
+            return val
+    return "@KurdishGlobalNews"
+
+
+def strip_external_urls(text: str) -> str:
+    """
+    Remove any raw external `http://`, `https://`, `t.me/`, or `www.` URLs
+    (and any immediately preceding orphan `سەرچاوە:` / `🔗` label) from news
+    headlines/bodies so external source links never leak into published posts.
+    """
+    if not isinstance(text, str) or not text:
+        return ""
+    cleaned = _EXTERNAL_URL_WITH_LABEL_RE.sub("", text)
+    # Remove any dangling bare `🔗` or `سەرچاوە:` left on its own line
+    cleaned = re.sub(r"(?m)^\s*(?:🔗\s*)?(?:سەرچاوە|لینک)\s*[:：]?\s*$", "", cleaned)
+    lines = [re.sub(r"[ \t]{2,}", " ", ln).strip() for ln in cleaned.splitlines()]
+    result = "\n".join(lines)
+    result = re.sub(r"\n{3,}", "\n\n", result)
+    return result.strip()
+
+
 def reconcile_headline_and_summary(raw_title: str, raw_summary: str) -> tuple[str, str]:
     """
-    Clean leading breaking prefixes and raw flag emojis from `(raw_title, raw_summary)`,
-    heal mid-word or mid-number truncated headlines (e.g. `... نزیکەی ٣.` vs
-    `... نزیکەی 3600 خێزان ...`) using the complete first sentence of `raw_summary`,
-    and strip any duplicated first sentence from the body while preserving multi-paragraph
-    breaks (`\\n\\n`) in remaining paragraphs.
+    Clean leading breaking prefixes, raw flag emojis, and any embedded external URLs
+    from `(raw_title, raw_summary)`, heal mid-word or mid-number truncated headlines
+    (e.g. `... نزیکەی ٣.` vs `... نزیکەی 3600 خێزان ...`) using the complete first
+    sentence of `raw_summary`, and strip any duplicated first sentence from the body
+    while preserving multi-paragraph breaks (`\\n\\n`) in remaining paragraphs.
     """
     clean_title = strip_leading_breaking_prefix(
-        strip_leading_flag_emojis(sanitize_neutral_sorani_text((raw_title or "").strip()))
+        strip_leading_flag_emojis(
+            strip_external_urls(sanitize_neutral_sorani_text((raw_title or "").strip()))
+        )
     )
     clean_summary = strip_leading_breaking_prefix(
         strip_leading_flag_emojis(
-            sanitize_neutral_sorani_text(strip_news_dateline((raw_summary or "").strip()))
+            strip_external_urls(
+                sanitize_neutral_sorani_text(strip_news_dateline((raw_summary or "").strip()))
+            )
         )
     )
 
@@ -2526,21 +2574,8 @@ class ContentFormatter:
         )
         if corrob_badge:
             footer_parts.append(corrob_badge)
-        footer_parts.append(f"📂 {self._escape_html(kurdish_cat)}")
-
-        if article.source_name:
-            footer_parts.append(f"📡 {self._escape_html(article.source_name)}")
-
-        if article.publication_date:
-            date_str = self._format_date(article.publication_date)
-            if date_str:
-                footer_parts.append(f"🕐 {date_str}")
-
-        if not has_inline_source_button and article.original_url:
-            raw_url = article.original_url.strip()
-            if raw_url.lower().startswith(("http://", "https://")):
-                safe_url = self._escape_html(raw_url)
-                footer_parts.append(f'\n🔗 <a href="{safe_url}">سەرچاوە</a>')
+        footer_parts.append(f"📁 {self._escape_html(kurdish_cat)}")
+        footer_parts.append(f"📡 {self._escape_html(resolve_channel_handle())}")
         footer = "\n".join(footer_parts)
 
         msg_limit = int(getattr(config, "TELEGRAM_MESSAGE_MAX_CHARS", 4096))
@@ -2631,14 +2666,8 @@ class ContentFormatter:
         )
         if corrob_badge:
             footer_parts.append(corrob_badge)
-        footer_parts.append(f"📂 {self._escape_html(kurdish_cat)}")
-        if article.source_name:
-            footer_parts.append(f"📡 {self._escape_html(article.source_name)}")
-        if not has_inline_source_button and article.original_url:
-            raw_url = article.original_url.strip()
-            if raw_url.lower().startswith(("http://", "https://")):
-                safe_url = self._escape_html(raw_url)
-                footer_parts.append(f'🔗 <a href="{safe_url}">سەرچاوە</a>')
+        footer_parts.append(f"📁 {self._escape_html(kurdish_cat)}")
+        footer_parts.append(f"📡 {self._escape_html(resolve_channel_handle())}")
         footer = "\n".join(footer_parts)
 
         def _minimal_caption() -> str:

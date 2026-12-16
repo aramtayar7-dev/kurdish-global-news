@@ -53,8 +53,8 @@ TG_COMPRESSIBLE_VIDEO_MAX_MB: int = max(
 # Telegram Bot API limit for `send_media_group` (2..10 items per album)
 MAX_MEDIA_GROUP_ITEMS: int = max(2, min(10, _int(os.getenv("MAX_MEDIA_GROUP_ITEMS"), 10)))
 
-# Inline Source URL Button UI
-ENABLE_INLINE_SOURCE_BUTTON: bool = _bool(os.getenv("ENABLE_INLINE_SOURCE_BUTTON"), True)
+# Inline Source URL Button UI (disabled by default: published posts display only @KurdishGlobalNews)
+ENABLE_INLINE_SOURCE_BUTTON: bool = _bool(os.getenv("ENABLE_INLINE_SOURCE_BUTTON"), False)
 ENABLE_TELEGRAM_SOURCE_LINK_BUTTON: bool = _bool(os.getenv("ENABLE_TELEGRAM_SOURCE_LINK_BUTTON"), False)
 INLINE_SOURCE_BUTTON_MAX_LABEL_LEN: int = max(
     16, _int(os.getenv("INLINE_SOURCE_BUTTON_MAX_LABEL_LEN"), 36)
@@ -353,7 +353,14 @@ TRANSLATION_CACHE_PATH: str = (
 TRANSLATION_GLOSSARY_OVERRIDES: str = os.getenv("TRANSLATION_GLOSSARY_OVERRIDES", "").strip()
 
 # Branding & Card Generation
-CHANNEL_HANDLE: str = os.getenv("CHANNEL_HANDLE", "@KurdishGlobalNews").strip() or "@KurdishGlobalNews"
+_RAW_CHANNEL_HANDLE: str = os.getenv("CHANNEL_HANDLE", "").strip()
+_TG_HANDLE_FALLBACK: str = (
+    TELEGRAM_CHANNEL_ID.strip()
+    if TELEGRAM_CHANNEL_ID.strip().startswith("@")
+    and TELEGRAM_CHANNEL_ID.strip() != "@your_channel_id_here"
+    else ""
+)
+CHANNEL_HANDLE: str = _RAW_CHANNEL_HANDLE or _TG_HANDLE_FALLBACK or "@KurdishGlobalNews"
 ASSETS_DIR: Path = _PROJECT_ROOT / "assets"
 BACKGROUNDS_DIR: Path = ASSETS_DIR / "backgrounds"
 ENABLE_SMART_BACKGROUNDS: bool = _bool(os.getenv("ENABLE_SMART_BACKGROUNDS"), True)

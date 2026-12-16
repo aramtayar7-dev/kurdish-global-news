@@ -43,6 +43,7 @@ from processing.card_generator import NewsCardGenerator
 from processing.content_formatter import (
     ContentFormatter,
     resolve_category_display,
+    resolve_channel_handle,
     sanitize_neutral_sorani_text,
 )
 from processing.image_processor import (
@@ -132,14 +133,25 @@ class TelegramPublisher:
         # Configure HTTPXRequest with generous cloud timeouts and IPv4 transport
         # Prevents GitHub Actions / Azure CI from hanging on broken IPv6 routes to api.telegram.org
         transport = httpx.AsyncHTTPTransport(local_address="0.0.0.0", retries=3)
-        request = HTTPXRequest(
-            connect_timeout=30.0,
-            read_timeout=30.0,
-            write_timeout=30.0,
-            pool_timeout=30.0,
-            connection_pool_size=8,
-            httpx_kwargs={"transport": transport},
-        )
+        try:
+            request = HTTPXRequest(
+                connect_timeout=30.0,
+                read_timeout=30.0,
+                write_timeout=30.0,
+                pool_timeout=30.0,
+                connection_pool_size=8,
+                httpx_kwargs={"transport": transport},
+            )
+        except TypeError:
+            # Compatibility with python-telegram-bot 21.x where HTTPXRequest has no httpx_kwargs param
+            request = HTTPXRequest(
+                connect_timeout=30.0,
+                read_timeout=30.0,
+                write_timeout=30.0,
+                pool_timeout=30.0,
+                connection_pool_size=8,
+            )
+            request._client_kwargs["transport"] = transport
         self._bot = Bot(token=TELEGRAM_BOT_TOKEN, request=request)
         await self._image_handler.initialize()
 
@@ -635,12 +647,12 @@ class TelegramPublisher:
                     self._rewind_file_handles(open_handles)
                     kurdish_cat, emoji = resolve_category_display(article.category)
                     safe_headline = self._formatter._escape_html(self._formatter._format_headline(article))[:220]
+                    handle = self._formatter._escape_html(resolve_channel_handle(channel_id=self._channel_id))
                     compact_caption = (
                         f"{emoji} <b>{safe_headline}</b>\n"
-                        f"📂 {self._formatter._escape_html(kurdish_cat)}"
+                        f"📁 {self._formatter._escape_html(kurdish_cat)}\n"
+                        f"📡 {handle}"
                     )
-                    if article.source_name:
-                        compact_caption += f"\n📡 {self._formatter._escape_html(article.source_name)}"
                     compact_payload = _build_input_media(compact_caption[:900])
                     sent_messages = await self._send_with_optional_reply(
                         self._bot.send_media_group,
@@ -781,9 +793,9 @@ class TelegramPublisher:
                 )
                 return None
 
-        reply_markup = build_source_button_markup(article=article)
+        reply_markup = None
         caption = self._trim_caption_at_sentence(
-            self._formatter.format_caption(article, has_inline_source_button=(reply_markup is not None))
+            self._formatter.format_caption(article, has_inline_source_button=False)
         )
         try:
             with open(branded_video_path, "rb") as video_file:
@@ -813,12 +825,12 @@ class TelegramPublisher:
                         video_file.seek(0)
                         kurdish_cat, emoji = resolve_category_display(article.category)
                         safe_headline = self._formatter._escape_html(self._formatter._format_headline(article))[:220]
+                        handle = self._formatter._escape_html(resolve_channel_handle(channel_id=self._channel_id))
                         compact_caption = (
                             f"{emoji} <b>{safe_headline}</b>\n"
-                            f"📂 {self._formatter._escape_html(kurdish_cat)}"
+                            f"📁 {self._formatter._escape_html(kurdish_cat)}\n"
+                            f"📡 {handle}"
                         )
-                        if article.source_name:
-                            compact_caption += f"\n📡 {self._formatter._escape_html(article.source_name)}"
                         message = await self._send_with_optional_reply(
                             self._bot.send_video,
                             reply_to_message_id=reply_root_id,
@@ -1084,9 +1096,9 @@ class TelegramPublisher:
                             article.image_url = ""
 
         article._card_generation_failed = False  # type: ignore[attr-defined]
-        reply_markup = build_source_button_markup(article=article)
+        reply_markup = None
         caption = self._trim_caption_at_sentence(
-            self._formatter.format_caption(article, has_inline_source_button=(reply_markup is not None))
+            self._formatter.format_caption(article, has_inline_source_button=False)
         )
         card_path: Optional[Path] = None
 
@@ -1141,12 +1153,12 @@ class TelegramPublisher:
                     photo_file.seek(0)
                     kurdish_cat, emoji = resolve_category_display(article.category)
                     safe_headline = self._formatter._escape_html(self._formatter._format_headline(article))[:220]
+                    handle = self._formatter._escape_html(resolve_channel_handle(channel_id=self._channel_id))
                     compact_caption = (
                         f"{emoji} <b>{safe_headline}</b>\n"
-                        f"📂 {self._formatter._escape_html(kurdish_cat)}"
+                        f"📁 {self._formatter._escape_html(kurdish_cat)}\n"
+                        f"📡 {handle}"
                     )
-                    if article.source_name:
-                        compact_caption += f"\n📡 {self._formatter._escape_html(article.source_name)}"
                     message = await self._send_with_optional_reply(
                         self._bot.send_photo,
                         reply_to_message_id=reply_root_id,
@@ -1201,9 +1213,9 @@ class TelegramPublisher:
         article.is_breaking = breaking
         disable_notification = not breaking
         reply_root_id = getattr(article, "thread_root_message_id", None)
-        reply_markup = build_source_button_markup(article=article)
+        reply_markup = None
         text = self._formatter.format_telegram_message(
-            article, has_inline_source_button=(reply_markup is not None)
+            article, has_inline_source_button=False
         )
 
         try:

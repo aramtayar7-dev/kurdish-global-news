@@ -1294,8 +1294,10 @@ class TestTelegramVideoAndMediaExtraction:
         mock_bot.send_video.assert_awaited_once()
         mock_bot.send_photo.assert_not_awaited()
         sent_caption = mock_bot.send_video.call_args.kwargs["caption"]
-        assert "Al Jazeera" in sent_caption
-        assert "https://t.me/AjaNews/8100" in sent_caption
+        assert "📡 @KurdishGlobalNews" in sent_caption
+        assert "Al Jazeera" not in sent_caption
+        assert "https://t.me/AjaNews/8100" not in sent_caption
+        assert "سەرچاوە" not in sent_caption
         assert "باشووری کوردستان" in sent_caption
         assert "ئەمریکا" in sent_caption
         assert "باکووری عێراق" not in sent_caption

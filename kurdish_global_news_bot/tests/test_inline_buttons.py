@@ -62,7 +62,7 @@ def _make_article(
 # ═══════════════════════════════════════════════════
 class TestInlineButtonBuilderAndValidation:
     def test_config_defaults(self):
-        assert ENABLE_INLINE_SOURCE_BUTTON is True
+        assert ENABLE_INLINE_SOURCE_BUTTON is False
         assert ENABLE_TELEGRAM_SOURCE_LINK_BUTTON is False
         assert INLINE_SOURCE_BUTTON_MAX_LABEL_LEN == 36
 
@@ -80,7 +80,7 @@ class TestInlineButtonBuilderAndValidation:
     def test_valid_web_urls_produce_single_row_inline_markup(
         self, url: str, source_name: str, expected_label: str
     ):
-        markup = build_source_button_markup(url=url, source_name=source_name)
+        markup = build_source_button_markup(url=url, source_name=source_name, enabled=True)
         assert isinstance(markup, InlineKeyboardMarkup)
         assert len(markup.inline_keyboard) == 1
         assert len(markup.inline_keyboard[0]) == 1
@@ -104,11 +104,11 @@ class TestInlineButtonBuilderAndValidation:
         self, tg_url: str, monkeypatch
     ):
         # Default False -> subscriber retention protection blocks t.me/ link buttons
-        assert build_source_button_markup(url=tg_url, source_name="Sabereen News") is None
+        assert build_source_button_markup(url=tg_url, source_name="Sabereen News", enabled=True) is None
 
         # Explicitly enabled -> produces clean button
         monkeypatch.setattr(config, "ENABLE_TELEGRAM_SOURCE_LINK_BUTTON", True)
-        markup = build_source_button_markup(url=tg_url, source_name="Sabereen News")
+        markup = build_source_button_markup(url=tg_url, source_name="Sabereen News", enabled=True)
         assert isinstance(markup, InlineKeyboardMarkup)
         assert markup.inline_keyboard[0][0].url == tg_url
 
@@ -164,20 +164,24 @@ class TestCaptionDeduplication:
             source_name="Reuters",
         )
 
-        # With inline button -> clean caption WITHOUT redundant bottom link anchor
+        # Both with and without inline button flag -> captions & messages NEVER emit external source links
+        # and display only @KurdishGlobalNews in the footer.
         cap_with_btn = formatter.format_caption(art, has_inline_source_button=True)
         msg_with_btn = formatter.format_telegram_message(art, has_inline_source_button=True)
         assert "🔗 <a href=" not in cap_with_btn
         assert "reuters.com" not in cap_with_btn
-        assert "Reuters" in cap_with_btn
+        assert "📡 @KurdishGlobalNews" in cap_with_btn
         assert len(cap_with_btn) <= 1024
         assert "🔗 <a href=" not in msg_with_btn
 
-        # Without inline button -> keeps fallback bottom link anchor cleanly with سەرچاوە label
         cap_without_btn = formatter.format_caption(art, has_inline_source_button=False)
         msg_without_btn = formatter.format_telegram_message(art, has_inline_source_button=False)
-        assert '<a href="https://www.reuters.com/world/summit-101">سەرچاوە</a>' in cap_without_btn
-        assert '<a href="https://www.reuters.com/world/summit-101">سەرچاوە</a>' in msg_without_btn
+        assert "سەرچاوە" not in cap_without_btn
+        assert "reuters.com" not in cap_without_btn
+        assert "📡 @KurdishGlobalNews" in cap_without_btn
+        assert "سەرچاوە" not in msg_without_btn
+        assert "reuters.com" not in msg_without_btn
+        assert "📡 @KurdishGlobalNews" in msg_without_btn
 
         # Clean formatted label check
         assert format_source_button_label("Reuters") == "🔗 سەرچاوە — Reuters"
@@ -209,26 +213,27 @@ class TestPublisherInlineButtonIntegration:
         )
 
         with patch.object(GeminiClient, "generate_json", new=AsyncMock()) as mock_gemini:
-            # 1. Branded card (send_photo) with BOTH reply_markup & reply_to_message_id
+            # 1. Branded card (send_photo) keeps reply_to_message_id and NEVER attaches external source link/button
             with patch("tg_bot.publisher.ENABLE_IMAGES", True):
                 msg_id = await pub.publish_article(threaded_art)
             assert msg_id == 501
             p_kw = mock_bot.send_photo.call_args.kwargs
             assert p_kw["reply_to_message_id"] == 400
             assert "🔗 <a href=" not in p_kw["caption"]
-            markup = p_kw["reply_markup"]
-            assert isinstance(markup, InlineKeyboardMarkup)
-            assert markup.inline_keyboard[0][0].text == "🔗 سەرچاوە — Kurdistan24"
-            assert markup.inline_keyboard[0][0].url == "https://www.kurdistan24.net/ckb/story/555"
+            assert "kurdistan24.net" not in p_kw["caption"]
+            assert "📡 @KurdishGlobalNews" in p_kw["caption"]
+            assert "reply_markup" not in p_kw
 
-            # 2. Text fallback (send_message) with BOTH reply_markup & reply_to_message_id
+            # 2. Text fallback (send_message) keeps reply_to_message_id and NEVER attaches external source link/button
             with patch("tg_bot.publisher.ENABLE_IMAGES", False):
                 txt_id = await pub.publish_article(threaded_art)
             assert txt_id == 502
             m_kw = mock_bot.send_message.call_args.kwargs
             assert m_kw["reply_to_message_id"] == 400
             assert "🔗 <a href=" not in m_kw["text"]
-            assert isinstance(m_kw["reply_markup"], InlineKeyboardMarkup)
+            assert "kurdistan24.net" not in m_kw["text"]
+            assert "📡 @KurdishGlobalNews" in m_kw["text"]
+            assert "reply_markup" not in m_kw
 
         mock_gemini.assert_not_awaited()
 
@@ -264,9 +269,10 @@ class TestPublisherInlineButtonIntegration:
         assert mock_bot.send_photo.await_count == 2
         first_kw = mock_bot.send_photo.call_args_list[0].kwargs
         second_kw = mock_bot.send_photo.call_args_list[1].kwargs
-        assert isinstance(first_kw["reply_markup"], InlineKeyboardMarkup)
+        assert "reply_markup" not in first_kw
         assert "reply_markup" not in second_kw
-        # Threading anchor preserved across button fallback retry!
+        assert "📡 @KurdishGlobalNews" in second_kw["caption"]
+        # Threading anchor preserved across caption retry!
         assert second_kw["reply_to_message_id"] == 321
 
     @pytest.mark.asyncio
@@ -324,7 +330,7 @@ class TestTextOnlyTelegramAndXVisualCardsAndButtons:
 
         mock_bot.send_photo.reset_mock()
 
-        # 2. Text-only X post carrying a valid non-blocked canonical/web URL -> renders visual card AND attaches inline button
+        # 2. Text-only post carrying a web URL -> renders visual card with NO external button or URL
         x_text_art = _make_article(
             url="https://x.com/RudawEnglish/status/8802",
             source_name="Rudaw",
@@ -337,9 +343,9 @@ class TestTextOnlyTelegramAndXVisualCardsAndButtons:
         assert msg_x == 801
         mock_bot.send_photo.assert_awaited_once()
         mock_bot.send_message.assert_not_awaited()
-        markup = mock_bot.send_photo.call_args.kwargs["reply_markup"]
-        assert isinstance(markup, InlineKeyboardMarkup)
-        assert markup.inline_keyboard[0][0].url == "https://www.rudaw.net/english/kurdistan/8802"
+        assert "reply_markup" not in mock_bot.send_photo.call_args.kwargs
+        assert "rudaw.net" not in mock_bot.send_photo.call_args.kwargs["caption"]
+        assert "📡 @KurdishGlobalNews" in mock_bot.send_photo.call_args.kwargs["caption"]
 
     @pytest.mark.asyncio
     async def test_no_plain_text_fallback_when_card_rendered_only_on_card_generation_error(self, tmp_path):
