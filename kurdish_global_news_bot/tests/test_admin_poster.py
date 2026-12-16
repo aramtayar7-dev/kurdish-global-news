@@ -143,12 +143,13 @@ async def test_admin_post_with_url_strips_raw_url_and_renders_clean_source_link(
     assert sent_article.original_url == "http://t.me/Kurdistan24news"
 
     caption = bot.send_photo.await_args.kwargs["caption"]
-    assert '<a href="http://t.me/Kurdistan24news">سەرچاوە</a>' in caption
-    assert "🔗 <a href=" in caption
+    assert "📡 @KurdishGlobalNews" in caption
+    assert "📁 کوردستان" in caption
+    assert "سەرچاوە" not in caption
+    assert "🔗" not in caption
     assert "بابەتی ئەسڵی" not in caption
-    # Raw URL must NOT appear in body lines outside the bottom <a href="..."> anchor
-    caption_without_anchor = caption.replace('<a href="http://t.me/Kurdistan24news">سەرچاوە</a>', "")
-    assert "http://t.me/Kurdistan24news" not in caption_without_anchor
+    assert "http://t.me/Kurdistan24news" not in caption
+    assert "t.me/Kurdistan24news" not in caption
 
 
 @pytest.mark.asyncio
@@ -209,9 +210,9 @@ async def test_admin_manual_video_post_publishes_directly_via_send_video(
     assert send_video_kwargs["disable_notification"] is False
     caption = send_video_kwargs["caption"]
     assert "🔴 بەپەلە |" in caption
-    assert '<a href="https://t.me/Kurdistan24news/555">سەرچاوە</a>' in caption
-    clean_cap = caption.replace('<a href="https://t.me/Kurdistan24news/555">سەرچاوە</a>', "")
-    assert "https://t.me/Kurdistan24news/555" not in clean_cap
+    assert "📡 @KurdishGlobalNews" in caption
+    assert "سەرچاوە" not in caption
+    assert "https://t.me/Kurdistan24news/555" not in caption
 
     reply_text = bot.send_message.await_args.kwargs["text"]
     assert "✅ بڵاوکرایەوە" in reply_text

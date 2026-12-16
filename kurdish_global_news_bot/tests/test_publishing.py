@@ -30,9 +30,11 @@ class TestContentFormatter:
         # Check structure
         assert "سەردێری تاقیکاری" in message  # Kurdish title
         assert "پوختەی تاقیکاری" in message  # Kurdish summary
-        assert "Reuters" in message  # Source name
-        assert "reuters.com/test-article" in message  # Original link
-        assert "سەرچاوە" in message  # Source link label in Kurdish
+        assert "📡 @KurdishGlobalNews" in message  # Own channel handle
+        assert "📁 سیاسەت و جیهان" in message
+        assert "Reuters" not in message  # No external source attribution
+        assert "reuters.com" not in message  # No external URL
+        assert "سەرچاوە" not in message  # No external source link
         assert "بابەتی ئەسڵی" not in message
         assert "🌍" in message  # Category emoji
 
@@ -47,14 +49,17 @@ class TestContentFormatter:
 
         caption = formatter.format_caption(article)
         assert len(caption) <= 1024  # Telegram caption limit
-        assert "BBC" in caption
-        assert "bbc.com/news/test" in caption
+        assert "📡 @KurdishGlobalNews" in caption
+        assert "BBC" not in caption
+        assert "bbc.com/news/test" not in caption
+        assert "سەرچاوە" not in caption
 
     def test_format_message_html_escaping(self):
         """Test that HTML special characters are escaped."""
         formatter = ContentFormatter()
         article = Article(
             translated_title="تاقیکاری <script>alert('xss')</script>",
+            translated_summary="دەقی تاقیکاری A & B لە هەواڵەکەدا.",
             original_url="https://test.com/article",
             source_name="Test & Source",
         )
@@ -62,7 +67,8 @@ class TestContentFormatter:
         message = formatter.format_telegram_message(article)
         assert "<script>" not in message
         assert "&lt;script&gt;" in message
-        assert "Test &amp; Source" in message
+        assert "A &amp; B" in message
+        assert "📡 @KurdishGlobalNews" in message
 
     def test_format_message_long_summary_truncated(self):
         """Test that long summaries are truncated."""
@@ -320,9 +326,10 @@ class TestTelegramVideoPublishingAndFallback:
         assert kwargs["supports_streaming"] is True
         assert kwargs["disable_notification"] is True
         assert len(kwargs["caption"]) <= 1024
-        assert "Sabereen News" in kwargs["caption"]
-        assert "https://t.me/SabrenNewss/4200" in kwargs["caption"]
-        assert "سەرچاوە" in kwargs["caption"]
+        assert "📡 @KurdishGlobalNews" in kwargs["caption"]
+        assert "Sabereen News" not in kwargs["caption"]
+        assert "https://t.me/SabrenNewss/4200" not in kwargs["caption"]
+        assert "سەرچاوە" not in kwargs["caption"]
         assert "بابەتی ئەسڵی" not in kwargs["caption"]
         assert "🔴 بەپەلە | " not in kwargs["caption"]
         assert not branded_file.exists()
@@ -365,8 +372,9 @@ class TestTelegramVideoPublishingAndFallback:
         mock_bot.send_photo.assert_awaited_once()
         pub._image_handler.download_image.assert_awaited_once_with("https://cdn4.telegram-cdn.org/file/thumb_4201.jpg")
         photo_kwargs = mock_bot.send_photo.call_args.kwargs
-        assert "Sabereen Plus" in photo_kwargs["caption"]
-        assert "https://t.me/Sabren_News1/4201" in photo_kwargs["caption"]
+        assert "📡 @KurdishGlobalNews" in photo_kwargs["caption"]
+        assert "Sabereen Plus" not in photo_kwargs["caption"]
+        assert "https://t.me/Sabren_News1/4201" not in photo_kwargs["caption"]
 
         # Case 2: True emergency video (score >= 9.0 + is_breaking=True) uses alert notification + prefix
         mock_bot.send_video.reset_mock()

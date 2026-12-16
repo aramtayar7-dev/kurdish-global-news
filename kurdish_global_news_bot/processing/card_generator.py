@@ -731,7 +731,7 @@ class NewsCardGenerator:
             )
             cur_y += line_height
 
-        # 3. Bottom accent bar & @KurdishGlobalNews subtle branding (bottom-left)
+        # 3. Bottom accent bar & @KurdishGlobalNews subtle branding (bottom-left only; no external source badge)
         draw.line(
             [(MARGIN_X, footer_y - 12), (right_edge, footer_y - 12)],
             fill=(255, 255, 255, 45),
@@ -744,17 +744,6 @@ class NewsCardGenerator:
             font=wm_font,
             fill=(226, 232, 240, 215),
         )
-
-        # Source badge subtly on bottom-right
-        if article.source_name:
-            src_text = article.source_name[:40]
-            src_w, _ = self._measure_text(draw, src_text, wm_font)
-            draw.text(
-                (right_edge - src_w, footer_y),
-                src_text,
-                font=wm_font,
-                fill=(203, 213, 225, 200),
-            )
 
         rgb = canvas.convert("RGB")
         buf = io.BytesIO()

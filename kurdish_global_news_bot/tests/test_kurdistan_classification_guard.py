@@ -187,4 +187,4 @@ def test_genuine_kurdistan_articles_still_classify_and_badge_cleanly(
     fmt = ContentFormatter()
     cap = fmt.format_caption(art)
     assert "☀️" in cap
-    assert "📂 کوردستان" in cap
+    assert "📁 کوردستان" in cap

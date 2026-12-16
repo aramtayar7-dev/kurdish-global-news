@@ -40,6 +40,7 @@ from core.source_verifier import (
     is_official_media_source,
 )
 from processing.content_formatter import (
+    strip_external_urls,
     strip_leading_breaking_prefix,
     upsert_corroboration_badge,
 )
@@ -186,7 +187,9 @@ def build_live_update_block(
 ) -> str:
     """Build a concise timestamped Sorani Kurdish update block (`🔄 نوێکرایەوە (HH:MM): ...`)."""
     hhmm = format_local_hhmm(tz_name=tz_name, now=now)
-    clean_body = strip_leading_breaking_prefix(re.sub(r"\s+", " ", (update_text or "").strip()))
+    clean_body = strip_leading_breaking_prefix(
+        strip_external_urls(re.sub(r"\s+", " ", (update_text or "").strip()))
+    )
     if len(clean_body) > 220:
         cut = clean_body[:220]
         last_dot = max(cut.rfind("."), cut.rfind("؟"), cut.rfind("!"))
@@ -582,12 +585,9 @@ class LivePostUpdater:
                 reason=status,
             )
 
-        # Overflow fallback: post update cleanly as a threaded reply
+        # Overflow fallback: post update cleanly as a threaded reply (never append external source links)
         reply_prefix = f"<b>{BREAKING_HEADER_BADGE}</b>\n" if promoted_breaking else ""
         reply_text = f"{reply_prefix}{update_block.lstrip()}"
-        if article.original_url and article.original_url.lower().startswith(("http://", "https://")):
-            safe_url = html.escape(article.original_url.strip(), quote=False)
-            reply_text = f'{reply_text}\n🔗 <a href="{safe_url}">سەرچاوە</a>'
 
         reply_msg_id = await publisher.send_live_update_reply(
             chat_id=chat_id,

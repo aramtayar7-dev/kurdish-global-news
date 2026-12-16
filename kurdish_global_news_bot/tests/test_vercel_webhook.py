@@ -158,7 +158,9 @@ def test_vercel_webhook_forwards_admin_video_file_id_without_download(tmp_path: 
     bot.send_video.assert_awaited_once()
     v_kwargs = bot.send_video.await_args.kwargs
     assert v_kwargs["video"] == "VID_FILE_ID_999"
-    assert '<a href="https://reuters.com/world/clip-1">سەرچاوە</a>' in v_kwargs["caption"]
+    assert "📡 @KurdishGlobalNews" in v_kwargs["caption"]
+    assert "سەرچاوە" not in v_kwargs["caption"]
+    assert "reuters.com" not in v_kwargs["caption"]
     assert "✅ بڵاوکرایەوە" in bot.send_message.await_args.kwargs["text"]
 
 

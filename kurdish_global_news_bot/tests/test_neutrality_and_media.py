@@ -345,7 +345,7 @@ def test_formatter_omits_duplicate_summary_on_short_breaking_dispatch():
     assert msg.count(headline_txt) == 1
     assert caption.count(headline_txt) == 1
     assert "━━━━━━━━━━━━━━━" in msg
-    assert "📂 سیاسەت و جیهان" in caption
+    assert "📁 سیاسەت و جیهان" in caption
 
     # Distinct headline + longer multi-sentence body -> BOTH headline and summary render normally
     normal_art = Article(
