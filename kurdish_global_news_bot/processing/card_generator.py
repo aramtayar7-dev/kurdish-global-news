@@ -81,6 +81,31 @@ CATEGORY_COLORS: dict[str, tuple[int, int, int]] = {
 MARGIN_X = 56
 CONTENT_MAX_WIDTH = CARD_WIDTH - (MARGIN_X * 2)  # 1168px
 
+# Adaptive news-card canvas sizes based on downloaded source photo aspect ratio (width / height)
+CARD_SIZE_LANDSCAPE: tuple[int, int] = (CARD_WIDTH, CARD_HEIGHT)  # 16:9 (1280x720)
+CARD_SIZE_SQUARE: tuple[int, int] = (1080, 1080)                  # 1:1  (1080x1080)
+CARD_SIZE_PORTRAIT: tuple[int, int] = (1080, 1350)                # 4:5  (1080x1350)
+CARD_ASPECT_LANDSCAPE_MIN: float = 1.15                           # aspect >= 1.15 -> landscape
+CARD_ASPECT_SQUARE_MIN: float = 0.85                              # 0.85 <= aspect < 1.15 -> square; < 0.85 -> portrait
+CARD_CROP_CENTERING: tuple[float, float] = (0.5, 0.22)            # Upper-biased vertical crop to preserve faces/heads
+
+
+def select_card_canvas_size(width: int, height: int) -> tuple[int, int]:
+    """
+    Choose the target news card canvas dimensions from a source photo's aspect ratio:
+      - Landscape (`aspect >= 1.15`): `1280x720` (16:9)
+      - Square (`0.85 <= aspect < 1.15`): `1080x1080` (1:1)
+      - Portrait / Vertical (`aspect < 0.85`): `1080x1350` (4:5)
+    """
+    if width <= 0 or height <= 0:
+        return CARD_SIZE_LANDSCAPE
+    aspect = width / height
+    if aspect >= CARD_ASPECT_LANDSCAPE_MIN:
+        return CARD_SIZE_LANDSCAPE
+    if aspect >= CARD_ASPECT_SQUARE_MIN:
+        return CARD_SIZE_SQUARE
+    return CARD_SIZE_PORTRAIT
+
 _OUTLET_DATELINE_STRIP_RE = re.compile(
     r"(?:"
     r"هەولێر\s*[-–—:|]+\s*کوردستان\s*(?:24|٢٤)?|"
@@ -288,28 +313,61 @@ class NewsCardGenerator:
 
         return Image.alpha_composite(img, overlay)
 
+    @staticmethod
+    def _layout_metrics(width: int, height: int) -> dict[str, int | float]:
+        """Compute proportional layout metrics across 1280x720, 1080x1080, and 1080x1350 canvases."""
+        is_default_16x9 = (width == CARD_WIDTH and height == CARD_HEIGHT)
+        margin_x = MARGIN_X if width == CARD_WIDTH else max(40, round(width * (MARGIN_X / CARD_WIDTH)))
+        content_max_w = max(240, width - (margin_x * 2))
+        top_y = 36 if is_default_16x9 else max(32, round(height * 0.035))
+        ui_scale = 1.0 if is_default_16x9 else 1.12
+        logo_max_h = 76 if is_default_16x9 else max(72, round(min(width, height) * 0.088))
+        flag_w = 90 if is_default_16x9 else round(90 * ui_scale)
+        flag_h = 56 if is_default_16x9 else round(56 * ui_scale)
+        flag_radius = 10 if is_default_16x9 else round(10 * ui_scale)
+        footer_margin = 46 if height == CARD_HEIGHT else round(46 * 1.25)
+        bottom_padding = 26 if height == CARD_HEIGHT else 34
+        return {
+            "margin_x": margin_x,
+            "content_max_w": content_max_w,
+            "top_y": top_y,
+            "ui_scale": ui_scale,
+            "logo_max_h": logo_max_h,
+            "flag_w": flag_w,
+            "flag_h": flag_h,
+            "flag_radius": flag_radius,
+            "footer_margin": footer_margin,
+            "bottom_padding": bottom_padding,
+        }
+
     def _prepare_background(
         self,
         image_bytes: Optional[bytes],
         article: Optional[Article] = None,
     ) -> Image.Image:
-        """Prepare 1280x720 center-cropped image, smart theme fallback, or geometric fallback."""
+        """
+        Prepare background canvas:
+          - Downloaded article photo: adaptive canvas (1280x720 landscape, 1080x1080 square,
+            1080x1350 portrait) with face-safe top-biased cropping `(0.5, 0.22)`.
+          - Smart stock theme or geometric fallback (no article photo): stays 16:9 `1280x720`.
+        """
         if image_bytes:
             try:
                 src = Image.open(io.BytesIO(image_bytes))
                 src = ImageOps.exif_transpose(src)
                 src = src.convert("RGBA")
+                target_size = select_card_canvas_size(src.width, src.height)
                 fitted = ImageOps.fit(
                     src,
-                    (CARD_WIDTH, CARD_HEIGHT),
+                    target_size,
                     method=Image.Resampling.LANCZOS,
-                    centering=(0.5, 0.5),
+                    centering=CARD_CROP_CENTERING,
                 )
                 return fitted
             except Exception as e:
                 logger.warning("Background image decode failed (%s); using fallback.", e)
 
-        # Smart Location & Topic-Aware Fallback Background
+        # Smart Location & Topic-Aware Fallback Background (stays 16:9 1280x720)
         if article is not None:
             try:
                 from processing.background_selector import resolve_background_bytes
@@ -323,9 +381,9 @@ class NewsCardGenerator:
                     src = src.convert("RGBA")
                     return ImageOps.fit(
                         src,
-                        (CARD_WIDTH, CARD_HEIGHT),
+                        CARD_SIZE_LANDSCAPE,
                         method=Image.Resampling.LANCZOS,
-                        centering=(0.5, 0.5),
+                        centering=CARD_CROP_CENTERING,
                     )
             except Exception as e:
                 logger.warning("Smart fallback background resolution failed (%s); using geometric fallback.", e)
@@ -334,66 +392,81 @@ class NewsCardGenerator:
 
     @staticmethod
     def _apply_bottom_gradient(base: Image.Image) -> Image.Image:
-        """Apply smooth dark gradient over bottom 55% so white headlines stand out cleanly."""
-        gradient = Image.new("RGBA", (CARD_WIDTH, CARD_HEIGHT), (0, 0, 0, 0))
+        """Apply smooth dark bottom gradient and subtle top vignette scaled to canvas size."""
+        w, h = base.size
+        gradient = Image.new("RGBA", (w, h), (0, 0, 0, 0))
         draw = ImageDraw.Draw(gradient)
 
-        start_y = int(CARD_HEIGHT * 0.45)  # Bottom 55% starts at y=324
-        span = CARD_HEIGHT - start_y
-        for y in range(start_y, CARD_HEIGHT):
+        # Keep upper portrait/square subject region bright while giving bottom text strong contrast
+        if h >= 1200:
+            start_ratio = 0.52
+        elif h >= 950:
+            start_ratio = 0.50
+        else:
+            start_ratio = 0.45
+        start_y = int(h * start_ratio)
+        span = h - start_y
+        for y in range(start_y, h):
             progress = (y - start_y) / max(span, 1)
             alpha = int(242 * (progress ** 1.25))
-            draw.line([(0, y), (CARD_WIDTH, y)], fill=(8, 12, 22, alpha))
+            draw.line([(0, y), (w, y)], fill=(8, 12, 22, alpha))
 
-        # Top subtle vignette so top-right KGN logo/badge stays readable
-        for y in range(0, 120):
-            alpha = int(110 * (1.0 - (y / 120.0)))
-            draw.line([(0, y), (CARD_WIDTH, y)], fill=(8, 12, 22, alpha))
+        # Top subtle vignette so top-right KGN logo/badge and top-left flag stay readable
+        top_vig_h = 120 if h == CARD_HEIGHT else max(110, round(h * 0.14))
+        for y in range(0, top_vig_h):
+            alpha = int(110 * (1.0 - (y / float(top_vig_h))))
+            draw.line([(0, y), (w, y)], fill=(8, 12, 22, alpha))
 
         # Crisp crimson top border accent
-        draw.rectangle([(0, 0), (CARD_WIDTH, 5)], fill=(220, 38, 38, 255))
+        accent_h = 5 if h == CARD_HEIGHT else max(5, round(h * 0.007))
+        draw.rectangle([(0, 0), (w, accent_h)], fill=(220, 38, 38, 255))
         return Image.alpha_composite(base, gradient)
 
     def _draw_logo_or_badge(self, canvas: Image.Image) -> None:
-        """Render assets/logo.png or a red/white KGN broadcast badge in the top-right corner."""
+        """Render assets/logo.png or a red/white KGN broadcast badge scaled in the top-right corner."""
+        w, h = canvas.size
+        metrics = self._layout_metrics(w, h)
+        margin_x = int(metrics["margin_x"])
+        top_y = int(metrics["top_y"])
+        max_h = int(metrics["logo_max_h"])
+        ui_scale = float(metrics["ui_scale"])
+
         if self._logo_path is not None:
             try:
                 logo = Image.open(self._logo_path).convert("RGBA")
-                max_h = 76
                 if logo.height > max_h:
                     ratio = max_h / logo.height
                     logo = logo.resize(
                         (max(1, int(logo.width * ratio)), max_h),
                         Image.Resampling.LANCZOS,
                     )
-                pos_x = CARD_WIDTH - MARGIN_X - logo.width
-                pos_y = 36
-                canvas.alpha_composite(logo, dest=(pos_x, pos_y))
+                pos_x = w - margin_x - logo.width
+                canvas.alpha_composite(logo, dest=(pos_x, top_y))
                 return
             except Exception as e:
                 logger.warning("Failed to draw logo.png (%s); drawing KGN badge.", e)
 
         # Draw crisp red/white KGN broadcast badge
         draw = ImageDraw.Draw(canvas)
-        badge_font = self._load_font(28)
-        sub_font = self._load_font(18)
+        badge_font = self._load_font(round(28 * ui_scale))
+        sub_font = self._load_font(round(18 * ui_scale))
         kgn_text = "KGN"
         kgn_w, kgn_h = self._measure_text(draw, kgn_text, badge_font)
         news_text = "NEWS"
         news_w, news_h = self._measure_text(draw, news_text, sub_font)
 
-        pad_x = 18
+        pad_x = round(18 * ui_scale)
         kgn_box_w = kgn_w + (pad_x * 2)
         news_box_w = news_w + (pad_x * 2)
-        box_h = 46
-        right_edge = CARD_WIDTH - MARGIN_X
-        top_y = 36
+        box_h = round(46 * ui_scale)
+        right_edge = w - margin_x
+        radius = round(8 * ui_scale)
 
         # White NEWS box on left side of badge
         news_x0 = right_edge - kgn_box_w - news_box_w
         draw.rounded_rectangle(
             [(news_x0, top_y), (news_x0 + news_box_w + 8, top_y + box_h)],
-            radius=8,
+            radius=radius,
             fill=(248, 250, 252, 245),
         )
         draw.text(
@@ -407,7 +480,7 @@ class NewsCardGenerator:
         kgn_x0 = right_edge - kgn_box_w
         draw.rounded_rectangle(
             [(kgn_x0, top_y), (right_edge, top_y + box_h)],
-            radius=8,
+            radius=radius,
             fill=(220, 38, 38, 255),
         )
         draw.text(
@@ -425,23 +498,41 @@ class NewsCardGenerator:
     ) -> tuple[list[str], ImageFont.FreeTypeFont | ImageFont.ImageFont, int]:
         """
         Wrap Sorani headline cleanly at word boundaries, stepping down font size
-        (50 -> 44 -> 38 for <=3 lines, then 34 -> 30 for <=4 lines) to prevent
-        mid-word/mid-number truncation.
+        proportionally to canvas dimensions to prevent mid-word/mid-number truncation.
         """
         words = headline.split()
         if not words:
             font = self._load_font(46)
             return [""], font, 62
 
-        for font_size, max_lines, line_mult in (
-            (50, 3, 1.42),
-            (44, 3, 1.42),
-            (38, 3, 1.40),
-            (34, 4, 1.36),
-            (30, 4, 1.34),
-        ):
+        draw_im = getattr(draw, "im", None)
+        canvas_height = int(draw_im.size[1]) if draw_im is not None and hasattr(draw_im, "size") else CARD_HEIGHT
+
+        if canvas_height >= 1000:
+            ladder: tuple[tuple[int, int, float], ...] = (
+                (52, 3, 1.40),
+                (46, 3, 1.40),
+                (42, 4, 1.38),
+                (36, 4, 1.36),
+                (32, 5, 1.34),
+            )
+            fallback_size = 32
+            fallback_max_lines = 5
+        else:
+            ladder = (
+                (50, 3, 1.42),
+                (44, 3, 1.42),
+                (38, 3, 1.40),
+                (34, 4, 1.36),
+                (30, 4, 1.34),
+            )
+            fallback_size = 30
+            fallback_max_lines = 4
+
+        lines: list[str] = []
+        for font_size, max_lines, line_mult in ladder:
             font = self._load_font(font_size)
-            lines: list[str] = []
+            lines = []
             current = ""
 
             for word in words:
@@ -460,16 +551,16 @@ class NewsCardGenerator:
             if len(lines) <= max_lines:
                 return lines, font, int(font_size * line_mult)
 
-        # Still >4 lines even at 30px: keep first 4 word-boundary lines and clean trailing dangling connector/colon
-        font = self._load_font(30)
-        capped = list(lines[:4])
+        # Still exceeds max lines at minimum font size: cap cleanly at word boundary without dangling connectors
+        font = self._load_font(fallback_size)
+        capped = list(lines[:fallback_max_lines])
         if capped:
             last_line = capped[-1].rstrip(" :؛،,-–—|")
             last_parts = last_line.rsplit(" ", 1)
             if len(last_parts) == 2 and last_parts[1] in {"و", "بۆ", "لە", "بە", "کە", "نزیکەی"}:
                 last_line = last_parts[0].rstrip(" :؛،,-–—|")
             capped[-1] = last_line
-        return capped, font, int(30 * 1.34)
+        return capped, font, int(fallback_size * 1.34)
 
     def _resolve_article_flag_emoji(self, article: Article) -> Optional[str]:
         """
@@ -528,7 +619,7 @@ class NewsCardGenerator:
         return flag_path if flag_path.exists() else None
 
     def _draw_country_flag_badge(self, canvas: Image.Image, flag_path: Path) -> None:
-        """Draw a polished rounded country flag badge in the top-left corner."""
+        """Draw a polished rounded country flag badge proportionally scaled in the top-left corner."""
         try:
             with Image.open(flag_path) as raw_flag:
                 flag_rgba = raw_flag.convert("RGBA")
@@ -536,9 +627,13 @@ class NewsCardGenerator:
             logger.warning("Failed to load country flag icon (%s): %s", flag_path, e)
             return
 
-        flag_w, flag_h = 90, 56
-        radius = 10
-        pos_x, pos_y = MARGIN_X, 36
+        w, h = canvas.size
+        metrics = self._layout_metrics(w, h)
+        flag_w = int(metrics["flag_w"])
+        flag_h = int(metrics["flag_h"])
+        radius = int(metrics["flag_radius"])
+        pos_x = int(metrics["margin_x"])
+        pos_y = int(metrics["top_y"])
 
         flag_resized = flag_rgba.resize((flag_w, flag_h), Image.Resampling.LANCZOS)
 
@@ -615,8 +710,18 @@ class NewsCardGenerator:
         image_bytes: Optional[bytes] = None,
         is_breaking: Optional[bool] = None,
     ) -> bytes:
-        """Synchronously render 1280x720 branded JPEG news card and return bytes."""
+        """Synchronously render adaptive branded JPEG news card (16:9, 1:1, or 4:5) and return bytes."""
         bg = self._prepare_background(image_bytes, article=article)
+        canvas_w, canvas_h = bg.size
+        metrics = self._layout_metrics(canvas_w, canvas_h)
+        margin_x = int(metrics["margin_x"])
+        content_max_w = int(metrics["content_max_w"])
+        top_y = int(metrics["top_y"])
+        logo_max_h = int(metrics["logo_max_h"])
+        ui_scale = float(metrics["ui_scale"])
+        footer_margin = int(metrics["footer_margin"])
+        bottom_padding = int(metrics["bottom_padding"])
+
         canvas = self._apply_bottom_gradient(bg)
         self._draw_logo_or_badge(canvas)
         flag_path = self._resolve_article_flag_path(article)
@@ -647,29 +752,33 @@ class NewsCardGenerator:
             article, effective_breaking=effective_breaking
         )
         lines, headline_font, line_height = self._wrap_headline(
-            draw, headline_text, max_width=CONTENT_MAX_WIDTH
+            draw,
+            headline_text,
+            max_width=content_max_w,
         )
 
-        # Compute bottom-up layout coordinates so badge sits cleanly above headline
-        footer_y = CARD_HEIGHT - 46  # Bottom edge for watermark/source
-        bottom_padding = 26
+        # Compute bottom-up layout coordinates scaled to canvas dimensions
+        footer_y = canvas_h - footer_margin
         total_headline_h = len(lines) * line_height
         headline_top_y = footer_y - bottom_padding - total_headline_h
 
         # 1. Category pill badge (+ optional breaking "بەپەلە" badge) above headline
-        pill_font = self._load_font(25)
+        pill_font = self._load_font(round(25 * ui_scale))
         rendered_cat = self._prepare_rtl_text(kurdish_cat)
         cat_w, cat_h = self._measure_text(draw, rendered_cat, pill_font)
-        pill_pad_x = 20
-        pill_h = 44
+        pill_pad_x = round(20 * ui_scale)
+        pill_h = round(44 * ui_scale)
         pill_w = cat_w + (pill_pad_x * 2)
-        right_edge = CARD_WIDTH - MARGIN_X
-        pill_y = max(120, headline_top_y - pill_h - 18)
-        pill_x0 = right_edge - pill_w
+        pill_radius = round(12 * ui_scale)
+        pill_gap = round(18 * ui_scale)
+        right_edge = canvas_w - margin_x
+        min_pill_y = max(120, top_y + logo_max_h + 24)
+        pill_y = max(min_pill_y, headline_top_y - pill_h - pill_gap)
+        pill_x0 = max(margin_x, right_edge - pill_w)
 
         draw.rounded_rectangle(
             [(pill_x0, pill_y), (right_edge, pill_y + pill_h)],
-            radius=12,
+            radius=pill_radius,
             fill=(*pill_color, 245),
         )
         self._draw_rtl_text(
@@ -684,14 +793,14 @@ class NewsCardGenerator:
         if effective_breaking:
             rendered_breaking = self._prepare_rtl_text("بەپەلە")
             brk_w, brk_h = self._measure_text(draw, rendered_breaking, pill_font)
-            brk_pad_x = 18
+            brk_pad_x = round(18 * ui_scale)
             brk_pill_w = brk_w + (brk_pad_x * 2)
-            brk_x1 = pill_x0 - 12
+            brk_x1 = pill_x0 - round(12 * ui_scale)
             brk_x0 = brk_x1 - brk_pill_w
-            if brk_x0 >= MARGIN_X:
+            if brk_x0 >= margin_x:
                 draw.rounded_rectangle(
                     [(brk_x0, pill_y), (brk_x1, pill_y + pill_h)],
-                    radius=12,
+                    radius=pill_radius,
                     fill=(220, 38, 38, 255),
                 )
                 self._draw_rtl_text(
@@ -703,7 +812,7 @@ class NewsCardGenerator:
                     rtl_kw=rtl_kw,
                 )
 
-        # 2. Bold wrapped Sorani headline (right-aligned, max 3 lines)
+        # 2. Bold wrapped Sorani headline (right-aligned)
         cur_y = headline_top_y
         for line in lines:
             if not line:
@@ -711,7 +820,7 @@ class NewsCardGenerator:
                 continue
             rendered_line = self._prepare_rtl_text(line)
             line_w, _ = self._measure_text(draw, rendered_line, headline_font)
-            line_x = max(MARGIN_X, right_edge - line_w)
+            line_x = max(margin_x, right_edge - line_w)
             # Subtle drop shadow
             self._draw_rtl_text(
                 draw,
@@ -733,13 +842,13 @@ class NewsCardGenerator:
 
         # 3. Bottom accent bar & @KurdishGlobalNews subtle branding (bottom-left only; no external source badge)
         draw.line(
-            [(MARGIN_X, footer_y - 12), (right_edge, footer_y - 12)],
+            [(margin_x, footer_y - 12), (right_edge, footer_y - 12)],
             fill=(255, 255, 255, 45),
             width=1,
         )
-        wm_font = self._load_font(22)
+        wm_font = self._load_font(round(22 * ui_scale))
         draw.text(
-            (MARGIN_X, footer_y),
+            (margin_x, footer_y),
             self._channel_handle,
             font=wm_font,
             fill=(226, 232, 240, 215),

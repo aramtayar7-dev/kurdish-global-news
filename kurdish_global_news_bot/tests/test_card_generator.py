@@ -551,3 +551,91 @@ class TestNewsCardGenerator:
             assert img.size == (1280, 720)
             assert img.format == "JPEG"
 
+
+class TestAdaptiveCardAspectRatioAndFaceSafeCrop:
+    """Verify adaptive 16:9 / 1:1 / 4:5 card sizing, face-safe (0.5, 0.22) crop, and proportional layout."""
+
+    def test_select_card_canvas_size_thresholds(self):
+        from processing.card_generator import select_card_canvas_size
+
+        assert select_card_canvas_size(1600, 900) == (1280, 720)   # aspect=1.78 >= 1.15 -> 16:9
+        assert select_card_canvas_size(1150, 1000) == (1280, 720)  # aspect=1.15 -> 16:9
+        assert select_card_canvas_size(1140, 1000) == (1080, 1080) # aspect=1.14 -> 1:1
+        assert select_card_canvas_size(1000, 1000) == (1080, 1080) # aspect=1.00 -> 1:1
+        assert select_card_canvas_size(850, 1000) == (1080, 1080)  # aspect=0.85 -> 1:1
+        assert select_card_canvas_size(840, 1000) == (1080, 1350)  # aspect=0.84 < 0.85 -> 4:5
+        assert select_card_canvas_size(800, 1200) == (1080, 1350)  # aspect=0.67 -> 4:5
+        assert select_card_canvas_size(0, 0) == (1280, 720)        # defensive fallback
+
+    @pytest.mark.parametrize(
+        ("src_w", "src_h", "expected_size"),
+        [
+            (1600, 900, (1280, 720)),   # Landscape -> 16:9
+            (1000, 1000, (1080, 1080)), # Square -> 1:1
+            (800, 1200, (1080, 1350)),  # Portrait -> 4:5
+        ],
+    )
+    @pytest.mark.asyncio
+    async def test_adaptive_card_dimensions_and_overlays_for_landscape_square_portrait(
+        self, src_w: int, src_h: int, expected_size: tuple[int, int]
+    ):
+        generator = NewsCardGenerator()
+        art = Article(
+            translated_title="بەپەلە | کۆبوونەوەی بەپەلەی سەرکردەکانی هەرێمی کوردستان و ئەمریکا لە هەولێر لەسەر ئاسایشی ناوچەکە",
+            category="kurdistan",
+            source_name="Kurdistan24",
+            is_breaking=True,
+        )
+        photo_bytes = _make_sample_photo_bytes(src_w, src_h)
+        card_bytes = await generator.generate_card_bytes(art, image_bytes=photo_bytes, is_breaking=True)
+        assert len(card_bytes) > 5000
+
+        with Image.open(io.BytesIO(card_bytes)) as result:
+            assert result.size == expected_size
+            assert result.format == "JPEG"
+
+    @pytest.mark.asyncio
+    async def test_stock_fallback_background_remains_16x9_1280x720(self):
+        generator = NewsCardGenerator()
+        art = Article(
+            translated_title="کۆبوونەوەی ئەنجوومەنی ئاسایشی نەتەوە یەکگرتووەکان لەسەر دۆخی ڕۆژهەڵاتی ناوەڕاست",
+            category="politics_world",
+        )
+        card_bytes = await generator.generate_card_bytes(art, image_bytes=None)
+        with Image.open(io.BytesIO(card_bytes)) as result:
+            assert result.size == (1280, 720)
+
+    def test_face_safe_top_biased_crop_preserves_upper_head_region(self):
+        """
+        On a tall photo (800x2000) where the subject's head/face sits in the upper 22%
+        (bright red band at y=160..360) and body/legs are blue below, top-biased centering
+        (0.5, 0.22) MUST preserve the red head band inside the 1080x1350 card (whereas
+        center-crop (0.5, 0.5) would slice off y < 500 completely).
+        """
+        src = Image.new("RGB", (800, 2000), (20, 40, 200))
+        # Paint distinctive bright red "face/head" band at y=220..420 (11%..21% from top)
+        for y in range(220, 420):
+            for x in range(800):
+                src.putpixel((x, y), (235, 30, 30))
+        buf = io.BytesIO()
+        src.save(buf, format="JPEG", quality=95)
+
+        generator = NewsCardGenerator()
+        art = Article(
+            translated_title="سەرکردەیەکی جیهانی لە کۆنگرەیەکی ڕۆژنامەوانیدا قسەی کرد",
+            category="politics_world",
+        )
+        card_bytes = generator.render_card_sync(art, image_bytes=buf.getvalue())
+
+        with Image.open(io.BytesIO(card_bytes)) as result:
+            assert result.size == (1080, 1350)
+            # Sample center-x at y=180..320 (below top vignette, above bottom gradient):
+            # Must still show red subject band (R >> B), proving upper head region was NOT cropped away!
+            red_hits = 0
+            for y in range(180, 340, 10):
+                r, g, b = result.getpixel((540, y))[:3]
+                if r > 150 and r > b + 60:
+                    red_hits += 1
+            assert red_hits >= 5, f"Expected upper red head band to be preserved by (0.5, 0.22) crop; hits={red_hits}"
+
+

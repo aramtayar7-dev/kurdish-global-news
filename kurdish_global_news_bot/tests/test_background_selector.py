@@ -457,8 +457,9 @@ def test_card_generator_preserves_provided_image_bytes():
     assert len(card_bytes) > 5000
 
     with Image.open(io.BytesIO(card_bytes)) as img:
-        assert img.size == (1280, 720)
+        # 100x100 square photo adapts cleanly to 1:1 1080x1080 canvas
+        assert img.size == (1080, 1080)
         # Check upper-left pixel area (where green should be visible under subtle vignette)
-        r, g, b = img.getpixel((50, 150))[:3]
+        r, g, b = img.getpixel((50, 220))[:3]
         # Green channel should dominate because the custom image was green
         assert g > r and g > b, f"Expected green channel to dominate, got RGB=({r}, {g}, {b})"
