@@ -639,3 +639,103 @@ class TestAdaptiveCardAspectRatioAndFaceSafeCrop:
             assert red_hits >= 5, f"Expected upper red head band to be preserved by (0.5, 0.22) crop; hits={red_hits}"
 
 
+class TestFlagWordBoundaryAndRyazanRegression:
+    """Verify strict Unicode word-boundary flag matching and Ryazan != Riyadh regression."""
+
+    @pytest.mark.parametrize(
+        "headline",
+        [
+            "برینداربوونی پێنج کەس لە هێرشێکی درۆنیدا بۆ سەر ریازانی ڕووسیا",
+            "برینداربوونی پێنج کەس لە هێرشێکی درۆنیدا بۆ سەر ڕیازانی ڕووسیا",
+            "هێرشێکی درۆنی بۆ سەر ریازان ئەنجام درا",
+            "هێرشێکی درۆنی بۆ سەر ڕیازان لە ڕووسیا",
+            "Drone attack injures five people in Ryazan",
+        ],
+    )
+    def test_ryazan_matches_russia_and_never_saudi_arabia(self, headline: str):
+        from processing.content_formatter import (
+            ContentFormatter,
+            extract_article_country_flags,
+            extract_country_flags,
+        )
+        from processing.card_generator import detect_country_flag_emoji
+
+        flags_str = extract_country_flags(headline)
+        assert "🇷🇺" in flags_str
+        assert "🇸🇦" not in flags_str
+
+        assert detect_country_flag_emoji(headline) == "🇷🇺"
+        assert detect_country_flag_filename(headline) == "russia.png"
+
+        art = Article(
+            original_title=headline,
+            translated_title=headline,
+            translated_summary="بەرپرسانی ناوخۆیی ڕایانگەیاند تیمەکانی فریاگوزاری گەیشتوونەتە شوێنی ڕووداوەکە.",
+            category="military_conflict",
+        )
+        art_flags = extract_article_country_flags(art, clean_title=headline)
+        assert "🇷🇺" in art_flags
+        assert "🇸🇦" not in art_flags
+
+        gen = NewsCardGenerator()
+        assert gen._resolve_article_flag_emoji(art) == "🇷🇺"
+
+        caption = ContentFormatter().format_caption(art)
+        assert "🇷🇺" in caption
+        assert "🇸🇦" not in caption
+
+    @pytest.mark.parametrize(
+        "riyadh_text",
+        [
+            "ڕیاز",
+            "لە ڕیاز",
+            "بۆ ڕیاز",
+            "لە ڕیازدا",
+            "لە ڕیازەوە",
+            "ڕیازی پایتەختی سعودیە",
+            "لە ریاز کۆبوونەوەیەک ئەنجام درا",
+            "قمة دبلوماسية في الرياض",
+            "وفد يصل للرياض اليوم",
+        ],
+    )
+    def test_riyadh_standalone_and_valid_inflections_still_match_saudi(self, riyadh_text: str):
+        from processing.content_formatter import extract_country_flags
+        from processing.card_generator import detect_country_flag_emoji
+
+        assert "🇸🇦" in extract_country_flags(riyadh_text)
+        assert detect_country_flag_emoji(riyadh_text) == "🇸🇦"
+        assert detect_country_flag_filename(riyadh_text) == "saudi.png"
+
+    @pytest.mark.parametrize(
+        ("text", "forbidden_flag"),
+        [
+            ("دەبێت بچین بۆ کۆبوونەوەکە لە کاتی خۆیدا", "🇨🇳"),          # بچین != چین
+            ("عدنان بەیاننامەیەکی نوێی بڵاوکردەوە", "🇾🇪"),              # عدنان != عدن
+            ("ئاگرکەوتنەوە لە کارگەیەکی قطران ڕوویدا", "🇶🇦"),           # قطران != قطر
+            ("نعمان لە کۆبوونەوەیەکدا قسەی کرد", "🇯🇴"),                  # نعمان != عمان
+            ("Customs officers inspected neutral cargo launch", "🇺🇸"),  # customs != US
+            ("Customs officers inspected neutral cargo launch", "🇪🇺"),  # neutral != EU
+            ("Customs officers inspected neutral cargo launch", "🇺🇳"),  # launch != UN
+            ("Ukraine announced a new diplomatic initiative", "🇬🇧"),     # Ukraine != UK
+        ],
+    )
+    def test_short_tokens_never_match_inside_unrelated_words(self, text: str, forbidden_flag: str):
+        from processing.content_formatter import extract_country_flags
+
+        detected = extract_country_flags(text)
+        assert forbidden_flag not in detected
+
+    def test_primary_card_flag_strictly_follows_headline_over_body(self):
+        art = Article(
+            original_title="Drone strike reported in Ryazan, Russia",
+            translated_title="برینداربوونی پێنج کەس لە هێرشێکی درۆنیدا بۆ سەر ریازانی ڕووسیا",
+            translated_summary="لە هەمان کاتدا وەزیرانی دەرەوە لە ڕیاز و واشنتۆن تاوتوێی دۆخەکەیان کرد.",
+            category="military_conflict",
+        )
+        gen = NewsCardGenerator()
+        assert gen._resolve_article_flag_emoji(art) == "🇷🇺"
+        flag_path = gen._resolve_article_flag_path(art)
+        assert flag_path is not None and flag_path.name == "russia.png"
+
+
+
