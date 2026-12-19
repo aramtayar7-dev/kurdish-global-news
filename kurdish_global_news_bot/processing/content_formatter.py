@@ -690,9 +690,9 @@ _WORLD_COUNTRY_FLAG_SPECS: tuple[tuple[str, str, tuple[str, ...], tuple[str, ...
         "🇷🇺",
         "russia.png",
         (
-            "Russia", "Russian", "Moscow", "Kremlin", "Putin",
-            "ڕووسیا", "روسیا", "مۆسکۆ", "کرێملین", "پوتین", "پووتین",
-            "روسيا", "موسكو", "الكرملين", "بوتين",
+            "Russia", "Russian", "Moscow", "Kremlin", "Putin", "Ryazan",
+            "ڕووسیا", "روسیا", "مۆسکۆ", "کرێملین", "پوتین", "پووتین", "ڕیازان", "ریازان",
+            "روسيا", "موسكو", "الكرملين", "بوتين", "ريازان",
         ),
         (),
     ),
@@ -834,7 +834,7 @@ _WORLD_COUNTRY_FLAG_SPECS: tuple[tuple[str, str, tuple[str, ...], tuple[str, ...
         "saudi.png",
         (
             "Saudi Arabia", "Saudi", "Riyadh", "Jeddah",
-            "سعوودیە", "سعودیە", "عەرەبستانی سعوودی", "ڕیاز", "جددە", "جەددە",
+            "سعوودیە", "سعودیە", "عەرەبستانی سعوودی", "ڕیاز", "ریاز", "جددە", "جەددە",
             "السعودية", "الرياض", "جدة",
         ),
         (),
@@ -2099,8 +2099,15 @@ FILENAME_TO_FLAG_EMOJI: dict[str, str] = {
 }
 
 _KURDISH_SCRIPT_WORD_RE = re.compile(r"[\u0621-\u064A\u0671-\u06D5]")
-# Allow common Sorani/Arabic attached inflectional suffixes (ی، یی، ەکان، ان، دا، ش، ...) on non-Latin terms
-_RTL_TERM_RIGHT = r"(?:(?:یەکان|ییەکان|ەکان|یی|انی|ان|دا|ش|یش|ی|ە)?)(?![A-Za-z0-9_\u0621-\u064A\u0660-\u0669\u0671-\u06D5\u06F0-\u06F9\u200C])"
+_KURDISH_EXCLUSIVE_CHAR_RE = re.compile(r"[پچژڤگکێۆڵڕە]")
+# Strict Unicode word-boundary suffix matcher for Kurdish/Arabic country & city keywords:
+# Allows ONLY valid attached Sorani/Arabic case/clitic/demonym suffixes (ی، دا، ەوە، ش، یش، یی، ە، ەکان...)
+# and deliberately EXCLUDES `ان` / `انی` so short names like `ریاز`/`ڕیاز` NEVER match unrelated words
+# such as `ریازان`/`ڕیازانی` (Ryazan), `عدن` never matches `عدنان`, and `قطر` never matches `قطران`.
+_RTL_TERM_RIGHT = (
+    r"(?:(?:ییەکان|یەکان|ەکان|یەوە|ەوە|یدا|دا|ییش|یش|یی|ش|ی|ە)?)"
+    rf"{_BOUNDARY_RIGHT}"
+)
 
 
 def _compile_flag_emoji_matchers() -> list[tuple[str, re.Pattern[str]]]:
@@ -2110,15 +2117,28 @@ def _compile_flag_emoji_matchers() -> list[tuple[str, re.Pattern[str]]]:
         for term in sorted(ci_terms, key=len, reverse=True):
             esc = re.escape(term).replace(r"\ ", r"\s+")
             if _KURDISH_SCRIPT_WORD_RE.search(term):
-                ci_parts.append(rf"{_BOUNDARY_LEFT}(?:[وبلف])?(?:ال|بە|لە|بۆ)?{esc}{_RTL_TERM_RIGHT}")
+                if _KURDISH_EXCLUSIVE_CHAR_RE.search(term):
+                    # Sorani-script keyword: allow optional glued Kurdish preposition (لە/بە/بۆ)
+                    # without single-letter `ب`/`ل`/`و`/`ف` so verbs like `بچین` never match `چین`.
+                    ci_parts.append(rf"{_BOUNDARY_LEFT}(?:لە|بە|بۆ)?{esc}{_RTL_TERM_RIGHT}")
+                else:
+                    # Arabic-script keyword: allow Arabic proclitics (و/ب/ل/ف) and definite `ال`
+                    # (plus `لل<stem>` when term begins with `ال`, e.g. `للرياض`).
+                    ci_parts.append(rf"{_BOUNDARY_LEFT}(?:[وبلف])?(?:ال|لە|بە|بۆ)?{esc}{_RTL_TERM_RIGHT}")
+                    if term.startswith("ال") and len(term) > 3:
+                        stem_esc = re.escape(term[2:]).replace(r"\ ", r"\s+")
+                        ci_parts.append(rf"{_BOUNDARY_LEFT}لل{stem_esc}{_RTL_TERM_RIGHT}")
             elif term.endswith("."):
                 ci_parts.append(rf"(?<![A-Za-z0-9_]){esc}(?![A-Za-z0-9_])")
             else:
-                ci_parts.append(rf"\b{esc}\b")
+                ci_parts.append(rf"(?<![A-Za-z0-9_]){esc}(?![A-Za-z0-9_])")
         if ci_parts:
             matchers.append((flag, re.compile("|".join(ci_parts), re.IGNORECASE)))
         if cs_terms:
-            cs_parts = [rf"\b{re.escape(ac)}\b" for ac in sorted(cs_terms, key=len, reverse=True)]
+            cs_parts = [
+                rf"(?<![A-Za-z0-9_]){re.escape(ac)}(?![A-Za-z0-9_])"
+                for ac in sorted(cs_terms, key=len, reverse=True)
+            ]
             matchers.append((flag, re.compile("|".join(cs_parts))))
     return matchers
 
