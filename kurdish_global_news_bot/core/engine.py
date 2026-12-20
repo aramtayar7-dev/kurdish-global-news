@@ -39,6 +39,7 @@ from core.importance_ranker import (
     check_blocked_topic,
     classify_geographic_region,
     is_bashur_article,
+    is_middle_east_priority,
     is_strict_breaking,
     select_top_candidates_for_gemini,
 )
@@ -93,18 +94,11 @@ def is_breaking_fast_lane_article(article: Article) -> bool:
     return bool(score >= min_score or prio == Priority.CRITICAL)
 
 
-def sort_batch_with_breaking_fast_lane(articles: list[Article]) -> list[Article]:
-    """
-    Stably sort qualifying Breaking Fast-Lane articles (`score >= 9.5` or `CRITICAL`)
-    to the front of the publishing batch (highest score first, interleaved round-robin
-    across distinct channels so a single channel never bursts consecutive posts when
-    multiple channels have fast-lane emergencies), preserving the round-robin order
-    of all remaining normal articles.
-    """
-    if len(articles) <= 1:
-        return list(articles)
-    fast_lane = [a for a in articles if is_breaking_fast_lane_article(a)]
-    normal = [a for a in articles if not is_breaking_fast_lane_article(a)]
+def _sort_tier_with_breaking_fast_lane(tier_articles: list[Article]) -> list[Article]:
+    if len(tier_articles) <= 1:
+        return list(tier_articles)
+    fast_lane = [a for a in tier_articles if is_breaking_fast_lane_article(a)]
+    normal = [a for a in tier_articles if not is_breaking_fast_lane_article(a)]
     fast_lane.sort(
         key=lambda a: (
             -float(getattr(a, "importance_score", 0.0) or 0.0),
@@ -114,6 +108,19 @@ def sort_batch_with_breaking_fast_lane(articles: list[Article]) -> list[Article]
     fast_lane = interleave_round_robin_by_source(fast_lane)
     return fast_lane + normal
 
+
+def sort_batch_with_breaking_fast_lane(articles: list[Article]) -> list[Article]:
+    """
+    Preserve strict Tier-1-First ordering (all Middle East & Kurdistan articles strictly
+    ahead of any non-Middle East article), while stably sorting qualifying Breaking
+    Fast-Lane articles (`score >= 9.5` or `CRITICAL`) to the front *within* each tier
+    (highest score first, interleaved round-robin across distinct channels).
+    """
+    if len(articles) <= 1:
+        return list(articles)
+    tier1 = [a for a in articles if is_middle_east_priority(a)]
+    tier2 = [a for a in articles if not is_middle_east_priority(a)]
+    return _sort_tier_with_breaking_fast_lane(tier1) + _sort_tier_with_breaking_fast_lane(tier2)
 
 def compute_next_post_delay(
     now_utc: datetime,
@@ -1254,70 +1261,78 @@ class NewsEngine:
                     batch_source_counts[s_key] = batch_source_counts.get(s_key, 0) + 1
 
             used_sub_ids: set[int] = set()
-            for relax_source_cap in (False, True):
-                if len(prepared_batch) >= target_posts or not substitute_pool:
-                    break
-                skipped_for_source_cap: list[Article] = []
-                while len(prepared_batch) < target_posts and substitute_pool:
-                    sub = substitute_pool.pop(0)
-                    if sub.id is not None and sub.id in used_sub_ids:
-                        continue
-                    sub_src = get_article_source_key(sub)
-                    if (
-                        not relax_source_cap
-                        and per_source_cap > 0
-                        and sub_src != "unknown"
-                        and batch_source_counts.get(sub_src, 0) >= per_source_cap
-                    ):
-                        skipped_for_source_cap.append(sub)
-                        continue
-                    sub_reg = getattr(sub, "region", None) or classify_geographic_region(sub)
-                    sub.region = sub_reg
-                    curr_g = sum(
-                        1 for a in prepared_batch
-                        if (getattr(a, "region", "") or classify_geographic_region(a)) == "global"
-                    )
-                    if sub_reg == "global":
-                        if not can_admit_global_post(
-                            published_global_24h=global_posts_24h,
-                            total_published_24h=total_posts_last_24h,
-                            active_reservations=active_reservations_count,
-                            batch_global_selected=curr_g,
+            tier1_subs = [a for a in substitute_pool if is_middle_east_priority(a)]
+            tier2_subs = [a for a in substitute_pool if not is_middle_east_priority(a)]
+            remaining_subs: list[Article] = []
+
+            for tier_pool in (tier1_subs, tier2_subs):
+                pool_q = list(tier_pool)
+                for relax_source_cap in (False, True):
+                    if len(prepared_batch) >= target_posts or not pool_q:
+                        break
+                    skipped_for_source_cap: list[Article] = []
+                    while len(prepared_batch) < target_posts and pool_q:
+                        sub = pool_q.pop(0)
+                        if sub.id is not None and sub.id in used_sub_ids:
+                            continue
+                        sub_src = get_article_source_key(sub)
+                        if (
+                            not relax_source_cap
+                            and per_source_cap > 0
+                            and sub_src != "unknown"
+                            and batch_source_counts.get(sub_src, 0) >= per_source_cap
                         ):
+                            skipped_for_source_cap.append(sub)
                             continue
-                        reserved = await self._reserve_global_article_slot(
-                            sub,
-                            owner_token=owner_token,
-                            batch_id=batch_id,
-                            total_published_24h=total_posts_last_24h,
+                        sub_reg = getattr(sub, "region", None) or classify_geographic_region(sub)
+                        sub.region = sub_reg
+                        curr_g = sum(
+                            1 for a in prepared_batch
+                            if (getattr(a, "region", "") or classify_geographic_region(a)) == "global"
                         )
-                        if not reserved:
-                            continue
-                    if sub.status == ArticleStatus.QUEUED and is_valid_kurdish_sorani(sub.translated_title or ""):
-                        prepared_batch.append(sub)
-                        if sub_src != "unknown":
-                            batch_source_counts[sub_src] = batch_source_counts.get(sub_src, 0) + 1
-                        if sub.id is not None:
-                            used_sub_ids.add(sub.id)
-                        continue
-                    try:
-                        if await self._pipeline.prepare_article_for_publishing(sub):
-                            sub.is_breaking = is_strict_breaking(sub)
+                        if sub_reg == "global":
+                            if not can_admit_global_post(
+                                published_global_24h=global_posts_24h,
+                                total_published_24h=total_posts_last_24h,
+                                active_reservations=active_reservations_count,
+                                batch_global_selected=curr_g,
+                            ):
+                                continue
+                            reserved = await self._reserve_global_article_slot(
+                                sub,
+                                owner_token=owner_token,
+                                batch_id=batch_id,
+                                total_published_24h=total_posts_last_24h,
+                            )
+                            if not reserved:
+                                continue
+                        if sub.status == ArticleStatus.QUEUED and is_valid_kurdish_sorani(sub.translated_title or ""):
                             prepared_batch.append(sub)
                             if sub_src != "unknown":
                                 batch_source_counts[sub_src] = batch_source_counts.get(sub_src, 0) + 1
                             if sub.id is not None:
                                 used_sub_ids.add(sub.id)
-                        else:
-                            counts["rejected"] += 1
+                            continue
+                        try:
+                            if await self._pipeline.prepare_article_for_publishing(sub):
+                                sub.is_breaking = is_strict_breaking(sub)
+                                prepared_batch.append(sub)
+                                if sub_src != "unknown":
+                                    batch_source_counts[sub_src] = batch_source_counts.get(sub_src, 0) + 1
+                                if sub.id is not None:
+                                    used_sub_ids.add(sub.id)
+                            else:
+                                counts["rejected"] += 1
+                                if sub_reg == "global":
+                                    await self._release_global_article_slot(sub, reason="substitute_prepare_rejected")
+                        except Exception as exc:
+                            logger.error("Substitute prepare error for article %s: %s", sub.id, str(exc)[:200])
                             if sub_reg == "global":
-                                await self._release_global_article_slot(sub, reason="substitute_prepare_rejected")
-                    except Exception as exc:
-                        logger.error("Substitute prepare error for article %s: %s", sub.id, str(exc)[:200])
-                        if sub_reg == "global":
-                            await self._release_global_article_slot(sub, reason="substitute_prepare_exception")
-                if skipped_for_source_cap:
-                    substitute_pool = skipped_for_source_cap + substitute_pool
+                                await self._release_global_article_slot(sub, reason="substitute_prepare_exception")
+                    if skipped_for_source_cap:
+                        pool_q = skipped_for_source_cap + pool_q
+                remaining_subs.extend(pool_q)
+            substitute_pool = remaining_subs
 
             if not prepared_batch:
                 return counts
@@ -1396,16 +1411,31 @@ class NewsEngine:
                     if art.status in (ArticleStatus.READY_TO_PUBLISH, ArticleStatus.QUEUED):
                         substitute_pool.append(art)
 
-            # Enqueue eligible overflow articles cleanly without exceeding queue cap
+            # Enqueue eligible overflow articles strictly Tier-1-First without letting waiting
+            # Tier-2 non-Middle East items block new Tier-1 Middle East overflow from entering the queue.
             queue_budget = max(config.MAX_QUEUE_SIZE, target_posts)
-            prepared_overflow_limit = max(0, queue_budget - len(valid_queued))
+            still_queued_count = sum(1 for a in valid_queued if a.status == ArticleStatus.QUEUED)
+            still_queued_tier1 = sum(
+                1 for a in valid_queued
+                if a.status == ArticleStatus.QUEUED and is_middle_east_priority(a)
+            )
+            ordered_overflow = (
+                [a for a in substitute_pool if is_middle_east_priority(a)]
+                + [a for a in substitute_pool if not is_middle_east_priority(a)]
+            )
             enqueued_new = 0
-            for q_art in substitute_pool:
+            enqueued_tier1 = 0
+            for q_art in ordered_overflow:
                 if q_art.status == ArticleStatus.QUEUED:
                     counts["queued"] += 1
                     continue
-                if enqueued_new >= prepared_overflow_limit:
-                    continue
+                is_me = is_middle_east_priority(q_art)
+                if is_me:
+                    if (still_queued_tier1 + enqueued_tier1) >= queue_budget:
+                        continue
+                else:
+                    if (still_queued_count + enqueued_new) >= queue_budget:
+                        continue
                 try:
                     if await self._pipeline.prepare_article_for_publishing(q_art):
                         q_art.is_breaking = is_strict_breaking(q_art)
@@ -1413,6 +1443,8 @@ class NewsEngine:
                         if q_art.status == ArticleStatus.QUEUED:
                             counts["queued"] += 1
                             enqueued_new += 1
+                            if is_me:
+                                enqueued_tier1 += 1
                 except Exception as exc:
                     logger.debug("Overflow queue prep skipped (%s): %s", q_art.id, str(exc)[:120])
 
@@ -1659,7 +1691,11 @@ class NewsEngine:
 
                     sorted_eligible = sorted(
                         eligible_new,
-                        key=lambda a: (0 if is_strict_breaking(a) else 1, *article_selection_sort_key(a)),
+                        key=lambda a: (
+                            0 if is_middle_east_priority(a) else 1,
+                            0 if is_strict_breaking(a) else 1,
+                            *article_selection_sort_key(a),
+                        ),
                     )
                     non_breaking_prep_cap = max(
                         BATCH_PUBLISH_LIMIT,
@@ -1698,21 +1734,29 @@ class NewsEngine:
         if not combined_pool:
             return counts
 
-        breaking_ranked = sorted(
-            [a for a in combined_pool if is_strict_breaking(a)],
-            key=lambda a: (
+        def _brk_key(a: Article) -> tuple:
+            return (
                 0 if is_bashur_article(a) else 1,
                 -float(getattr(a, "importance_score", 0.0) or 0.0),
                 a.published_at or a.discovered_at or "",
-            ),
+            )
+
+        tier1_brk_ranked = sorted(
+            [a for a in combined_pool if is_strict_breaking(a) and is_middle_east_priority(a)],
+            key=_brk_key,
         )
-        breaking_rr = interleave_round_robin_by_source(breaking_ranked)
+        tier2_brk_ranked = sorted(
+            [a for a in combined_pool if is_strict_breaking(a) and not is_middle_east_priority(a)],
+            key=_brk_key,
+        )
+        breaking_rr = interleave_round_robin_by_source(tier1_brk_ranked) + interleave_round_robin_by_source(tier2_brk_ranked)
         normal_pool = [a for a in combined_pool if not is_strict_breaking(a)]
 
-        # Cap per-source breaking bursts at MAX_POSTS_PER_SOURCE_PER_CYCLE (queuing excess unless no other channel has candidates)
+        # Cap per-source breaking bursts at MAX_POSTS_PER_SOURCE_PER_CYCLE
         per_src_cap = int(getattr(config, "MAX_POSTS_PER_SOURCE_PER_CYCLE", 2))
         other_sources_exist = len({get_article_source_key(a) for a in combined_pool if get_article_source_key(a) != "unknown"}) > 1
-        breaking_pool: list[Article] = []
+        tier1_breaking_pool: list[Article] = []
+        tier2_breaking_pool: list[Article] = []
         deferred_excess_breaking: list[Article] = []
         brk_src_counts: dict[str, int] = {}
         for brk_item in breaking_rr:
@@ -1722,10 +1766,13 @@ class NewsEngine:
                 continue
             if b_src != "unknown":
                 brk_src_counts[b_src] = brk_src_counts.get(b_src, 0) + 1
-            breaking_pool.append(brk_item)
+            if is_middle_east_priority(brk_item):
+                tier1_breaking_pool.append(brk_item)
+            else:
+                tier2_breaking_pool.append(brk_item)
 
-        # 4a. Breaking Fast-Lane: publish immediately with ZERO delay, respecting MAX_POSTS_PER_SOURCE_PER_CYCLE
-        for brk_art in breaking_pool:
+        # 4a. Tier-1 (Middle East) Breaking Fast-Lane: publish immediately with ZERO delay
+        for brk_art in tier1_breaking_pool:
             if not config.AUTO_PUBLISH:
                 await self._enqueue_article(brk_art)
                 counts["queued"] += 1
@@ -1739,11 +1786,12 @@ class NewsEngine:
             if exc_brk.status == ArticleStatus.QUEUED:
                 counts["queued"] += 1
 
-        # 4b. Paced Normal Posts (and non-breaking THREAD_UPDATEs)
-        if normal_pool:
-            to_queue: list[Article] = []
-            selected_normals: list[Article] = []
+        # 4b. Paced Normal Posts (strictly Tier-1 Middle East before ANY Tier-2 non-Middle East)
+        to_queue: list[Article] = []
+        selected_tier1_normals: list[Article] = []
+        selected_tier2_normals: list[Article] = []
 
+        if normal_pool:
             if not config.AUTO_PUBLISH:
                 to_queue = list(normal_pool)
             else:
@@ -1767,41 +1815,84 @@ class NewsEngine:
                     to_queue = list(normal_pool)
                 else:
                     recent_published = await self._db.get_recent_published_articles(limit=8)
-                    plan = self._pipeline._quota_balancer.select_batch(
-                        normal_pool,
-                        limit=config.MAX_NORMAL_POSTS_PER_CYCLE,
-                        recent_published=recent_published,
+                    tier1_normals = [a for a in normal_pool if is_middle_east_priority(a)]
+                    tier2_normals = [a for a in normal_pool if not is_middle_east_priority(a)]
+                    max_norm = config.MAX_NORMAL_POSTS_PER_CYCLE
+
+                    if tier1_normals:
+                        plan1 = self._pipeline._quota_balancer.select_batch(
+                            tier1_normals,
+                            limit=max_norm,
+                            recent_published=recent_published,
+                        )
+                        logger.info("[BALANCER/PACING Tier-1 ME] %s", plan1.reason)
+                        selected_tier1_normals = list(plan1.selected)
+                        to_queue.extend(plan1.deferred)
+
+                    rem_norm = max(0, max_norm - len(selected_tier1_normals))
+                    if rem_norm > 0 and tier2_normals:
+                        plan2 = self._pipeline._quota_balancer.select_batch(
+                            tier2_normals,
+                            limit=rem_norm,
+                            recent_published=recent_published,
+                        )
+                        logger.info("[BALANCER/PACING Tier-2 Other] %s", plan2.reason)
+                        selected_tier2_normals = list(plan2.selected)
+                        to_queue.extend(plan2.deferred)
+                    elif tier2_normals:
+                        to_queue.extend(tier2_normals)
+
+        selected_normals = (
+            sort_batch_with_breaking_fast_lane(selected_tier1_normals)
+            + sort_batch_with_breaking_fast_lane(selected_tier2_normals)
+        )
+        tier1_norm_count = len(selected_tier1_normals)
+        published_norm_idx = 0
+
+        async def _publish_paced_normal(norm_art: Article) -> None:
+            nonlocal published_norm_idx
+            if published_norm_idx > 0 and config.INTRA_CYCLE_POST_DELAY_SECONDS > 0:
+                if is_breaking_fast_lane_article(norm_art):
+                    logger.info(
+                        "[BREAKING FAST-LANE] Skipping %.0fs intra-cycle delay for post %d/%d (score=%.1f).",
+                        config.INTRA_CYCLE_POST_DELAY_SECONDS,
+                        published_norm_idx + 1,
+                        len(selected_normals),
+                        float(getattr(norm_art, "importance_score", 0.0) or 0.0),
                     )
-                    logger.info("[BALANCER/PACING] %s", plan.reason)
-                    selected_normals = list(plan.selected)
-                    to_queue = list(plan.deferred)
+                else:
+                    logger.info(
+                        "[PACING] Delaying %.0fs before normal post %d/%d...",
+                        config.INTRA_CYCLE_POST_DELAY_SECONDS,
+                        published_norm_idx + 1,
+                        len(selected_normals),
+                    )
+                    await asyncio.sleep(config.INTRA_CYCLE_POST_DELAY_SECONDS)
+            self._prepare_global_publish_guard(norm_art)
+            published = await self._pipeline._publish_immediately(norm_art)
+            published_norm_idx += 1
+            if published:
+                counts["published"] += 1
+            elif norm_art.status in (ArticleStatus.READY_TO_PUBLISH, ArticleStatus.QUEUED):
+                to_queue.append(norm_art)
 
-            selected_normals = sort_batch_with_breaking_fast_lane(selected_normals)
-            for idx, norm_art in enumerate(selected_normals):
-                if idx > 0 and config.INTRA_CYCLE_POST_DELAY_SECONDS > 0:
-                    if is_breaking_fast_lane_article(norm_art):
-                        logger.info(
-                            "[BREAKING FAST-LANE] Skipping %.0fs intra-cycle delay for post %d/%d (score=%.1f).",
-                            config.INTRA_CYCLE_POST_DELAY_SECONDS,
-                            idx + 1,
-                            len(selected_normals),
-                            float(getattr(norm_art, "importance_score", 0.0) or 0.0),
-                        )
-                    else:
-                        logger.info(
-                            "[PACING] Delaying %.0fs before normal post %d/%d...",
-                            config.INTRA_CYCLE_POST_DELAY_SECONDS,
-                            idx + 1,
-                            len(selected_normals),
-                        )
-                        await asyncio.sleep(config.INTRA_CYCLE_POST_DELAY_SECONDS)
-                self._prepare_global_publish_guard(norm_art)
-                published = await self._pipeline._publish_immediately(norm_art)
-                if published:
-                    counts["published"] += 1
-                elif norm_art.status in (ArticleStatus.READY_TO_PUBLISH, ArticleStatus.QUEUED):
-                    to_queue.append(norm_art)
+        # Publish ALL Tier-1 Middle East normals BEFORE any Tier-2 breaking or Tier-2 normal
+        for norm_art in selected_normals[:tier1_norm_count]:
+            await _publish_paced_normal(norm_art)
 
+        for brk_art in tier2_breaking_pool:
+            if not config.AUTO_PUBLISH:
+                await self._enqueue_article(brk_art)
+                counts["queued"] += 1
+                continue
+            self._prepare_global_publish_guard(brk_art)
+            if await self._pipeline._publish_immediately(brk_art):
+                counts["published"] += 1
+
+        for norm_art in selected_normals[tier1_norm_count:]:
+            await _publish_paced_normal(norm_art)
+
+        if normal_pool or to_queue:
             for q_art in to_queue:
                 await self._enqueue_article(q_art)
                 if q_art.status == ArticleStatus.QUEUED:
@@ -1820,20 +1911,37 @@ class NewsEngine:
             return
 
         recent_published = await self._db.get_recent_published_articles(limit=8)
-        plan = self._pipeline._quota_balancer.select_batch(
-            held_articles,
-            limit=max_additional,
-            recent_published=recent_published,
-        )
-        for held in plan.selected:
+        tier1_held = [a for a in held_articles if is_middle_east_priority(a)]
+        tier2_held = [a for a in held_articles if not is_middle_east_priority(a)]
+        selected_held: list[Article] = []
+        plan_reason = ""
+        if tier1_held:
+            plan1 = self._pipeline._quota_balancer.select_batch(
+                tier1_held,
+                limit=max_additional,
+                recent_published=recent_published,
+            )
+            selected_held.extend(plan1.selected)
+            plan_reason = plan1.reason
+        rem_held = max(0, max_additional - len(selected_held))
+        if rem_held > 0 and tier2_held:
+            plan2 = self._pipeline._quota_balancer.select_batch(
+                tier2_held,
+                limit=rem_held,
+                recent_published=recent_published,
+            )
+            selected_held.extend(plan2.selected)
+            plan_reason = f"{plan_reason} | {plan2.reason}" if plan_reason else plan2.reason
+
+        for held in selected_held:
             blocked_reason = check_blocked_topic(held)
             if blocked_reason:
                 await self._pipeline._reject_blocked_topic(held, blocked_reason)
                 continue
             held.is_breaking = is_strict_breaking(held)
             logger.info(
-                "[BALANCER] Held article %s ('%s') eligible under 5-of-8 plan: %s",
-                held.id, held.original_title[:60], plan.reason,
+                "[BALANCER] Held article %s ('%s') eligible under plan: %s",
+                held.id, held.original_title[:60], plan_reason,
             )
             self._prepare_global_publish_guard(held)
             await self._pipeline._publish_immediately(held)

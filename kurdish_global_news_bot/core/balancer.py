@@ -47,6 +47,7 @@ from core.importance_ranker import (
     classify_geographic_region,
     get_source_priority_rank,
     is_bashur_article,
+    is_middle_east_priority,
     is_priority_video_article,
     is_regional_geopolitics,
     is_strict_breaking,
@@ -392,6 +393,7 @@ def batch_publish_sort_key(article: Article) -> tuple:
       2. Material THREAD_UPDATEs & Tier 1 Southern Kurdistan (Bashur) Politics & War
       3. Other Bashur stories, then Global Politics & War (regional first), then Economy/Cyber
     """
+    me_rank = 0 if is_middle_east_priority(article) else 1
     breaking_rank = 0 if is_strict_breaking(article) else 1
     bashur_rank = 0 if is_bashur_article(article) else 1
     is_thread = bool(
@@ -423,7 +425,7 @@ def batch_publish_sort_key(article: Article) -> tuple:
     src_prio = get_source_priority_rank(getattr(article, "source_name", "") or "")
     score = -float(getattr(article, "importance_score", 0.0) or 0.0)
     pub = getattr(article, "published_at", "") or getattr(article, "publication_date", "") or ""
-    return (breaking_rank, band_rank, prio_video_rank, bashur_rank, tier_rank, regional_rank, src_prio, score, pub)
+    return (me_rank, breaking_rank, band_rank, prio_video_rank, bashur_rank, tier_rank, regional_rank, src_prio, score, pub)
 
 
 class QuotaBalancer:
@@ -554,6 +556,7 @@ class QuotaBalancer:
                 and _qualifies_for_econ_cyber_slot(a)
             ],
             key=lambda a: (
+                0 if is_middle_east_priority(a) else 1,
                 0 if is_strict_breaking(a) else 1,
                 -_normalized_article_score(a),
                 0 if is_bashur_article(a) else 1,
@@ -714,8 +717,14 @@ class QuotaBalancer:
         ]
         if deferred_breaking:
             for brk in sorted(deferred_breaking, key=article_selection_sort_key):
+                brk_is_me = is_middle_east_priority(brk)
                 non_breaking_idx = next(
-                    (i for i in range(len(selected) - 1, -1, -1) if not is_strict_breaking(selected[i])),
+                    (
+                        i
+                        for i in range(len(selected) - 1, -1, -1)
+                        if not is_strict_breaking(selected[i])
+                        and (brk_is_me or not is_middle_east_priority(selected[i]))
+                    ),
                     None,
                 )
                 if non_breaking_idx is not None:
@@ -856,12 +865,22 @@ class QuotaBalancer:
                 seen_urls.add(can_url)
             unique_candidates.append(art)
 
-        bucket_pools: dict[str, list[Article]] = {"telegram": [], "search": []}
-        for art in unique_candidates:
-            bucket_pools[get_source_bucket(art)].append(art)
+        # Strict Tier-1-First partition: ALL eligible Middle East & Kurdistan articles
+        # are selected and ordered strictly BEFORE any non-Middle East article.
+        tier1_candidates = [a for a in unique_candidates if is_middle_east_priority(a)]
+        tier2_candidates = [a for a in unique_candidates if not is_middle_east_priority(a)]
 
-        for b_name in bucket_pools:
-            bucket_pools[b_name].sort(key=article_selection_sort_key)
+        tier1_buckets: dict[str, list[Article]] = {"telegram": [], "search": []}
+        for art in tier1_candidates:
+            tier1_buckets[get_source_bucket(art)].append(art)
+        for b_name in tier1_buckets:
+            tier1_buckets[b_name].sort(key=article_selection_sort_key)
+
+        tier2_buckets: dict[str, list[Article]] = {"telegram": [], "search": []}
+        for art in tier2_candidates:
+            tier2_buckets[get_source_bucket(art)].append(art)
+        for b_name in tier2_buckets:
+            tier2_buckets[b_name].sort(key=article_selection_sort_key)
 
         selected: list[Article] = []
         selected_ids: set[int] = set()
@@ -875,7 +894,10 @@ class QuotaBalancer:
         me_admitted_count = 0
 
         def _get_region(a: Article) -> str:
-            return classify_geographic_region(a)
+            reg = classify_geographic_region(a)
+            if reg == "global" and is_middle_east_priority(a):
+                return "middle_east"
+            return reg
 
         def _is_fast_lane(a: Article) -> bool:
             prio = str(getattr(a, "priority", "") or "").strip().upper()
@@ -938,6 +960,7 @@ class QuotaBalancer:
                 group_counts[grp] = group_counts.get(grp, 0) + 1
 
         def _pool_rank_key(a: Article, bucket_name: str) -> tuple:
+            me_rank = 0 if is_middle_east_priority(a) else 1
             fast_rank = 0 if _is_fast_lane(a) else 1
             pw_rank = 0 if classify_topic_bucket(a) == "politics_war" else 1
             bashur_rank = 0 if (bashur_selected_count < bashur_budget and is_bashur_article(a)) else 1
@@ -945,8 +968,8 @@ class QuotaBalancer:
             src_prio = get_source_priority_rank(getattr(a, "source_name", "") or "")
             if bucket_name == "telegram":
                 vid_rank = 0 if bool(getattr(a, "video_url", None)) else 1
-                return (fast_rank, vid_rank, pw_rank, bashur_rank, reg_rank, src_prio, *article_selection_sort_key(a))
-            return (fast_rank, pw_rank, bashur_rank, reg_rank, src_prio, *article_selection_sort_key(a))
+                return (me_rank, fast_rank, vid_rank, pw_rank, bashur_rank, reg_rank, src_prio, *article_selection_sort_key(a))
+            return (me_rank, fast_rank, pw_rank, bashur_rank, reg_rank, src_prio, *article_selection_sort_key(a))
 
         def _run_round_robin_pass(
             pool: list[Article],
@@ -1027,84 +1050,132 @@ class QuotaBalancer:
                     ):
                         pass
 
-        # Compute 95/5 Telegram-first / Search-capped allowance for this cycle
-        tg_pool_count = len(bucket_pools["telegram"])
-        explicit_search_quota = (
-            max(0, int(mix.get("search", 0))) if source_mix is not None else None
-        )
-        effective_search_cap = compute_cycle_search_cap(
-            telegram_candidates_count=tg_pool_count,
-            search_posts_last_24h=search_posts_last_24h,
-            total_posts_last_24h=total_posts_last_24h,
-            max_per_cycle=(
-                explicit_search_quota
-                if explicit_search_quota is not None
-                else int(getattr(config, "SEARCH_MAX_PER_CYCLE", 1))
-            ),
-        )
+        def _fill_tier(
+            tier_buckets: dict[str, list[Article]],
+            tier_search_cap: int,
+        ) -> None:
+            if len(selected) >= effective_limit:
+                return
+            tg_quota = min(effective_limit, max(0, int(mix.get("telegram", effective_limit))))
+            if tg_quota > 0 and tier_buckets["telegram"]:
+                _fill_pool_up_to_source_cap(tier_buckets["telegram"], "telegram", tg_quota)
 
-        # Pass 1: Round-robin across distinct Telegram channels up to MAX_POSTS_PER_SOURCE_PER_CYCLE
-        tg_quota = min(effective_limit, max(0, int(mix.get("telegram", effective_limit))))
-        if tg_quota > 0 and bucket_pools["telegram"]:
-            _fill_pool_up_to_source_cap(bucket_pools["telegram"], "telegram", tg_quota)
+            if len(selected) < effective_limit and tier_search_cap > len(picked_by_bucket["search"]) and tier_buckets["search"]:
+                _fill_pool_up_to_source_cap(tier_buckets["search"], "search", tier_search_cap)
 
-        # Pass 2: Leftover slots ONLY — Search/Web may supplement strictly up to effective_search_cap
-        # (still respecting MAX_POSTS_PER_SOURCE_PER_CYCLE)
-        if len(selected) < effective_limit and effective_search_cap > 0 and bucket_pools["search"]:
-            _fill_pool_up_to_source_cap(bucket_pools["search"], "search", effective_search_cap)
+            if len(selected) < effective_limit and tier_buckets["telegram"]:
+                _fill_pool_up_to_source_cap(tier_buckets["telegram"], "telegram", effective_limit)
 
-        # Pass 3: If slots still remain and tg_quota < effective_limit, allow additional distinct Telegram channels up to MAX_POSTS_PER_SOURCE_PER_CYCLE
-        if len(selected) < effective_limit and bucket_pools["telegram"]:
-            _fill_pool_up_to_source_cap(bucket_pools["telegram"], "telegram", effective_limit)
-
-        # Pass 4 (Scarcity Relaxation ONLY): Relax MAX_POSTS_PER_SOURCE_PER_CYCLE ONLY when remaining
-        # batch slots cannot be filled by any other qualifying channel.
-        if per_source_cycle_cap > 0 and len(selected) < effective_limit:
-            for allow_scarcity in (False, True):
-                if len(selected) >= effective_limit:
-                    break
-                while (
-                    len(selected) < effective_limit
-                    and _run_round_robin_pass(
-                        bucket_pools["telegram"],
-                        "telegram",
-                        effective_limit,
-                        pass_source_ceiling=None,
-                        allow_dom_scarcity=allow_scarcity,
-                    )
-                    > 0
-                ):
-                    pass
-                if len(selected) < effective_limit and effective_search_cap > len(picked_by_bucket["search"]):
+            # Scarcity relaxation WITHIN THIS TIER ONLY: relax MAX_POSTS_PER_SOURCE_PER_CYCLE
+            # so waiting Tier-1 Middle East items are never left behind a Tier-2 item.
+            if per_source_cycle_cap > 0 and len(selected) < effective_limit:
+                for allow_scarcity in (False, True):
+                    if len(selected) >= effective_limit:
+                        break
                     while (
                         len(selected) < effective_limit
-                        and len(picked_by_bucket["search"]) < effective_search_cap
                         and _run_round_robin_pass(
-                            bucket_pools["search"],
-                            "search",
-                            effective_search_cap,
+                            tier_buckets["telegram"],
+                            "telegram",
+                            effective_limit,
                             pass_source_ceiling=None,
                             allow_dom_scarcity=allow_scarcity,
                         )
                         > 0
                     ):
                         pass
+                    if len(selected) < effective_limit and tier_search_cap > len(picked_by_bucket["search"]):
+                        while (
+                            len(selected) < effective_limit
+                            and len(picked_by_bucket["search"]) < tier_search_cap
+                            and _run_round_robin_pass(
+                                tier_buckets["search"],
+                                "search",
+                                tier_search_cap,
+                                pass_source_ceiling=None,
+                                allow_dom_scarcity=allow_scarcity,
+                            )
+                            > 0
+                        ):
+                            pass
 
-        # Order items cleanly inside each bucket (fast-lane / breaking first, interleaved round-robin across channels),
-        # then interleave across buckets
-        for b_name in picked_by_bucket:
-            bucket_items = sorted(picked_by_bucket[b_name], key=batch_publish_sort_key)
-            fast_items = [a for a in bucket_items if _is_fast_lane(a) or is_strict_breaking(a)]
-            regular_items = [a for a in bucket_items if not (_is_fast_lane(a) or is_strict_breaking(a))]
-            picked_by_bucket[b_name] = (
-                interleave_round_robin_by_source(fast_items)
-                + interleave_round_robin_by_source(regular_items)
-            )
+        # Compute 95/5 Telegram-first / Search-capped allowance
+        tier1_tg_count = len(tier1_buckets["telegram"])
+        total_tg_count = tier1_tg_count + len(tier2_buckets["telegram"])
+        explicit_search_quota = (
+            max(0, int(mix.get("search", 0))) if source_mix is not None else None
+        )
+        base_search_max = (
+            explicit_search_quota
+            if explicit_search_quota is not None
+            else int(getattr(config, "SEARCH_MAX_PER_CYCLE", 1))
+        )
+        tier1_search_cap = compute_cycle_search_cap(
+            telegram_candidates_count=tier1_tg_count,
+            search_posts_last_24h=search_posts_last_24h,
+            total_posts_last_24h=total_posts_last_24h,
+            max_per_cycle=base_search_max,
+        )
+        # When NO Tier-1 Telegram candidates exist and no explicit mix/24h search budget restricts Search,
+        # allow Search/RSS Middle East candidates to fill Tier-1 slots rather than yielding to Tier-2.
+        if (
+            tier1_tg_count == 0
+            and tier1_buckets["search"]
+            and source_mix is None
+            and search_posts_last_24h is None
+        ):
+            tier1_search_cap = effective_limit
 
-        interleaved = _interleave_buckets(picked_by_bucket)
+        tier2_search_cap = compute_cycle_search_cap(
+            telegram_candidates_count=total_tg_count,
+            search_posts_last_24h=search_posts_last_24h,
+            total_posts_last_24h=total_posts_last_24h,
+            max_per_cycle=base_search_max,
+        )
+        if (
+            total_tg_count == 0
+            and tier2_buckets["search"]
+            and source_mix is None
+            and search_posts_last_24h is None
+        ):
+            tier2_search_cap = effective_limit
+
+        # Phase A: Strictly exhaust ALL eligible Tier-1 (Middle East & Kurdistan) candidates first
+        if tier1_candidates:
+            _fill_tier(tier1_buckets, tier1_search_cap)
+
+        # Phase B: Fill any remaining batch slots ONLY from Tier-2 (non-Middle East) candidates
+        if len(selected) < effective_limit and tier2_candidates:
+            _fill_tier(tier2_buckets, tier2_search_cap)
+
+        # Order items strictly Tier-1-First, keeping fast-lane / breaking / video priority
+        # and per-source round-robin diversity within each tier.
+        def _order_tier_selected(tier_items: list[Article]) -> list[Article]:
+            if not tier_items:
+                return []
+            by_b: dict[str, list[Article]] = {"telegram": [], "search": []}
+            for a in tier_items:
+                by_b[get_source_bucket(a)].append(a)
+            for b_name in by_b:
+                bucket_items = sorted(by_b[b_name], key=batch_publish_sort_key)
+                fast_items = [a for a in bucket_items if _is_fast_lane(a) or is_strict_breaking(a)]
+                regular_items = [a for a in bucket_items if not (_is_fast_lane(a) or is_strict_breaking(a))]
+                by_b[b_name] = (
+                    interleave_round_robin_by_source(fast_items)
+                    + interleave_round_robin_by_source(regular_items)
+                )
+            return _interleave_buckets(by_b)
+
+        tier1_selected = [a for a in selected if is_middle_east_priority(a)]
+        tier2_selected = [a for a in selected if not is_middle_east_priority(a)]
+        interleaved = _order_tier_selected(tier1_selected) + _order_tier_selected(tier2_selected)
+
         raw_deferred = [a for a in unique_candidates if id(a) not in selected_ids]
-        raw_deferred.sort(key=lambda a: _pool_rank_key(a, get_source_bucket(a)))
-        deferred = interleave_round_robin_by_source(raw_deferred)
+        tier1_deferred = [a for a in raw_deferred if is_middle_east_priority(a)]
+        tier2_deferred = [a for a in raw_deferred if not is_middle_east_priority(a)]
+        tier1_deferred.sort(key=lambda a: _pool_rank_key(a, get_source_bucket(a)))
+        tier2_deferred.sort(key=lambda a: _pool_rank_key(a, get_source_bucket(a)))
+        deferred = interleave_round_robin_by_source(tier1_deferred) + interleave_round_robin_by_source(tier2_deferred)
 
         total_selected = len(interleaved)
         bashur_count = sum(1 for a in interleaved if is_bashur_article(a))

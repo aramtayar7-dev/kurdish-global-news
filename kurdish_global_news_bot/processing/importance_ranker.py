@@ -13,6 +13,7 @@ from core.importance_ranker import (
     KURDISTAN_PATTERN,
     LEGACY_TO_CANONICAL_CATEGORY,
     RelevanceEvaluation,
+    is_middle_east_priority,
     normalize_category,
 )
 
@@ -24,5 +25,6 @@ __all__ = [
     "KURDISTAN_PATTERN",
     "LEGACY_TO_CANONICAL_CATEGORY",
     "RelevanceEvaluation",
+    "is_middle_east_priority",
     "normalize_category",
 ]

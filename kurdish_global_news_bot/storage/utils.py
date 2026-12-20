@@ -185,13 +185,18 @@ def get_queued_timestamp(article: Article) -> Optional[datetime]:
 
 def queue_keep_sort_key(article: Article) -> tuple:
     """
-    Order QUEUED articles so the highest-priority and freshest items come first:
+    Order QUEUED articles with strict Tier-1 Middle East & Kurdistan priority first,
+    then highest-priority and freshest items within each tier:
+      0. Middle East & Kurdistan priority (`is_middle_east_priority`)
       1. Genuine breaking emergencies (`is_breaking=True` and `importance_score >= 9`)
       2. Threaded updates & Kurdistan / War & Politics categories
       3. Priority tier (`CRITICAL` -> `HIGH` -> `NORMAL` -> `LOW`)
       4. Higher importance score
       5. Fresher queue/discovery timestamp (descending epoch)
     """
+    from core.importance_ranker import is_middle_east_priority
+
+    me_rank = 0 if is_middle_east_priority(article) else 1
     score = float(getattr(article, "importance_score", 0.0) or 0.0)
     breaking_rank = 0 if (getattr(article, "is_breaking", False) and score >= 9.0) else 1
     thread_rank = (
@@ -209,8 +214,7 @@ def queue_keep_sort_key(article: Article) -> tuple:
     prio_rank = _PRIORITY_ORDER.get((getattr(article, "priority", "") or "NORMAL").upper(), 2)
     dt = get_queued_timestamp(article)
     epoch = dt.timestamp() if dt is not None else 0.0
-    return (breaking_rank, thread_rank, cat_rank, prio_rank, -score, -epoch)
-
+    return (me_rank, breaking_rank, thread_rank, cat_rank, prio_rank, -score, -epoch)
 
 def split_queued_by_age(
     articles: list[Article],

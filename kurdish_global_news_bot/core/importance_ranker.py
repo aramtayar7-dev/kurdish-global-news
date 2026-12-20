@@ -724,35 +724,215 @@ HIGH_LEVEL_POLITICS_PATTERN = re.compile(
     re.IGNORECASE,
 )
 
-MIDDLE_EAST_GEOGRAPHY_PATTERN = re.compile(
-    r"(\biraq\b|\bbaghdad\b|\bbasra\b|\bmosul\b|\bkerkuk\b|\bkirkuk\b|\bpmf\b|\bhashd\b|"
-    r"\biran\b|\btehran\b|\birgc\b|\bquds\s+force\b|"
-    r"\bsyria\b|\bdamascus\b|\btartous\b|\btartus\b|\blatakia\b|\baleppo\b|\bhoms\b|\bhama\b|\brojava\b|\bsdf\b|\bqamishli\b|\bkobani\b|\bhasakah\b|"
-    r"\bturkey\b|\bturkiye\b|\bankara\b|\bisis\b|\bdaesh\b|"
-    r"\bisrael\b|\btel\s+aviv\b|\bjerusalem\b|\bidf\b|\bnetanyahu\b|\bknesset\b|\bmossad\b|"
-    r"\bpalestine\b|\bgaza\b|\bwest\s+bank\b|\bhamas\b|\bpij\b|\bpalestinian\b|"
-    r"\blebanon\b|\bbeirut\b|\bhezbollah\b|"
-    r"\byemen\b|\bsanaa\b|\bhouthi[s]?\b|\bansarallah\b|\bred\s+sea\b|\bbab\s+el[\s\-]mandeb\b|"
-    r"\bjordan\b|\bamman\b|\bsaudi\s+arabia\b|\briyadh\b|\buae\b|\babu\s+dhabi\b|\bdubai\b|\bqatar\b|\bdoha\b|\bkuwait\b|\bbahrain\b|\boman\b|\begypt\b|\bcairo\b|\bsuez\b|"
-    r"\bcentcom\b|\bmiddle\s+east\b|\bpersian\s+gulf\b|"
-    r"عێراق|بەغدا|بەسڕە|موسڵ|کەرکووک|حەشدی\s+شەعبی|"
-    r"ئێران|تاران|سوپای\s+پاسداران|قودس|"
-    r"سووریا|سوریا|دیمەشق|تەرتووس|لازقیە|حەلەب|حومس|حەما|ڕۆژئاوا|قامیشلۆ|کۆبانێ|حەسەکە|"
-    r"تورکیا|ئەنقەرە|"
-    r"ئیسرائیل|تەلئەبیب|قودس|غەززە|کەرتی\s+غەززە|لوبنان|بەیروت|حزبوڵڵا|حەماس|فەلەستین|"
-    r"یەمان|سەنعا|حوسی|حوسییەکان|دەریای\s+سوور|"
-    r"ئوردن|سعوودیە|(?<![\u0621-\u064A\u0671-\u06D5])(?:ڕیاز|ریاز)(?:ی|دا|ەوە|یش)?(?![\u0621-\u064A\u0671-\u06D5])|ئیمارات|قەتەر|کووەیت|بەحرێن|عومان|میسر|قاهیرە|"
-    r"ڕۆژهەڵاتی\s+ناوەڕاست|کەنداوی\s+فارس|"
-    r"العراق|بغداد|البصرة|الموصل|كركوك|الحشد\s+الشعبي|"
-    r"إيران|طهران|الحرس\s+الثوري|"
-    r"سوريا|دمشق|طرطوس|اللاذقية|حلب|حمص|حماة|"
-    r"تركيا|أنقرة|"
-    r"إسرائيل|تل\s+أبيب|القدس|غزة|قطاع\s+غزة|لبنان|بيروت|حزب\s+الله|حماس|فلسطين|"
-    r"اليمن|صنعاء|الحوثي|الحوثيون|البحر\s+الأحمر|"
-    r"الأردن|عمان|السعودية|الرياض|الإمارات|أبوظبي|دبي|قطر|الدوحة|الكويت|البحرين|عمان|مصر|القاهرة|"
-    r"الشرق\s+الأوسط|الخليج)",
+_ARABIC_DIACRITICS_RE = re.compile(r"[\u064B-\u065F\u0670\u0640]")
+_AR_CKB_LETTER = r"[\u0621-\u064A\u066E-\u06D5\u06EE-\u06FF\u0750-\u077F\u08A0-\u08FF]"
+_AR_LB = rf"(?<!{_AR_CKB_LETTER})"
+_AR_RB = rf"(?!{_AR_CKB_LETTER})"
+_AR_PRO = r"(?:[وف]?(?:[بلك]?ال|لل|[بلك]))?"
+_AR_NOAL = r"(?:[وف]?[بلك]?)?"
+_AR_AL_ONLY = r"(?:[وف]?(?:[بلك]?ال|لل))"
+_CKB_SUF = r"(?:یی?ەکان|یی?|یە|یان|دا|ەوە|وە|یش|ش|ە|ەکە|ەکان|ان)?"
+
+_AGENCY_DATELINE_PREFIX_RE = re.compile(
+    r"^\s*[^\n()—–\-\.\!\?]{1,55}?\([^()\n]{2,45}\)\s*(?:[-–—−]+|:)?\s+",
+)
+
+_MIDDLE_EAST_EXPLICIT_COUNTRIES: frozenset[str] = frozenset({
+    "kurdistan", "iraq", "iran", "israel", "palestine", "lebanon", "syria",
+    "jordan", "turkey", "turkiye", "türkiye", "saudi arabia", "saudi",
+    "uae", "united arab emirates", "qatar", "kuwait", "bahrain", "oman",
+    "yemen", "egypt",
+})
+
+_MIDDLE_EAST_PRIORITY_CATEGORIES: frozenset[str] = frozenset({
+    "kurdistan", "کوردستان", "كردستان", "middle_east", "kurdistan_bashur",
+})
+
+_NON_ME_FOREIGN_HEADLINE_PATTERN = re.compile(
+    r"(?:\b(?:somalia|somali|mogadishu|baidoa|sudan|sudanese|khartoum|"
+    r"ukraine|ukrainian|kyiv|kiev|russia|russian|moscow|kremlin|"
+    r"afghanistan|afghan|kabul|taliban|libya|libyan|tripoli|"
+    r"ethiopia|kenya|nigeria|congo|mali|pakistan|india|china|chinese|beijing|taiwan|"
+    r"myanmar|japan|japanese|(?:north|south)\s+korea|france|french|germany|german|"
+    r"britain|british|spain|italy|brazil|mexico|venezuela|tunisia|algeria|morocco)\b|"
+    rf"{_AR_LB}(?:سۆماڵ|مۆگادیشۆ|بەیدۆوا|باییداو|سوو?دان|خەرتووم|ئۆکرانیا|کیێڤ|"
+    r"ڕووسیا|رووسیا|مۆسکۆ|چین|بەیژینگ|تایوان|ئەفغانستان|کابو[لڵ]|لیبیا|ئێتیۆپیا|ئەسیوپیا|"
+    r"کینیا|نایجیریا|کۆنگۆ|پاکستان|هیندستان|میانمار|ژاپۆن|کۆریای\s+(?:باشوو?ر|باکوو?ر)|"
+    r"فە[ڕر]ەنسا|ئەڵمانیا|بەریتانیا|ئیسپانیا|ئیتاڵیا|بەرازیل|مەکسیک|ڤەنزوێلا|تونس|جەزائیر|مەغریب|"
+    rf"{_AR_PRO}(?:صومال|مقديشو|بيدوا|سودان|خرطوم|أوكرانيا|اوكرانيا|كييف|روسيا|موسكو|"
+    rf"صين|بكين|تايوان|أفغانستان|افغانستان|كابول|ليبيا|تونس|جزائر|مغرب)){_CKB_SUF}{_AR_RB})",
     re.IGNORECASE,
 )
+
+MIDDLE_EAST_PRIORITY_PATTERN = re.compile(
+    r"(?:"
+    # ── English (strict word-boundary protected) ──
+    r"\b(?:"
+    r"kurdistan|kurdish|kurds?|krg|peshmerga|barzani|talabani|"
+    r"erbil|arbil|hewler|hawler|sulaymaniyah|sulaimaniyah|sulaimani|slemani|"
+    r"duhok|dohuk|dahuk|kirkuk|kerkuk|halabja|zakho|zaxo|chamchamal|ranya|akre|kalar|soran|bashur|"
+    r"rojava|qamishli|qamishlo|kobani|kobane|hasakah|hasakeh|afrin|sdf|ypg|ypj|"
+    r"bakur|diyarbakir|diyarbakır|amed|mardin|hakkari|sirnak|şırnak|dersim|pkk|"
+    r"rojhelat|sanandaj|mahabad|kermanshah|urmia|ilam|saqqez|piranshahr|marivan|pjak|pdki|komala|"
+    r"iraq|iraqis?|baghdad|basra|mosul|nineveh|anbar|fallujah|ramadi|najaf|karbala|tikrit|diyala|salahuddin|sinjar|shingal|pmf|hashd|al[\s\-]sudani|"
+    r"iran|iranians?|tehran|isfahan|shiraz|tabriz|mashhad|natanz|fordow|bushehr|bandar\s+abbas|kharg|qeshm|irgc|quds\s+force|khamenei|pezeshkian|araghchi|"
+    r"israel|israelis?|tel\s+aviv|jerusalem|haifa|eilat|negev|golan|idf|mossad|knesset|netanyahu|"
+    r"palestine|palestinians?|gaza|gazans?|rafah|khan\s+youn[iu]s|khan\s+yunis|west\s+bank|ramallah|jenin|nablus|hebron|tulkarm|al[\s\-]aqsa|hamas|pij|"
+    r"lebanon|lebanese|beirut|dahiy?eh|sidon|baalbek|bekaa|litani|hezbollah|hizbollah|unifil|"
+    r"syria|syrians?|damascus|aleppo|idlib|latt?akia|tartou?s|homs|hama|d[ae]raa|su?we[iy]da|palmyra|tadmur|quneitra|deir\s+ez[\s\-]?zor|raqqa|manbij|al[\s\-]tanf|"
+    r"jordan|jordanians?|amman|aqaba|zarqa|"
+    r"turkey|t[uü]rkiye|turkish|ankara|istanbul|izmir|incirlik|erdo[gğ]an|"
+    r"saudi\s+arabia|saudis?|riyadh|jeddah|mecca|medina|dhahran|dammam|aramco|"
+    r"uae|united\s+arab\s+emirates|emiratis?|emirates|abu\s+dhabi|dubai|sharjah|fujairah|"
+    r"qatar|qataris?|doha|al[\s\-]udeid|"
+    r"kuwait|kuwaitis?|bahrain|bahrainis?|manama|oman|omanis?|muscat|salalah|duqm|"
+    r"yemen|yemenis?|sana'?a|aden|hodeidah|hudaydah|marib|socotra|houthis?|ansar\s*allah|red\s+sea|bab\s+(?:al|el)[\s\-–]+mand[ae]b|gulf\s+of\s+aden|"
+    r"egypt|egyptians?|cairo|sinai|suez|sharm\s+el[\s\-]sheikh|"
+    r"persian\s+gulf|arabian\s+gulf|gulf\s+(?:states?|monarchies|region|waters|waterways|cooperation\s+council|security|council|of\s+oman)|"
+    r"strait\s+of\s+hormuz|hormuz|centcom|u\.?s\.?\s+central\s+command|middle\s+east(?:ern)?|mideast|levant(?:ine)?|isis|isil|daesh"
+    r")\b|"
+    # ── Arabic (Unicode-safe Arabic/Kurdish letter boundaries + proclitics) ──
+    rf"{_AR_LB}(?:"
+    rf"{_AR_PRO}(?:كردستان(?:ي|ية|يون|يين)?|أكراد|اكراد|كردي(?:ة|ون|ين|ات)?|بيشمركة|بشمركة|"
+    r"أربيل|اربيل|سليمانية|دهوك|كركوك|حلبجة|زاخو|قامشلي|كوباني|حسكة|عفرين|قسد|"
+    r"روجآفا|روج\s+آفا|روجافا|روژآفا|باكور|روجهلات|روژهلات|ديار\s+بكر|سنندج|مهاباد|كرمانشاه|أورمية|اورمية|بارزاني|طالباني)|"
+    rf"{_AR_AL_ONLY}كرد|(?:إقليم|اقليم)\s+كردستان|عين\s+العرب|{_AR_NOAL}آمد|"
+    rf"{_AR_PRO}(?:عراق(?:ي|ية|يون|يين|يات)?|بغداد(?:ي|ية)?|بصرة|موصل|نينوى|أنبار|انبار|فلوجة|رمادي|نجف|كربلاء|تكريت|ديالى|سنجار)|"
+    rf"{_AR_PRO}حشد\s+الشعبي|عين\s+(?:الأسد|الاسد)|"
+    rf"{_AR_PRO}(?:(?:إيران|ايران|آيران)(?:ي|ية|يون|يين|يات)?|طهران|أصفهان|اصفهان|شيراز|تبريز|مشهد|نطنز|فوردو|بوشهر|بندر\s+عباس|خامنئي|بزشكيان|عراقجي)|"
+    rf"{_AR_PRO}حرس\s+الثوري|فيلق\s+القدس|"
+    rf"{_AR_PRO}(?:(?:إسرائيل|اسرائيل)(?:ي|ية|يون|يين|يات)?|تل\s+(?:أبيب|ابيب)|قدس|حيفا|إيلات|ايلات|نقب|جولان|موساد|كنيست|نتنياهو)|"
+    rf"{_AR_PRO}(?:فلسطين(?:ي|ية|يون|يين|يات)?|غزة|رفح|خان\s*يونس|ضفة\s+الغربية|رام\s+الله|جنين|نابلس|طولكرم|أقصى|اقصى|حماس|جهاد\s+(?:الإسلامي|الاسلامي))|"
+    rf"{_AR_PRO}(?:لبنان(?:ي|ية|يون|يين|يات)?|بيروت(?:ي|ية)?|ضاحية\s+الجنوبية|صيدا|بعلبك|بقاع|ليطاني|يونيفيل)|{_AR_NOAL}حزب\s+الله|"
+    rf"{_AR_PRO}(?:سوري(?:ا|ة|ون|ين|ات)?|دمشق(?:ي|ية)?|حلب|إدلب|ادلب|لاذقية|طرطوس|حمص|حماة|درعا|سويداء|تدمر|قنيطرة|دير\s+الزور|منبج|تنف)|{_AR_AL_ONLY}رقة|"
+    rf"{_AR_PRO}(?:(?:أردن|اردن)(?:ي|ية|يون|يين|يات)?|تركيا|تركي(?:ة|ون|ين|ات)?|أتراك|اتراك|أنقرة|انقرة|إسطنبول|اسطنبول|إزمير|ازمير|إنجرليك|انجرليك|أردوغان|اردوغان)|"
+    r"(?:خليج|ميناء|مدينة)\s+العقبة|"
+    rf"{_AR_PRO}(?:سعودي(?:ة|ون|ين|ات)?|جدة|مكة|مدينة\s+المنورة|ظهران|أرامكو|ارامكو|"
+    r"(?:إمارات|امارات)(?:ي|ية|يون|يين|يات)?|شارقة|فجيرة|"
+    r"قطري(?:ة|ون|ين|ات)?|دوحة|كويت(?:ي|ية|يون|يين|يات)?|بحرين(?:ي|ية|يون|يين)?|منامة|"
+    rf"عماني(?:ة|ون|ين|ات)?|دقم)|{_AR_AL_ONLY}رياض|{_AR_NOAL}(?:أبو\s*ظبي|ابو\s*ظبي|دبي|قطر|عمان|مسقط|صلالة)|قاعدة\s+العديد|سلطنة\s+عمان|"
+    rf"{_AR_PRO}(?:يمن(?:ي|ية|يون|يين|يات)?|صنعاء|حديدة|مأرب|مارب|حوثي(?:ة|ون|ين)?|(?:أنصار|انصار)\s+الله|بحر\s+(?:الأحمر|الاحمر))|"
+    rf"{_AR_NOAL}(?:عدن|باب\s+المندب)|خليج\s+عدن|"
+    rf"{_AR_NOAL}مصر|{_AR_PRO}(?:مصري(?:ة|ون|ين|ات)?|قاهرة|سيناء|سويس|شرم\s+الشيخ)|"
+    rf"{_AR_AL_ONLY}خليج|{_AR_PRO}خليجي(?:ة|ون|ين|ات)?|خليج\s+(?:العربي|الفارسي|عمان)|"
+    rf"{_AR_NOAL}(?:مضيق\s+هرمز|هرمز|سنتكوم|داعش)|{_AR_PRO}(?:قيادة\s+المركزية\s+(?:الأمريكية|الامريكية)|شرق\s+(?:الأوسط|الاوسط))|"
+    r"شرق\s+(?:أوسط|اوسط)(?:ي|ية)?|بلاد\s+الشام"
+    rf"){_AR_RB}|"
+    # ── Sorani Kurdish (Unicode-safe Arabic/Kurdish letter boundaries + Sorani enclitics) ──
+    rf"{_AR_LB}(?:"
+    rf"(?:کورد(?:ستان)?|هەولێر|سلێمانی|دهۆک|کەرکوو?ک|هەڵەبجە|زاخۆ|چەمچەماڵ|[ڕر]انیە|قەڵادزێ|دەربەندیخان|"
+    r"پێشمەرگە|بارزانی|تاڵەبانی|[ڕر]ۆژئ?اڤا|قامیشلۆ|کۆبانێ|حەسەکە|عەفرین|هەسەدە|"
+    rf"ئامەد|دیاربەکر|سنە|مەهاباد|کرماشان|ورمێ){_CKB_SUF}|"
+    r"سۆران(?:دا|ەوە|یش)?|"
+    rf"هەرێمی\s+کوردستان{_CKB_SUF}|"
+    rf"(?:باشوو?ر|باکوو?ر|[ڕر]ۆژئاوا|[ڕر]ۆژهەڵات)ی\s+کوردستان{_CKB_SUF}|"
+    rf"کوردستانی\s+(?:باشوو?ر|باکوو?ر|[ڕر]ۆژئاوا|[ڕر]ۆژهەڵات){_CKB_SUF}|"
+    rf"(?:عێراق|بەغدا|بەس[ڕر]ە|موو?سڵ|نەینەوا|ئەنبار|فەلوو?جە|[ڕر]ومادی|نەجەف|کەربەلا|تکریت|دیالە|شنگال|شەنگال){_CKB_SUF}|"
+    rf"حەشدی\s+شەعبی{_CKB_SUF}|عەین\s+ئەلئەسەد|"
+    rf"(?:ئێران|تاران|ئەسفەهان|ئیسفەهان|شیراز|تەورێز|مەشهەد|نەتەنز|فۆردۆ|بوشەهر|بەندەر\s+عەباس|خامنەیی|پزیشکیان|عەراقچی){_CKB_SUF}|"
+    rf"سوپای\s+پاسداران{_CKB_SUF}|فەیلەقی\s+قودس|"
+    rf"(?:ئیسرائیل|تەل\s*ئەبیب|ئۆرشەلیم|قودس|حەیفا|ئیلات|نەقەب|جۆلان|مۆساد|کنێسێت|نەتەنیاهۆ|نەتەنیاهو|نەتانیاهۆ|"
+    rf"فەلەستین|غەزز?ە|[ڕر]ەفەح|خان\s+یونس|[ڕر]امەڵا|جەنین|نابلوس|ئەقسا|حەماس){_CKB_SUF}|"
+    rf"کەرتی\s+غەزز?ە{_CKB_SUF}|کەناری\s+[ڕر]ۆژئاوا{_CKB_SUF}|جیهادی\s+ئیسلامی|"
+    rf"(?:لوبنان|بەیروو?ت|بەعلەبەک|بیقاع|لیتانی|حی?زبوڵڵ?ا|یونیفیل|"
+    rf"سوو?ریا|دیمەشق|حەلەب|ئیدلی?ب|لازقیە|لادقیە|تەرتوو?س|حومس|حەما|دەرعا|سوەیدا|تەدمور|قونەیتەرە|دێرەزوو?ر|دێرەزۆر|[ڕر]ەقق?ە|مەنبج|تەنەف){_CKB_SUF}|"
+    r"زاحیەی\s+باشوو?ر|"
+    rf"(?:ئوردن|ئەردەن|عەمم?ان|عەقەبە|"
+    r"تورکیا|تورکی|ئەنقەرە|ئەستەنبوو?ڵ|ئیستەنبوو?ڵ|ئیزمیر|ئینجیرلیک|ئەردۆغان|ئەردۆگان|"
+    r"سعوو?دیە|سعوو?دی|[ڕر]یاز|جەدد?ە|مەککە|ئارامکۆ|"
+    r"ئیمارات|ئەبوو?\s*زەبی|دوبەی|شاریقە|فوجەیرە|"
+    rf"قەتەر|دەوحە|دۆحە|کوو?ەیت|کوێت|بەحرەین|بەحرێن|مەنامە|عومان|مەسقەت){_CKB_SUF}|"
+    r"بنکەی\s+عودەید|"
+    rf"(?:یەمەن|یەمان|سەنعا|عەدەن|حودەیدە|مەئریب|حوو?سی|ئەنساروڵڵ?ا|بابولمەندەب|باب\s+(?:ئەل)?مەندەب|"
+    rf"میسر|قاهیرە|سینا|سوێس|سویس|شەرمولشێخ|شەرم\s+ئەلشێخ){_CKB_SUF}|"
+    rf"دەریای\s+سوو?ر{_CKB_SUF}|کەنداوی\s+عەدەن|"
+    rf"کەنداوی\s+(?:فارس|عەرەبی|عومان){_CKB_SUF}|وڵاتانی\s+کەنداو|"
+    rf"(?:گەرووی|تەنگەبەری)\s+هورموو?ز{_CKB_SUF}|هورموو?ز{_CKB_SUF}|"
+    rf"سێنتکۆم{_CKB_SUF}|فەرماندەیی\s+ناوەندی\s+ئەمریکا|"
+    rf"[ڕر]ۆژهەڵاتی\s+ناوە[ڕر]است{_CKB_SUF}|داعش{_CKB_SUF}"
+    rf"){_AR_RB}"
+    r")",
+    re.IGNORECASE,
+)
+
+# Backwards-compatible alias used by geographic classification & external imports
+MIDDLE_EAST_GEOGRAPHY_PATTERN = MIDDLE_EAST_PRIORITY_PATTERN
+
+
+def _normalize_me_match_text(text: str) -> str:
+    """Strip Arabic diacritics/tatweel and normalize whitespace for Middle East priority matching."""
+    if not text:
+        return ""
+    stripped = _ARABIC_DIACRITICS_RE.sub("", text)
+    return re.sub(r"\s+", " ", stripped).strip()
+
+
+def _extract_me_priority_text(article: Article) -> str:
+    """
+    Extract event text for Middle East priority classification, stripping outlet brand names
+    (e.g. Kurdistan24, Rudaw, Sabereen) and agency-parenthesized datelines (`ERBIL (Reuters) - `)
+    while preserving standard Arabic/Sorani/English headline prefixes like `Gaza - ...` or `بغداد - ...`.
+    """
+    parts: list[str] = []
+    for field_name in ("original_title", "original_summary", "translated_title", "translated_summary"):
+        raw = getattr(article, field_name, "") or ""
+        if raw:
+            cleaned = _AGENCY_DATELINE_PREFIX_RE.sub("", raw, count=1)
+            cleaned = _OUTLET_BRAND_STRIP_RE.sub(" ", cleaned)
+            if cleaned.strip():
+                parts.append(cleaned)
+    ents = getattr(article, "event_entities", None) or []
+    if ents:
+        parts.append(" ".join(str(e) for e in ents if e))
+    return _normalize_me_match_text(" ".join(parts))
+
+
+def _is_non_me_foreign_headline(article: Article) -> bool:
+    """Return True when headline explicitly targets a non-Middle East foreign country/capital."""
+    raw_headline = " ".join(
+        _OUTLET_BRAND_STRIP_RE.sub(
+            " ",
+            _AGENCY_DATELINE_PREFIX_RE.sub("", getattr(article, fn, "") or "", count=1),
+        )
+        for fn in ("original_title", "translated_title")
+    )
+    norm_headline = _normalize_me_match_text(raw_headline)
+    if not norm_headline:
+        return False
+    return bool(_NON_ME_FOREIGN_HEADLINE_PATTERN.search(norm_headline))
+
+
+def is_middle_east_priority(article: Article | str) -> bool:
+    """
+    Deterministic Tier-1 Middle East & Kurdistan priority classifier.
+
+    Returns True if the article (or text string) involves Kurdistan (Bashur, Rojava, Bakur,
+    Rojhelat), Iraq, or any Middle East country/flashpoint across English, Arabic, and
+    Sorani Kurdish using Unicode-safe word-boundary regexes + explicit country/category checks.
+    Global powers (US, Russia, UN, EU, NATO) acting in or speaking about any Middle East
+    country/flashpoint naturally match True as Tier 1.
+    """
+    if isinstance(article, str):
+        norm = _normalize_me_match_text(_OUTLET_BRAND_STRIP_RE.sub(" ", article))
+        return bool(norm and MIDDLE_EAST_PRIORITY_PATTERN.search(norm))
+
+    if article is None:
+        return False
+
+    norm_text = _extract_me_priority_text(article)
+    if norm_text and MIDDLE_EAST_PRIORITY_PATTERN.search(norm_text):
+        return True
+
+    country = (getattr(article, "country", "") or "").strip().lower()
+    if country in _MIDDLE_EAST_EXPLICIT_COUNTRIES:
+        return True
+
+    cat = (getattr(article, "category", "") or "").strip().lower()
+    if cat in _MIDDLE_EAST_PRIORITY_CATEGORIES:
+        if not _is_non_me_foreign_headline(article):
+            return True
+
+    return False
 
 FOREIGN_ACTOR_IN_REGIONAL_SECURITY_PATTERN = re.compile(
     r"\b(pentagon|centcom|white\s+house|state\s+department|nato|european\s+union|\beu\b)\b",
@@ -853,7 +1033,8 @@ def classify_geographic_region(article: Article) -> str:
          (e.g., Ukraine-Russia, China-Taiwan, US domestic politics, European internal crises)
     """
     clean_text = clean_article_event_text(article)
-    has_me = bool(MIDDLE_EAST_GEOGRAPHY_PATTERN.search(clean_text))
+    norm_text = _normalize_me_match_text(clean_text)
+    has_me = bool(MIDDLE_EAST_PRIORITY_PATTERN.search(norm_text))
     has_foreign_actor = bool(FOREIGN_ACTOR_IN_REGIONAL_SECURITY_PATTERN.search(clean_text))
 
     # Critical Middle East Relevance Rule (1.4):
@@ -868,11 +1049,7 @@ def classify_geographic_region(article: Article) -> str:
         return REGION_MIDDLE_EAST
 
     country = (getattr(article, "country", "") or "").strip().lower()
-    if country in (
-        "iraq", "iran", "syria", "turkey", "israel", "palestine",
-        "lebanon", "yemen", "jordan", "saudi arabia", "uae",
-        "qatar", "kuwait", "bahrain", "oman", "egypt",
-    ):
+    if country in _MIDDLE_EAST_EXPLICIT_COUNTRIES:
         return REGION_MIDDLE_EAST
 
     return REGION_GLOBAL
@@ -977,10 +1154,15 @@ def select_top_candidates_for_gemini(
     max_candidates: int = MAX_GEMINI_CANDIDATES_PER_CYCLE,
 ) -> tuple[list[Article], list[tuple[Article, str]]]:
     """
-    Filter out locally off-topic articles BEFORE Gemini and cap the remaining pool to the
-    `max_candidates` freshest and most relevant candidates (Kurdistan & Politics/War first).
-    When the 4:4:2 Batch Pacing Engine is active across multiple source buckets, preserves
-    balanced headroom across telegram / x / search buckets before filling remaining capacity.
+    Filter out locally off-topic articles BEFORE Gemini and cap the remaining pool to
+    `max_candidates` with strict Tier-1-First queueing:
+      1. Partition eligible candidates into `tier1_middle_east` and `tier2_other`
+         via `is_middle_east_priority`.
+      2. Select ALL eligible `tier1_middle_east` candidates first (ordered by breaking,
+         video priority, Kurdistan/relevance, source priority, score, and recency, with
+         round-robin source diversity within the tier when overflowing).
+      3. Fill any remaining candidate slots strictly from `tier2_other` using the same
+         within-tier ordering.
     Returns `(selected_candidates, rejected_with_reasons)`.
     """
     if not articles:
@@ -1001,85 +1183,95 @@ def select_top_candidates_for_gemini(
             rejected.append((art, "Pre-filtered: zero Gemini candidate cap"))
         return [], rejected
 
-    def _fresh_relevance_key(art: Article) -> tuple:
+    from core.balancer import get_source_bucket, interleave_round_robin_by_source
+
+    def _tier_candidate_key(art: Article) -> tuple:
+        breaking_rank = 0 if is_strict_breaking(art) else 1
+        prio_vid_rank = 0 if is_priority_video_article(art) else 1
+        has_vid_rank = 0 if bool((getattr(art, "video_url", None) or "").strip()) else 1
         kurd_rank = 0 if is_genuine_kurdistan_event(art) else 1
         pol_rank = 0 if is_politics_or_war(art) else 1
         reg_rank = 0 if is_regional_geopolitics(art) else 1
         src_prio = get_source_priority_rank(getattr(art, "source_name", "") or "")
+        score = -float(getattr(art, "importance_score", 0.0) or 0.0)
         cred = -ArticleExtractor.get_source_credibility(art.source_name)
         ts = -_candidate_recency_ts(art)
-        return (kurd_rank, pol_rank, reg_rank, src_prio, cred, ts)
+        return (
+            breaking_rank,
+            prio_vid_rank,
+            has_vid_rank,
+            kurd_rank,
+            pol_rank,
+            reg_rank,
+            src_prio,
+            score,
+            cred,
+            ts,
+        )
 
-    ordered = sorted(kept, key=_fresh_relevance_key)
-    from core.balancer import get_source_bucket, interleave_round_robin_by_source
+    def _select_from_tier(tier_pool: list[Article], slots: int) -> list[Article]:
+        if not tier_pool or slots <= 0:
+            return []
+        ordered_tier = sorted(tier_pool, key=_tier_candidate_key)
+        if len(ordered_tier) <= slots:
+            return ordered_tier
 
-    # Interleave candidates round-robin across distinct channels so a single flooding channel
-    # cannot starve other channels before Gemini evaluation, then restore relevance order on winners.
-    rr_ordered = interleave_round_robin_by_source(ordered)
-    if (
-        len(rr_ordered) <= max_candidates
-        or not getattr(config, "ENABLE_BATCH_PACING_ENGINE", True)
-        or max_candidates < 5
-    ):
-        selected = sorted(rr_ordered[:max_candidates], key=_fresh_relevance_key)
-        selected_ids_fast = {id(a) for a in selected}
-        for overflow in ordered:
-            if id(overflow) not in selected_ids_fast:
-                rejected.append(
-                    (overflow, f"Deferred: exceeded max {max_candidates} Gemini candidates per cycle")
-                )
-        return selected, rejected
+        # Interleave candidates round-robin across distinct channels within this tier so
+        # one flooding channel cannot starve other channels before Gemini evaluation.
+        rr_tier = interleave_round_robin_by_source(ordered_tier)
+        if not getattr(config, "ENABLE_BATCH_PACING_ENGINE", True) or slots < 5:
+            return sorted(rr_tier[:slots], key=_tier_candidate_key)
 
-    # Reserve Telegram-first representation when overflowing
-    by_bucket: dict[str, list[Article]] = {"telegram": [], "search": []}
-    for art in rr_ordered:
-        b = get_source_bucket(art)
-        by_bucket.setdefault(b, []).append(art)
+        by_bucket: dict[str, list[Article]] = {"telegram": [], "search": []}
+        for art in rr_tier:
+            by_bucket.setdefault(get_source_bucket(art), []).append(art)
 
-    non_empty_buckets = sum(1 for v in by_bucket.values() if v)
-    if non_empty_buckets < 2:
-        selected = sorted(rr_ordered[:max_candidates], key=_fresh_relevance_key)
-        selected_ids_single = {id(a) for a in selected}
-        for overflow in ordered:
-            if id(overflow) not in selected_ids_single:
-                rejected.append(
-                    (overflow, f"Deferred: exceeded max {max_candidates} Gemini candidates per cycle")
-                )
-        return selected, rejected
+        if sum(1 for v in by_bucket.values() if v) < 2:
+            return sorted(rr_tier[:slots], key=_tier_candidate_key)
 
-    mix = getattr(config, "BATCH_SOURCE_MIX", {"telegram": 8, "search": 1})
-    selected: list[Article] = []
-    selected_ids: set[int] = set()
-    # Reserve Telegram candidates first (round-robin across channels, preferring video-bearing items)
-    tg_reserve = max(int(mix.get("telegram", 8)), max_candidates - max(1, int(mix.get("search", 1))))
-    for art in by_bucket.get("telegram", [])[:tg_reserve]:
-        if len(selected) >= max_candidates:
-            break
-        selected.append(art)
-        selected_ids.add(id(art))
+        mix = getattr(config, "BATCH_SOURCE_MIX", {"telegram": 8, "search": 1})
+        picked: list[Article] = []
+        picked_ids: set[int] = set()
+        tg_reserve = max(int(mix.get("telegram", 8)), slots - max(1, int(mix.get("search", 1))))
+        for art in by_bucket.get("telegram", [])[:tg_reserve]:
+            if len(picked) >= slots:
+                break
+            picked.append(art)
+            picked_ids.add(id(art))
 
-    search_reserve = max(0, int(mix.get("search", 1)))
-    for art in by_bucket.get("search", [])[:search_reserve]:
-        if len(selected) >= max_candidates:
-            break
-        selected.append(art)
-        selected_ids.add(id(art))
+        search_reserve = max(0, int(mix.get("search", 1)))
+        for art in by_bucket.get("search", [])[:search_reserve]:
+            if len(picked) >= slots:
+                break
+            picked.append(art)
+            picked_ids.add(id(art))
 
-    for art in rr_ordered:
-        if len(selected) >= max_candidates:
-            break
-        if id(art) not in selected_ids:
-            selected.append(art)
-            selected_ids.add(id(art))
+        for art in rr_tier:
+            if len(picked) >= slots:
+                break
+            if id(art) not in picked_ids:
+                picked.append(art)
+                picked_ids.add(id(art))
 
-    selected.sort(key=_fresh_relevance_key)
-    for overflow in ordered:
+        picked.sort(key=_tier_candidate_key)
+        return picked
+
+    # Strict Tier-1-First partition: ALL Middle East & Kurdistan candidates before ANY other
+    tier1_middle_east = [a for a in kept if is_middle_east_priority(a)]
+    tier2_other = [a for a in kept if not is_middle_east_priority(a)]
+
+    selected_tier1 = _select_from_tier(tier1_middle_east, max_candidates)
+    remaining_slots = max(0, max_candidates - len(selected_tier1))
+    selected_tier2 = _select_from_tier(tier2_other, remaining_slots) if remaining_slots > 0 else []
+
+    selected = selected_tier1 + selected_tier2
+    selected_ids = {id(a) for a in selected}
+    for overflow in sorted(tier1_middle_east, key=_tier_candidate_key) + sorted(tier2_other, key=_tier_candidate_key):
         if id(overflow) not in selected_ids:
             rejected.append(
                 (overflow, f"Deferred: exceeded max {max_candidates} Gemini candidates per cycle")
             )
     return selected, rejected
-
 
 # Leading or embedded agency dateline pattern (e.g. "QAMISHLI, Syria (North Press) - ", "ERBIL (Reuters) - ")
 _EMBEDDED_DATELINE_RE = re.compile(
@@ -1313,6 +1505,7 @@ def article_selection_sort_key(article: Article) -> tuple:
         of text-only candidates within the same tier/breaking band
       - Higher importance_score wins within the same sub-tier
     """
+    me_rank = 0 if is_middle_east_priority(article) else 1
     tier = classify_priority_tier(article)
     tier_order = {
         PRIORITY_TIER_1A: 0,
@@ -1326,7 +1519,7 @@ def article_selection_sort_key(article: Article) -> tuple:
     src_prio = get_source_priority_rank(getattr(article, "source_name", "") or "")
     score = -float(getattr(article, "importance_score", 0.0) or 0.0)
     pub = getattr(article, "published_at", "") or getattr(article, "publication_date", "") or ""
-    return (tier_order, breaking_rank, prio_video_rank, regional_rank, src_prio, score, pub)
+    return (me_rank, tier_order, breaking_rank, prio_video_rank, regional_rank, src_prio, score, pub)
 
 
 class ImportanceRanker:
