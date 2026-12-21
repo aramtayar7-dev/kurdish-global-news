@@ -99,5 +99,8 @@ jobs:
           TELEGRAM_MIN_HEADLINE_BODY_CHARS: '15'
           DEDUP_IN_BATCH_SIMILARITY_THRESHOLD: '0.80'
           DEDUP_HIGH_TEXT_SIMILARITY_THRESHOLD: '0.88'
+          GLOBAL_MAX_RATIO: '0.30'
+          MIDDLE_EAST_TARGET_RATIO: '0.70'
+          MAX_GLOBAL_POSTS_PER_DAY: '60'
         run: |
           python main.py --once
