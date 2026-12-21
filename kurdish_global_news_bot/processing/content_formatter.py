@@ -31,7 +31,7 @@ from storage.models import Article
 logger = logging.getLogger("processing.formatter")
 
 # Attribution qualifier for uncorroborated Tier-3 single-source claims & raw eyewitness X videos
-TIER3_ATTRIBUTION_PREFIX = "بەپێی ڕاپۆرتە سەرەتاییەکان، "
+TIER3_ATTRIBUTION_PREFIX = "⚠️ هێشتا پشتڕاست نەکراوەتەوە — بەپێی ڕاپۆرتە سەرەتاییەکان، "
 X_EYEWITNESS_ATTRIBUTION_PREFIX = "بەپێی گرتە ڤیدیۆ بڵاوکراوەکان، "
 _ATTRIBUTION_PREFIXES = (
     "بەپێی", "سەرچاوە", "میدیا", "لە ڕاپۆرتێکدا", "بەپێی ڕاپۆرتە", "بەپێی گرتە",
