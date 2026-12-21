@@ -38,7 +38,7 @@ jobs:
         run: |
           missing=()
           command -v ffmpeg >/dev/null 2>&1 || missing+=(ffmpeg)
-          ldconfig -p | grep -q 'libraqm\.so' || missing+=(libfribidi0 libharfbuzz0b libraqm0)
+          python3 -c "from PIL import features; raise SystemExit(0 if features.check('raqm') else 1)" || missing+=(libfribidi0 libharfbuzz0b libraqm0)
           if [ "${#missing[@]}" -gt 0 ]; then
             sudo apt-get update
             sudo apt-get install -y "${missing[@]}"
@@ -74,5 +74,13 @@ jobs:
           BATCH_REST_COOLDOWN_MINUTES: '0'
           BATCH_PUBLISH_INTERVAL_SECONDS: '2'
           BATCH_ALIGN_TO_MINUTE_BOUNDARY: 'false'
+          SOURCE_FETCH_TIMEOUT_SECONDS: '5'
+          MAX_CONCURRENT_SOURCES: '20'
+          ENABLE_GDELT: 'false'
+          ENABLE_DDG: 'false'
+          SEARCH_MAX_PER_CYCLE: '0'
+          MAX_GEMINI_CANDIDATES_PER_CYCLE: '10'
+          INTRA_CYCLE_POST_DELAY_SECONDS: '0'
+          MIN_MINUTES_BETWEEN_NORMAL_POSTS: '0'
         run: |
           python main.py --once
