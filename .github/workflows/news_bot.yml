@@ -86,7 +86,7 @@ jobs:
           BATCH_REST_COOLDOWN_MINUTES: '0'
           BATCH_PUBLISH_INTERVAL_SECONDS: '2'
           BATCH_ALIGN_TO_MINUTE_BOUNDARY: 'false'
-          SOURCE_FETCH_TIMEOUT_SECONDS: '5'
+          SOURCE_FETCH_TIMEOUT_SECONDS: '15'
           MAX_CONCURRENT_SOURCES: '20'
           ENABLE_GDELT: 'false'
           ENABLE_DDG: 'false'
