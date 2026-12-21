@@ -854,6 +854,7 @@ class NewsEngine:
             new_articles, max_candidates=MAX_GEMINI_CANDIDATES_PER_CYCLE
         )
         for rej_art, rej_reason in locally_rejected:
+            logger.info("[PRE-FILTER] Rejected article %s (%s): %s | %s", rej_art.id, rej_art.source_name, rej_reason, (rej_art.original_title or "")[:100])
             try:
                 await self._db.update_article_status(
                     rej_art.id,
