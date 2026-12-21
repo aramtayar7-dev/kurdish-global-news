@@ -34,27 +34,11 @@ jobs:
       - name: Install Dependencies
         run: pip install -r kurdish_global_news_bot/requirements.txt
 
-      - name: Cache System Library Packages
-        uses: actions/cache@v4
-        with:
-          path: .apt-cache
-          key: apt-raqm-ubuntu-latest-v3
       - name: Install Missing System Libraries
         run: |
-          missing=()
-          command -v ffmpeg >/dev/null 2>&1 || missing+=(ffmpeg)
-          python3 -c "from PIL import features; raise SystemExit(0 if features.check('raqm') else 1)" || missing+=(libfribidi0 libharfbuzz0b libraqm0)
-          if [ "${#missing[@]}" -gt 0 ]; then
-            mkdir -p "$GITHUB_WORKSPACE/.apt-cache"
-            if ls "$GITHUB_WORKSPACE/.apt-cache"/*.deb >/dev/null 2>&1; then
-              sudo apt-get install -y --no-install-recommends "$GITHUB_WORKSPACE/.apt-cache"/*.deb || { sudo apt-get update; sudo apt-get install -y --no-install-recommends "${missing[@]}"; }
-            else
-              sudo apt-get update
-              sudo apt-get install -y --no-install-recommends -o Dir::Cache::archives="$GITHUB_WORKSPACE/.apt-cache" "${missing[@]}"
-            fi
+          if ! python3 -c "from PIL import features; raise SystemExit(0 if features.check('raqm') else 1)"; then
+            sudo apt-get install -y --no-install-recommends libfribidi0 libharfbuzz0b libraqm0 || { sudo apt-get update; sudo apt-get install -y --no-install-recommends libfribidi0 libharfbuzz0b libraqm0; }
           fi
-          sudo rm -rf "$GITHUB_WORKSPACE/.apt-cache/lock" "$GITHUB_WORKSPACE/.apt-cache/partial"
-          sudo chown -R "$USER" "$GITHUB_WORKSPACE/.apt-cache" 2>/dev/null || true
 
       - name: Prefer IPv4 for Telegram API
         run: |
