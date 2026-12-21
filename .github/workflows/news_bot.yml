@@ -1,7 +1,7 @@
 name: Kurdish Global News Bot
 
 on:
-  workflow_dispatch: # Triggered every 5 minutes externally via cron-job.org or manually from Actions tab
+  workflow_dispatch: # Triggered every 1 minute externally via cron-job.org or manually from Actions tab
 
 concurrency:
   group: kurdish-global-news-bot
@@ -10,6 +10,7 @@ concurrency:
 jobs:
   run-news-bot:
     runs-on: ubuntu-latest
+    timeout-minutes: 4
     steps:
       - name: Checkout Repository
         uses: actions/checkout@v4
@@ -31,21 +32,29 @@ jobs:
             bot-db-
 
       - name: Install Dependencies
-        run: |
-          python -m pip install --upgrade pip
-          pip install -r kurdish_global_news_bot/requirements.txt
+        run: pip install -r kurdish_global_news_bot/requirements.txt
 
-      - name: Install RTL Text Libraries for Pillow
+      - name: Cache System Library Packages
+        uses: actions/cache@v4
+        with:
+          path: .apt-cache
+          key: apt-raqm-ubuntu-latest-v3
+      - name: Install Missing System Libraries
         run: |
-          sudo apt-get update
-          sudo apt-get install -y libfribidi0 libharfbuzz0b libraqm0
-
-      - name: Ensure FFmpeg is Available
-        run: |
-          if ! command -v ffmpeg >/dev/null 2>&1; then
-            sudo apt-get update
-            sudo apt-get install -y ffmpeg
+          missing=()
+          command -v ffmpeg >/dev/null 2>&1 || missing+=(ffmpeg)
+          python3 -c "from PIL import features; raise SystemExit(0 if features.check('raqm') else 1)" || missing+=(libfribidi0 libharfbuzz0b libraqm0)
+          if [ "${#missing[@]}" -gt 0 ]; then
+            mkdir -p "$GITHUB_WORKSPACE/.apt-cache"
+            if ls "$GITHUB_WORKSPACE/.apt-cache"/*.deb >/dev/null 2>&1; then
+              sudo apt-get install -y --no-install-recommends "$GITHUB_WORKSPACE/.apt-cache"/*.deb || { sudo apt-get update; sudo apt-get install -y --no-install-recommends "${missing[@]}"; }
+            else
+              sudo apt-get update
+              sudo apt-get install -y --no-install-recommends -o Dir::Cache::archives="$GITHUB_WORKSPACE/.apt-cache" "${missing[@]}"
+            fi
           fi
+          sudo rm -rf "$GITHUB_WORKSPACE/.apt-cache/lock" "$GITHUB_WORKSPACE/.apt-cache/partial"
+          sudo chown -R "$USER" "$GITHUB_WORKSPACE/.apt-cache" 2>/dev/null || true
 
       - name: Prefer IPv4 for Telegram API
         run: |
@@ -71,11 +80,27 @@ jobs:
           ENABLE_LOCAL_LLM: 'false'
           AUTO_PUBLISH: 'true'
           MAX_ARTICLE_AGE_MINUTES: '60'
-          BATCH_TARGET_POSTS: '8'
-          BATCH_PUBLISH_LIMIT: '8'
-          MAX_NORMAL_POSTS_PER_CYCLE: '8'
+          BATCH_TARGET_POSTS: '3'
+          BATCH_PUBLISH_LIMIT: '3'
+          MAX_NORMAL_POSTS_PER_CYCLE: '3'
           BATCH_REST_COOLDOWN_MINUTES: '0'
-          BATCH_PUBLISH_INTERVAL_SECONDS: '10'
+          BATCH_PUBLISH_INTERVAL_SECONDS: '2'
           BATCH_ALIGN_TO_MINUTE_BOUNDARY: 'false'
+          SOURCE_FETCH_TIMEOUT_SECONDS: '15'
+          MAX_CONCURRENT_SOURCES: '20'
+          ENABLE_GDELT: 'false'
+          ENABLE_DDG: 'false'
+          SEARCH_MAX_PER_CYCLE: '0'
+          MAX_GEMINI_CANDIDATES_PER_CYCLE: '10'
+          INTRA_CYCLE_POST_DELAY_SECONDS: '0'
+          MIN_MINUTES_BETWEEN_NORMAL_POSTS: '0'
+          MIN_GLOBAL_RELEVANCE_SCORE: '5'
+          TELEGRAM_MIN_ARTICLE_DETAIL_CHARS: '15'
+          TELEGRAM_MIN_HEADLINE_BODY_CHARS: '15'
+          DEDUP_IN_BATCH_SIMILARITY_THRESHOLD: '0.80'
+          DEDUP_HIGH_TEXT_SIMILARITY_THRESHOLD: '0.88'
+          GLOBAL_MAX_RATIO: '0.30'
+          MIDDLE_EAST_TARGET_RATIO: '0.70'
+          MAX_GLOBAL_POSTS_PER_DAY: '60'
         run: |
           python main.py --once
