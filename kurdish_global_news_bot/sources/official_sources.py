@@ -24,7 +24,7 @@ OFFICIAL_FEEDS: list[dict[str, object]] = [
         "name": "UN News",
         "url": "https://news.un.org/feed/subscribe/en/news/all/rss.xml",
         "category": "politics_world",
-        "enabled": False,
+        "enabled": True,
     },
     {
         "name": "WHO News",
@@ -48,7 +48,7 @@ OFFICIAL_FEEDS: list[dict[str, object]] = [
         "name": "IAEA News",
         "url": "https://www.iaea.org/feeds/topnews",
         "category": "economy_markets",
-        "enabled": False,
+        "enabled": True,
     },
 ]
 
