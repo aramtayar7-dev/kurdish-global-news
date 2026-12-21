@@ -12,6 +12,7 @@ from typing import Optional
 
 from rapidfuzz import fuzz
 
+from processing.deduplicator import has_country_mismatch_texts
 from storage.models import Article
 from storage.database import Database
 
@@ -69,8 +70,11 @@ class DuplicateDetector:
 
         # Also check fuzzy event similarity against published titles
         recent_titles = await self._db.get_recent_normalized_titles(hours=48, exclude_id=article.id, only_published=True)
+        cand_title_for_guard = article.original_title or article.normalized_title
         for _, existing_title in recent_titles:
             if not existing_title:
+                continue
+            if has_country_mismatch_texts(cand_title_for_guard, existing_title):
                 continue
             similarity = fuzz.token_sort_ratio(article.normalized_title, existing_title)
             if similarity >= EVENT_SIMILARITY_THRESHOLD:
@@ -81,9 +85,12 @@ class DuplicateDetector:
     async def _check_fuzzy_title(self, article: Article) -> tuple[bool, str]:
         """Check for fuzzy title duplicates."""
         recent_titles = await self._db.get_recent_normalized_titles(hours=48, exclude_id=article.id)
+        cand_title_for_guard = article.original_title or article.normalized_title
 
         for existing_id, existing_title in recent_titles:
             if not existing_title or (article.id is not None and existing_id == article.id):
+                continue
+            if has_country_mismatch_texts(cand_title_for_guard, existing_title):
                 continue
             similarity = fuzz.token_sort_ratio(article.normalized_title, existing_title)
             if similarity >= FUZZY_TITLE_THRESHOLD:

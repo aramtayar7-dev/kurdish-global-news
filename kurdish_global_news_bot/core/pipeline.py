@@ -1088,7 +1088,7 @@ class ArticlePipeline:
             if has_video_url or has_media_group:
                 try:
                     if getattr(article, "thread_root_message_id", None) is None:
-                        from processing.deduplicator import resolve_article_canonical_event_key
+                        from processing.deduplicator import has_country_mismatch, resolve_article_canonical_event_key
 
                         fp = article.event_fingerprint or article.compute_event_fingerprint()
                         pe = await self._db.get_published_event(fp)
@@ -1099,7 +1099,11 @@ class ArticlePipeline:
                             ckey = resolve_article_canonical_event_key(article)
                             if ckey:
                                 pe = await self._db.get_published_event_by_canonical_key(ckey)
-                        if isinstance(pe, PublishedEvent) and pe.telegram_message_id:
+                        if (
+                            isinstance(pe, PublishedEvent)
+                            and pe.telegram_message_id
+                            and not has_country_mismatch(article, pe)
+                        ):
                             article.thread_root_message_id = int(pe.telegram_message_id)
                             article.is_thread_update = True
                     if getattr(article, "is_thread_update", False) or getattr(article, "thread_root_message_id", None):

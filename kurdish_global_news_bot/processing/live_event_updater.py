@@ -44,7 +44,7 @@ from processing.content_formatter import (
     strip_leading_breaking_prefix,
     upsert_corroboration_badge,
 )
-from processing.deduplicator import resolve_article_canonical_event_key
+from processing.deduplicator import has_country_mismatch, resolve_article_canonical_event_key
 from storage.models import Article, PublishedEvent
 from storage.utils import dedupe_source_domains, parse_utc_timestamp
 
@@ -455,6 +455,13 @@ class LivePostUpdater:
                 published_event = candidate_ev
         if not isinstance(published_event, PublishedEvent) or not published_event.telegram_message_id:
             return LiveUpdateResult(False, "skipped", reason="no_matching_published_event")
+
+        if has_country_mismatch(article, published_event):
+            logger.info(
+                "[THREAD GUARD] Blocked cross-country live update/reply against published msg_id=%s",
+                published_event.telegram_message_id,
+            )
+            return LiveUpdateResult(False, "skipped", reason="country_mismatch")
 
         # Never collapse a video update into an in-place text/caption edit; anchor it as a threaded send_video reply.
         if (getattr(article, "video_url", None) or "").strip():

@@ -130,6 +130,67 @@ _BROAD_CONTEXT_TOKENS: set[str] = {
     "کۆبوونەوە", "دۆخ", "دۆخی", "ناوچە", "ناوچەکە", "ئەمنی", "جیهان", "کەناڵدا", "هەواڵی",
 }
 
+# Generic conflict, kinetic, and newsroom terms that MUST NEVER alone trigger a
+# thread reply or event match without a matching country, city, or named entity.
+_GENERIC_CONFLICT_TOKENS_RAW: tuple[str, ...] = (
+    # English generic conflict / military / breaking news terms
+    "drone", "drones", "uav", "uavs", "unmanned", "aircraft", "aerial", "vehicle", "vehicles",
+    "missile", "missiles", "ballistic", "cruise", "rocket", "rockets", "projectile", "projectiles",
+    "munition", "munitions", "air", "defense", "defenses", "defence", "defences", "airdefense",
+    "strike", "strikes", "airstrike", "airstrikes", "raid", "raids", "airraid",
+    "attack", "attacks", "counterattack", "assault", "offensive", "retaliation", "retaliatory",
+    "siren", "sirens", "alarm", "alarms", "warning", "warnings", "alert", "alerts",
+    "intercept", "intercepted", "intercepts", "interception", "interceptions",
+    "downed", "down", "shot", "shoot", "neutralized", "destroyed", "destroy", "repelled",
+    "explosion", "explosions", "blast", "blasts", "bomb", "bombs", "bombed", "bombing",
+    "bombardment", "shelling", "fire", "fired", "firing", "launch", "launched", "launches",
+    "target", "targeted", "targets", "hit", "hits", "struck", "impact", "incoming",
+    "warplane", "warplanes", "jet", "jets", "fighter", "fighters", "helicopter", "helicopters",
+    "military", "army", "forces", "troops", "soldiers", "armed", "combat", "war", "conflict",
+    "clash", "clashes", "escalation", "tension", "tensions", "hostile", "enemy", "threat", "threats",
+    "casualty", "casualties", "killed", "dead", "death", "deaths", "toll", "wounded", "injured",
+    "injuries", "victims", "damage", "damaged", "smoke", "flames",
+    "base", "bases", "airbase", "site", "sites", "facility", "facilities", "position", "positions",
+    "zone", "area", "areas", "region", "regional", "border", "sky", "skies", "airspace",
+    "sound", "sounded", "sounding", "heard", "activate", "activated", "active", "wave", "waves",
+    "barrage", "salvo", "swarm", "overnight", "dawn", "early", "morning", "night", "hours",
+    "breaking", "urgent", "update", "updates", "statement", "confirm", "confirmed", "confirms",
+    "report", "reported", "reports", "sources", "authorities", "ministry", "official", "officials",
+    "spokesperson", "command", "security", "emergency", "civil", "response", "several", "multiple",
+    "across", "amid", "following", "near", "over", "above", "during", "after", "says", "said",
+    # Sorani Kurdish generic conflict / military / breaking news terms
+    "درۆن", "درۆنێک", "درۆنێکی", "درۆنەکان", "درۆنەکانی", "درۆنی", "درۆنە", "درۆنییەوە", "درۆنییە",
+    "فڕۆکەی", "فڕۆکە", "فڕۆکەکان", "فڕۆکەکانی", "بێفڕۆکەوان", "بێفڕۆکەوانی", "بێفڕۆکەوانەکان",
+    "مووشەک", "موشەک", "مووشەکێک", "مووشەکی", "مووشەکەکان", "مووشەکەکانی", "موشەکی", "موشەکەکان",
+    "بالیستی", "بالیستیک", "کرووز", "کروز", "ڕۆکێت", "رۆکێت",
+    "هێرش", "هێرشی", "هێرشێک", "هێرشێکی", "هێرشەکان", "هێرشەکانی", "هێرشەکە", "هێرشیان",
+    "بۆردومان", "بۆردومانی", "تۆپباران", "تۆپبارانی", "پەلامار", "پەلاماری",
+    "بەرگری", "بەرگریی", "ئاسمانی", "ئاسمانیی", "ئاسمان", "ئاسماندا", "سیستەم", "سیستەمی", "سیستەمەکانی",
+    "زەنگ", "زەنگی", "ئاگادارکردنەوە", "ئاگادارکردنەوەی", "لێدرا", "لێدران", "چالاک", "چالاککرا",
+    "تەقینەوە", "تەقینەوەی", "تەقینەوەیەک", "تەقینەوەکان", "بیسترا", "بیستران", "ڕوویدا", "روویدا",
+    "تێکشکاند", "تێکشکێندرا", "تێکشکێنرا", "تێکشکێنران", "تێکشکاندنی", "خستە", "خرایە", "خرانە",
+    "خوارەوە", "پووچەڵ", "پوچەڵ", "ڕێگری", "بەرپەرچ", "بەرپەرچدانەوە",
+    "ئامانج", "ئامانجی", "ئامانجەکان", "ئاراستە", "ئاراستەی", "کرایە", "کرانە", "ئەنجام", "ئەنجامدرا",
+    "سەربازی", "سەربازیی", "سەرباز", "سەربازان", "سوپا", "سوپای", "هێز", "هێزی", "هێزەکان", "هێزەکانی",
+    "ئەمنی", "ئەمنییەکان", "بنکە", "بنکەی", "بنکەیەکی", "بنکەکان", "پێگە", "پێگەکانی", "ناوچە", "ناوچەکە",
+    "نزیک", "ژمارەیەک", "چەند", "چەندین", "شەپۆل", "شەپۆلی", "دووەم", "دەنگ", "دەنگی", "کاتدا", "کاتی",
+    "کوژراو", "کوژراون", "کوژرا", "بریندار", "برینداربوون", "قوربانی", "قوربانیان", "زیان", "زیانی",
+    "زیانێکی", "بەرزبووەوە", "گیانی", "ماددی", "پشتڕاست", "پشتڕاستی", "ڕاگەیاندراو", "بەیاننامە",
+    "بەیاننامەی", "فەرمی", "وەڵام", "وەڵامی", "وەڵامدانەوە", "بەپەلە", "نوێکردنەوە", "شەڕ", "جەنگ",
+    "گرژی", "ئاڵۆزی", "بووە", "بووەتەوە", "کرا", "کران", "کرایەوە", "دایەوە", "ڕایانگەیاند",
+    "ئاشکرایکرد", "بڵاویکردەوە", "تۆمارکرا", "تۆمارکراوە", "بەردەوام", "بەردەوامە", "کەس", "کەسێک",
+    "ئێستا", "شەوی", "بەیانی", "ڕابردوو",
+    # Arabic generic conflict / military / breaking news terms
+    "مسيرة", "مسيره", "مسيرات", "طائرة", "طائره", "طائرات", "درون", "درونز",
+    "صاروخ", "صواريخ", "باليستي", "بالستي", "قذيفة", "قذائف",
+    "دفاع", "الدفاع", "جوي", "الجوي", "دفاعات", "الدفاعات", "جوية", "الجوية", "منظومة",
+    "هجوم", "هجمات", "غارة", "غارات", "قصف", "ضربة", "ضربات", "استهداف", "استهدفت", "يستهدف", "تستهدف",
+    "صفارات", "صافرات", "إنذار", "انذار", "الإنذار", "الانذار", "دوي", "انفجار", "انفجارات", "سماع",
+    "اعتراض", "اعترض", "اعترضت", "إسقاط", "اسقاط", "أسقطت", "اسقطت", "يسقط", "تسقط", "تدمير", "تصدي", "تصدت",
+    "عسكري", "عسكرية", "جيش", "قوات", "قاعدة", "مواقع", "أهداف", "اهداف", "منشآت",
+    "قتلى", "جرحى", "مصابين", "ضحايا", "خسائر", "عاجل", "بيان", "رسمي", "وزارة", "مصدر", "مصادر", "أمني",
+)
+
 # Canonical multilingual actors, places, and event concepts for paraphrase alignment
 _CONCEPT_GROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("loc:erbil", ("erbil", "hewler", "هەولێر", "اربيل", "أربيل")),
@@ -147,6 +208,15 @@ _CONCEPT_GROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("loc:usa", ("united states", "american", "pentagon", "washington", "white house", "ئەمریکا", "واشنتن", "الأمريكي", "أمريكا", "واشنطن")),
     ("loc:russia", ("russia", "russian", "moscow", "kremlin", "رووسیا", "مۆسکۆ", "روسيا", "موسكو")),
     ("loc:ukraine", ("ukraine", "ukrainian", "kyiv", "ئۆکرانیا", "کیێڤ", "أوكرانيا", "كييف")),
+    ("loc:kuwait", ("kuwait", "kuwaiti", "کوەیت", "کوێت", "کوەیتی", "کوێتی", "الكويت", "كويت", "الكويتي", "الكويتية")),
+    ("loc:saudi", ("saudi", "saudi arabia", "riyadh", "jeddah", "سعودیە", "سعوودیە", "ڕیاز", "ریاز", "السعودية", "الرياض")),
+    ("loc:uae", ("uae", "emirates", "emirati", "dubai", "abu dhabi", "ئیمارات", "دوبەی", "ئەبوزەبی", "الإمارات", "دبي", "أبوظبي")),
+    ("loc:qatar", ("qatar", "qatari", "doha", "قەتەر", "دەوحە", "قطر", "الدوحة")),
+    ("loc:bahrain", ("bahrain", "bahraini", "manama", "بەحرەین", "مەنامە", "البحرين", "المنامة")),
+    ("loc:oman", ("oman", "omani", "muscat", "عومان", "مەسقەت", "سلطنة عمان", "مسقط")),
+    ("loc:jordan", ("jordan", "jordanian", "amman", "ئوردن", "عەممان", "الأردن", "الاردن")),
+    ("loc:egypt", ("egypt", "egyptian", "cairo", "sinai", "suez", "میسر", "قاهیرە", "سینا", "سوێس", "مصر", "القاهرة", "سيناء")),
+    ("loc:yemen", ("yemen", "yemeni", "sanaa", "aden", "یەمەن", "سەنعا", "عەدەن", "اليمن", "صنعاء", "عدن")),
     ("loc:red_sea", ("red sea", "houthi", "bab el mandeb", "البحر الأحمر", "دەریای سوور")),
     ("act:protest_rally", (
         "protest", "protests", "protester", "protesters", "rally", "rallies", "demonstration", "demonstrations", "support",
@@ -159,7 +229,14 @@ _CONCEPT_GROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
         "هێرش", "تەقینەوە", "بۆردومان", "تۆپباران", "قصف", "انفجار", "انفجارات", "ضربات", "هجوم", "استهداف", "یستهدف", "تستهدف",
     )),
     ("act:air_ops", ("airstrike", "airstrikes", "warplane", "warplanes", "aerial", "fighter jet", "غارات", "فڕۆکەی جەنگی")),
-    ("act:missile_drone", ("missile", "missiles", "ballistic", "rocket", "drone", "drones", "uav", "مووشەک", "درۆن", "صاروخ", "صواريخ", "مسيرة", "مسیره", "طائرة مسيرة", "طائرات مسيرة", "فڕۆکەی بێفڕۆکەوان")),
+    ("act:missile_drone", (
+        "missile", "missiles", "ballistic", "rocket", "rockets", "drone", "drones", "uav", "uavs",
+        "air defense", "air defenses", "air raid", "air-raid", "siren", "sirens",
+        "مووشەک", "موشەک", "درۆن", "فڕۆکەی بێفڕۆکەوان", "بەرگریی ئاسمانی", "بەرگری ئاسمانی", "بەرگرییە ئاسمانییەکان",
+        "زەنگی ئاگادارکردنەوە", "زەنگی ئاگادارکردنەوەی", "زەنگەکانی ئاگادارکردنەوە",
+        "صاروخ", "صواريخ", "مسيرة", "مسیره", "مسيرات", "طائرة مسيرة", "طائرات مسيرة",
+        "دفاع جوي", "الدفاع الجوي", "الدفاعات الجوية", "صفارات الإنذار", "صافرات الإنذار", "صفارات الانذار",
+    )),
     ("act:ceasefire", ("ceasefire", "truce", "armistice", "ئاگربەست", "وقف إطلاق النار", "هدنة")),
     ("act:summit_talks", ("summit", "talks", "negotiation", "negotiations", "treaty", "accord", "agreement", "کۆبوونەوە", "گفتوگۆ", "ڕێککەوتن", "مباحثات", "قمة", "اتفاق")),
     ("act:salary_budget", ("salary", "salaries", "payroll", "budget", "wage", "wages", "مووچە", "بودجە", "رواتب", "الموازنة", "الرواتب")),
@@ -480,6 +557,236 @@ def _extract_event_concepts(text: str) -> tuple[set[str], set[str], set[str]]:
     return places, actions, entities
 
 
+_GENERIC_CONFLICT_TOKENS: set[str] = set()
+for _gw in _GENERIC_CONFLICT_TOKENS_RAW:
+    _ngw = normalize_arabic_kurdish_text(_gw)
+    if _ngw:
+        _GENERIC_CONFLICT_TOKENS.add(_ngw)
+        _GENERIC_CONFLICT_TOKENS.add(_stem_token(_ngw))
+
+# Supranational bodies that should never count as a shared sovereign country
+_EXCLUDED_COUNTRY_GUARD_FLAGS: frozenset[str] = frozenset({"🇺🇳"})
+# Global superpowers whose incidental mention in two unrelated regional theaters
+# (e.g. Kuwait/US vs Russia/Ukraine/US) must not override disjoint local theater countries.
+_GLOBAL_SUPERPOWER_FLAGS: frozenset[str] = frozenset({"🇺🇸", "🇪🇺"})
+
+_LITERAL_FLAG_EMOJI_RE = re.compile(r"[\U0001F1E6-\U0001F1FF]{2}")
+_HTML_TAG_STRIP_RE = re.compile(r"<[^>]+>")
+_COUNTRY_GUARD_BOUNDARY_LEFT = r"(?<![A-Za-z0-9_\u0621-\u064A\u0660-\u0669\u0671-\u06D5\u06F0-\u06F9\u200C])"
+_COUNTRY_GUARD_BOUNDARY_RIGHT = r"(?![A-Za-z0-9_\u0621-\u064A\u0660-\u0669\u0671-\u06D5\u06F0-\u06F9\u200C])"
+
+# Extra Arabic/Sorani demonyms & regional spellings for strict country-guard accuracy
+_EXTRA_COUNTRY_DEMONYM_SPECS: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("🇰🇼", ("كويت", "كويتي", "كويتية", "الكويتي", "الكويتية", "الكويتيين", "کوەیتی", "کوێتی")),
+    ("🇷🇺", ("روسي", "روسية", "الروسي", "الروسية", "الروس", "ڕووسی", "رووسی", "ڕووسییەکان", "رووسییەکان", "بيلغورود", "كورسك", "belgorod", "kursk", "crimea")),
+    ("🇺🇦", ("أوكراني", "اوكراني", "أوكرانية", "اوكرانية", "الأوكراني", "الاوكراني", "الأوكرانية", "الاوكرانية", "ئۆکراینی", "ئۆکرانی", "خاركيف", "أوديسا", "kharkiv", "odesa", "odessa", "donetsk")),
+    ("🇮🇷", ("إيراني", "ايراني", "إيرانية", "ايرانية", "الإيراني", "الايراني", "الإيرانية", "الايرانية", "ئێرانی", "ئێرانییەکان")),
+    ("🇺🇸", ("أمريكي", "امريكي", "أمريكية", "امريكية", "الأمريكي", "الامريكي", "الأمريكية", "الامريكية", "ئەمریکی", "ئەمەریکی")),
+    ("🇮🇱", ("إسرائيلي", "اسرائيلي", "إسرائيلية", "اسرائيلية", "الإسرائيلي", "الاسرائيلي", "الإسرائيلية", "الاسرائيلية", "ئیسرائیلی")),
+    ("🇮🇶", ("عراقي", "عراقية", "العراقي", "العراقية", "عێراقی")),
+    ("🇸🇾", ("سوري", "سورية", "السوري", "السورية", "سووری", "سوری")),
+    ("🇱🇧", ("لبناني", "لبنانية", "اللبناني", "اللبنانية", "لوبنانی")),
+    ("🇵🇸", ("فلسطيني", "فلسطينية", "الفلسطيني", "الفلسطينية", "فەلەستینی")),
+    ("🇾🇪", ("يمني", "يمنية", "اليمني", "اليمنية", "یەمەنی")),
+    ("🇸🇦", ("سعودي", "السعودي", "سعودی", "سعوودی")),
+    ("🇦🇪", ("إماراتي", "اماراتي", "إماراتية", "الإماراتي", "الإماراتية", "ئیماراتی")),
+    ("🇶🇦", ("قطري", "قطرية", "القطري", "القطرية", "قەتەری")),
+    ("🇧🇭", ("بحريني", "بحرينية", "البحريني", "البحرينية", "بەحرەینی")),
+    ("🇴🇲", ("عماني", "عمانية", "العماني", "العمانية", "عومانی")),
+    ("🇯🇴", ("أردني", "اردني", "أردنية", "الأردني", "الأردنية", "ئوردنی")),
+    ("🇪🇬", ("مصري", "مصرية", "المصري", "المصرية", "میسری")),
+    ("🇹🇷", ("تركي", "تركية", "التركي", "التركية", "تورکی")),
+)
+
+_COMPILED_EXTRA_COUNTRY_MATCHERS: list[tuple[str, re.Pattern[str]]] = [
+    (
+        flag,
+        re.compile(
+            "|".join(
+                rf"{_COUNTRY_GUARD_BOUNDARY_LEFT}{re.escape(term)}{_COUNTRY_GUARD_BOUNDARY_RIGHT}"
+                for term in sorted(terms, key=len, reverse=True)
+            ),
+            re.IGNORECASE,
+        ),
+    )
+    for flag, terms in _EXTRA_COUNTRY_DEMONYM_SPECS
+]
+
+
+def _extract_guard_text_parts(obj: Any) -> tuple[str, str, str]:
+    """Return `(titles, summaries, event_meta)` text tuple from an Article, dict, PublishedEvent, or str."""
+    if obj is None:
+        return "", "", ""
+    if isinstance(obj, str):
+        return obj, "", ""
+    if isinstance(obj, dict):
+        titles = " ".join(
+            p for p in (obj.get("original_title") or "", obj.get("translated_title") or "") if p
+        )
+        summaries = " ".join(
+            p[:320] for p in (obj.get("original_summary") or "", obj.get("translated_summary") or "") if p
+        )
+        ev_key, ev_ents = unpack_event_metadata(
+            obj.get("named_entities", ""),
+            obj.get("event_key", ""),
+            obj.get("event_entities"),
+        )
+        meta = " ".join(
+            p for p in (ev_key.replace("_", " "), " ".join(e.replace("_", " ") for e in ev_ents)) if p
+        )
+        return titles, summaries, meta
+    if hasattr(obj, "rendered_text") and not hasattr(obj, "original_title"):
+        rendered = _HTML_TAG_STRIP_RE.sub(" ", getattr(obj, "rendered_text", "") or "")
+        ck = (getattr(obj, "canonical_event_key", "") or "").strip()
+        meta = ck[3:].replace("_", " ") if ck.startswith("ek:") else ""
+        return rendered, "", meta
+    titles = " ".join(
+        p for p in (getattr(obj, "original_title", "") or "", getattr(obj, "translated_title", "") or "") if p
+    )
+    summaries = " ".join(
+        p[:320] for p in (getattr(obj, "original_summary", "") or "", getattr(obj, "translated_summary", "") or "") if p
+    )
+    ev_key, ev_ents = unpack_event_metadata(
+        getattr(obj, "named_entities", ""),
+        getattr(obj, "event_key", ""),
+        getattr(obj, "event_entities", None),
+    )
+    meta = " ".join(
+        p for p in (ev_key.replace("_", " "), " ".join(e.replace("_", " ") for e in ev_ents)) if p
+    )
+    return titles, summaries, meta
+
+
+def extract_post_countries(obj: Any) -> set[str]:
+    """
+    Deterministically extract all detected country/region flag codes from an Article,
+    history dict, PublishedEvent, or raw text across English, Arabic, Sorani Kurdish,
+    and literal Unicode flag emojis (stripping newsroom outlet datelines first).
+    """
+    from processing.content_formatter import _FLAG_OUTLET_DATELINE_STRIP_RE, _extract_flags_from_text
+
+    titles, summaries, meta = _extract_guard_text_parts(obj)
+    raw = " ".join(p for p in (titles, summaries, meta) if p).strip()
+    if not raw:
+        return set()
+
+    countries: set[str] = set()
+    for emoji_flag in _LITERAL_FLAG_EMOJI_RE.findall(raw):
+        if emoji_flag not in _EXCLUDED_COUNTRY_GUARD_FLAGS:
+            countries.add(emoji_flag)
+
+    for kw_flag in _extract_flags_from_text(raw, max_flags=16):
+        if kw_flag not in _EXCLUDED_COUNTRY_GUARD_FLAGS:
+            countries.add(kw_flag)
+
+    dateline_clean = _FLAG_OUTLET_DATELINE_STRIP_RE.sub(" ", raw)
+    for flag, pat in _COMPILED_EXTRA_COUNTRY_MATCHERS:
+        if flag not in countries and pat.search(dateline_clean):
+            countries.add(flag)
+
+    return countries
+
+
+def has_country_mismatch(cand: Any, ref: Any) -> bool:
+    """
+    Hard country/theater guard: returns True when both posts have detected countries/flags
+    and share ZERO countries in common (or zero local theater countries in common when both
+    involve distinct regional theaters alongside a global superpower like US/EU).
+    """
+    cand_countries = extract_post_countries(cand)
+    ref_countries = extract_post_countries(ref)
+    if not cand_countries or not ref_countries:
+        return False
+    if cand_countries.isdisjoint(ref_countries):
+        return True
+    cand_theater = cand_countries - _GLOBAL_SUPERPOWER_FLAGS
+    ref_theater = ref_countries - _GLOBAL_SUPERPOWER_FLAGS
+    if cand_theater and ref_theater and cand_theater.isdisjoint(ref_theater):
+        return True
+    return False
+
+
+def has_country_mismatch_texts(text_a: str, text_b: str) -> bool:
+    """Convenience hard country mismatch check for two raw title/text strings."""
+    return has_country_mismatch(text_a, text_b)
+
+
+def _is_generic_conflict_token(tok: str) -> bool:
+    """Return True if `tok` (or its stem / Sorani-Arabic base form) is a generic conflict/news term."""
+    if not tok or tok.isdigit():
+        return True
+    if tok in _GENERIC_CONFLICT_TOKENS or tok in _STOPWORDS or tok in _SORANI_STOPWORDS or tok in _BROAD_CONTEXT_TOKENS:
+        return True
+    if _stem_token(tok) in _GENERIC_CONFLICT_TOKENS:
+        return True
+    if not tok.isascii() and len(tok) >= 4:
+        extra_forms = set(_expand_multilingual_token_forms([tok]))
+        for suf in ("ەکاندا", "ەکەدا", "یەوە", "ەوە", "یدا", "دا"):
+            if tok.endswith(suf) and len(tok) - len(suf) >= 3:
+                stem = tok[: -len(suf)]
+                extra_forms.add(stem)
+                extra_forms.update(_expand_multilingual_token_forms([stem]))
+        for form in extra_forms:
+            if form in _GENERIC_CONFLICT_TOKENS or form in _SORANI_STOPWORDS or form in _BROAD_CONTEXT_TOKENS:
+                return True
+    return False
+
+
+def _extract_concrete_anchor_tokens(text: str) -> set[str]:
+    """Extract non-generic entity/location/topic tokens suitable as event-threading anchors."""
+    if not text:
+        return set()
+    raw_tokens = _tokenize_content(text) | _tokenize_sorani(text)
+    return {tok for tok in raw_tokens if len(tok) >= 3 and not _is_generic_conflict_token(tok)}
+
+
+def check_threading_country_and_entity_guard(cand: Any, ref: Any) -> tuple[bool, str]:
+    """
+    Strict two-layer Story Threading / Event Match guard:
+      1. Hard country/region gate: NEVER match or reply when both posts have detected
+         countries/flags and share zero countries (or zero local theater countries) in common.
+      2. Generic conflict-word guard: Generic war/conflict terms alone (drone, missile,
+         air defense, strike, attack, درۆن, مووشەک, هێرش, بەرگری, etc.) are NEVER
+         sufficient without a matching country, city/location concept, or concrete named entity.
+    """
+    cand_countries = extract_post_countries(cand)
+    ref_countries = extract_post_countries(ref)
+
+    if cand_countries and ref_countries:
+        if cand_countries.isdisjoint(ref_countries):
+            return (
+                False,
+                f"country_mismatch:{','.join(sorted(cand_countries))}!={','.join(sorted(ref_countries))}",
+            )
+        cand_theater = cand_countries - _GLOBAL_SUPERPOWER_FLAGS
+        ref_theater = ref_countries - _GLOBAL_SUPERPOWER_FLAGS
+        if cand_theater and ref_theater and cand_theater.isdisjoint(ref_theater):
+            return (
+                False,
+                f"theater_country_mismatch:{','.join(sorted(cand_theater))}!={','.join(sorted(ref_theater))}",
+            )
+
+    shared_countries = cand_countries & ref_countries
+    if shared_countries:
+        return True, f"shared_country:{','.join(sorted(shared_countries))}"
+
+    cand_text = " ".join(p for p in _extract_guard_text_parts(cand) if p)
+    ref_text = " ".join(p for p in _extract_guard_text_parts(ref) if p)
+
+    cand_places, _, _ = _extract_event_concepts(cand_text)
+    ref_places, _, _ = _extract_event_concepts(ref_text)
+    shared_places = cand_places & ref_places
+    if shared_places:
+        return True, f"shared_place:{','.join(sorted(shared_places))}"
+
+    cand_anchors = _extract_concrete_anchor_tokens(cand_text)
+    ref_anchors = _extract_concrete_anchor_tokens(ref_text)
+    shared_anchors = cand_anchors & ref_anchors
+    if shared_anchors:
+        return True, f"shared_entity:{','.join(sorted(shared_anchors)[:3])}"
+
+    return False, "generic_conflict_terms_only_without_country_or_entity"
+
 # Generic-only concepts/tokens that MUST NEVER alone produce a cross-language canonical key
 _BROAD_LOCATION_CONCEPTS: frozenset[str] = frozenset({
     "loc:baghdad_iraq",
@@ -503,6 +810,9 @@ _GENERIC_EVENT_KEY_TOKENS: frozenset[str] = frozenset({
     "government", "attack", "attacks", "strike", "strikes", "president", "minister",
     "official", "officials", "news", "breaking", "update", "report", "conflict", "war",
     "security", "region", "regional", "statement", "talks", "meeting",
+    "drone", "drones", "uav", "missile", "missiles", "rocket", "rockets", "ballistic",
+    "air", "defense", "defenses", "defence", "airstrike", "airstrikes", "raid", "siren", "sirens",
+    "intercept", "intercepted", "interception", "explosion", "explosions", "alert", "warning",
 })
 
 
@@ -620,6 +930,10 @@ def _are_in_batch_duplicates(art_a: Article, art_b: Article) -> tuple[bool, str]
       - High normalized lexical similarity (`>= DEDUP_HIGH_TEXT_SIMILARITY_THRESHOLD`) with >= 1 specific token.
     Never merges two stories on a single generic word like "سەرۆک" or "president".
     """
+    guard_ok, _ = check_threading_country_and_entity_guard(art_a, art_b)
+    if not guard_ok:
+        return False, ""
+
     min_signals = int(getattr(config, "DEDUP_MIN_SPECIFIC_SIGNALS", 2))
     sim_thresh = float(getattr(config, "DEDUP_IN_BATCH_SIMILARITY_THRESHOLD", 0.68))
     high_sim_thresh = float(getattr(config, "DEDUP_HIGH_TEXT_SIMILARITY_THRESHOLD", 0.80))
@@ -863,6 +1177,9 @@ class SemanticDeduplicator:
         for item in recent_headlines:
             if article.id is not None and item.get("id") == article.id:
                 continue
+            guard_ok, _ = check_threading_country_and_entity_guard(article, item)
+            if not guard_ok:
+                continue
             ref_titles = [
                 t for t in (item.get("original_title", ""), item.get("translated_title", ""))
                 if t and t.strip()
@@ -912,6 +1229,9 @@ class SemanticDeduplicator:
         for item in recent_headlines:
             if article.id is not None and item.get("id") == article.id:
                 continue
+            guard_ok, _ = check_threading_country_and_entity_guard(article, item)
+            if not guard_ok:
+                continue
             ref_key, ref_entities_list = unpack_event_metadata(
                 item.get("named_entities", ""),
                 item.get("event_key", ""),
@@ -940,7 +1260,7 @@ class SemanticDeduplicator:
                     )
                 if cand_key_tokens and ref_key_tokens:
                     shared_k = cand_key_tokens & ref_key_tokens
-                    shared_k_specific = shared_k - _BROAD_CONTEXT_TOKENS
+                    shared_k_specific = shared_k - _BROAD_CONTEXT_TOKENS - _GENERIC_CONFLICT_TOKENS
                     k_jaccard = len(shared_k) / max(1, len(cand_key_tokens | ref_key_tokens))
                     k_contain = len(shared_k) / max(1, min(len(cand_key_tokens), len(ref_key_tokens)))
                     if (
@@ -956,7 +1276,7 @@ class SemanticDeduplicator:
 
             if cand_entity_set and ref_entity_set:
                 shared_e = cand_entity_set & ref_entity_set
-                shared_e_specific = shared_e - _BROAD_CONTEXT_TOKENS
+                shared_e_specific = shared_e - _BROAD_CONTEXT_TOKENS - _GENERIC_CONFLICT_TOKENS
                 e_jaccard = len(shared_e) / max(1, len(cand_entity_set | ref_entity_set))
                 if (len(shared_e) >= 3 or e_jaccard >= 0.55) and (
                     len(shared_e_specific) >= 1 or e_jaccard >= 0.85
@@ -998,6 +1318,9 @@ class SemanticDeduplicator:
         for item in recent_headlines:
             if article.id is not None and item.get("id") == article.id:
                 continue
+            guard_ok, _ = check_threading_country_and_entity_guard(article, item)
+            if not guard_ok:
+                continue
 
             ref_key, ref_ev_ents_list = unpack_event_metadata(
                 item.get("named_entities", ""),
@@ -1036,7 +1359,7 @@ class SemanticDeduplicator:
             shared_non_loc_tokens = {
                 tok for tok in shared_tokens
                 if not (_TOKEN_SYNONYM_MAP.get(tok, "").startswith("loc:"))
-                and tok not in _BROAD_CONTEXT_TOKENS
+                and not _is_generic_conflict_token(tok)
             }
 
             token_overlap = (
@@ -1119,13 +1442,14 @@ class SemanticDeduplicator:
 
         root_item = matched_item
         if root_msg_id is not None:
-            for item in combined_history:
-                if (
-                    item.get("telegram_message_id") == root_msg_id
-                    and item.get("thread_root_message_id") is None
-                ):
-                    root_item = item
-                    break
+            if explicit_root_msg is not None:
+                for item in combined_history:
+                    if (
+                        item.get("telegram_message_id") == root_msg_id
+                        and item.get("thread_root_message_id") is None
+                    ):
+                        root_item = item
+                        break
 
             thread_items: list[dict[str, Any]] = []
             seen_ids: set[int] = set()
@@ -1258,6 +1582,23 @@ class SemanticDeduplicator:
         matched_id = int(matched_item["id"]) if matched_item.get("id") is not None else None
         matched_title = _reference_display_title(matched_item)
 
+        guard_ok, guard_reason = check_threading_country_and_entity_guard(article, matched_item)
+        if not guard_ok:
+            logger.info(
+                "[THREAD GUARD] Blocked match between candidate and '%s' (%s)",
+                matched_title[:80],
+                guard_reason,
+            )
+            return DedupResult(
+                is_duplicate=False,
+                matched_id=None,
+                reason=f"Blocked cross-country or generic-only thread match ({guard_reason})",
+                stage="country_entity_guard",
+                matched_title=matched_title,
+                classification=OUTCOME_NEW_STORY,
+                thread_root_message_id=None,
+            )
+
         if not config.ENABLE_LIVE_EVENT_THREADING:
             return DedupResult(
                 is_duplicate=True,
@@ -1272,6 +1613,35 @@ class SemanticDeduplicator:
             matched_item, combined_history
         )
         root_title = _reference_display_title(root_item)
+
+        if root_item is not matched_item:
+            root_ok, root_guard_reason = check_threading_country_and_entity_guard(article, root_item)
+            if not root_ok:
+                logger.info(
+                    "[THREAD GUARD] Blocked reply to thread root '%s' (%s)",
+                    root_title[:80],
+                    root_guard_reason,
+                )
+                has_match_delta, _ = self._detect_material_delta(article, [matched_item])
+                if not has_match_delta:
+                    return DedupResult(
+                        is_duplicate=True,
+                        matched_id=matched_id,
+                        reason=f"Duplicate of matched item; blocked cross-country reply to root ({root_guard_reason})",
+                        stage=match_stage,
+                        matched_title=matched_title,
+                        classification=OUTCOME_DUPLICATE,
+                        thread_root_message_id=None,
+                    )
+                return DedupResult(
+                    is_duplicate=False,
+                    matched_id=None,
+                    reason=f"Blocked cross-country or generic-only thread root ({root_guard_reason})",
+                    stage="country_entity_guard",
+                    matched_title=root_title,
+                    classification=OUTCOME_NEW_STORY,
+                    thread_root_message_id=None,
+                )
 
         has_delta, delta_reason = self._detect_material_delta(article, thread_items)
 
@@ -1536,6 +1906,23 @@ class SemanticDeduplicator:
                 )
             ]
             if thread_posts:
+                root_ref = next(
+                    (
+                        p for p in thread_posts
+                        if p.get("telegram_message_id") == existing_root_msg
+                        and p.get("thread_root_message_id") is None
+                    ),
+                    thread_posts[0],
+                )
+                thread_guard_ok, thread_guard_reason = check_threading_country_and_entity_guard(article, root_ref)
+                if not thread_guard_ok:
+                    logger.info(
+                        "[THREAD GUARD] Clearing invalid pre-earmarked thread root msg_id=%s (%s)",
+                        existing_root_msg,
+                        thread_guard_reason,
+                    )
+                    thread_posts = []
+            if thread_posts:
                 cand_clean_t = strip_breaking_prefix_for_dedup(article.translated_title or "")
                 cand_clean_s = strip_breaking_prefix_for_dedup((article.translated_summary or "")[:320])
                 cand_ku_title = normalize_arabic_kurdish_text(cand_clean_t)
@@ -1624,6 +2011,9 @@ class SemanticDeduplicator:
         for item in combined_history:
             if article.id is not None and item.get("id") == article.id:
                 continue
+            guard_ok, _ = check_threading_country_and_entity_guard(article, item)
+            if not guard_ok:
+                continue
 
             ref_raw_title = strip_breaking_prefix_for_dedup((item.get("translated_title") or "").strip())
             ref_raw_sum = strip_breaking_prefix_for_dedup((item.get("translated_summary") or "").strip()[:320])
@@ -1638,7 +2028,7 @@ class SemanticDeduplicator:
 
             shared_all = cand_all_tokens & ref_all_tokens
             shared_title = cand_title_tokens & ref_title_tokens
-            shared_specific = shared_all - _BROAD_CONTEXT_TOKENS - _SORANI_STOPWORDS - _STOPWORDS
+            shared_specific = {tok for tok in shared_all if not _is_generic_conflict_token(tok)}
 
             tok_jaccard = len(shared_all) / max(1, len(cand_all_tokens | ref_all_tokens))
             tok_contain = len(shared_all) / max(1, min(len(cand_all_tokens), len(ref_all_tokens)))
@@ -1747,6 +2137,7 @@ class SemanticDeduplicator:
         return DedupResult(
             is_duplicate=False,
             reason="Distinct Sorani story",
-            stage="post_translation_sorani",
+            stage="country_entity_guard" if (is_existing_thread_candidate and existing_root_msg is not None) else "post_translation_sorani",
             classification=OUTCOME_NEW_STORY,
+            thread_root_message_id=None,
         )

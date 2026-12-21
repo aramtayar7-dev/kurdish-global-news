@@ -24,7 +24,7 @@ from typing import Optional
 import arabic_reshaper
 from arabic_reshaper.letters import LETTERS_ARABIC
 from bidi.algorithm import get_display
-from PIL import Image, ImageDraw, ImageFont, ImageOps, features
+from PIL import Image, ImageDraw, ImageFont, ImageOps, ImageStat, features
 
 from config import ASSETS_DIR, CARD_HEIGHT, CARD_WIDTH, CHANNEL_HANDLE
 from processing.content_formatter import (
@@ -88,6 +88,9 @@ CARD_SIZE_PORTRAIT: tuple[int, int] = (1080, 1350)                # 4:5  (1080x1
 CARD_ASPECT_LANDSCAPE_MIN: float = 1.15                           # aspect >= 1.15 -> landscape
 CARD_ASPECT_SQUARE_MIN: float = 0.85                              # 0.85 <= aspect < 1.15 -> square; < 0.85 -> portrait
 CARD_CROP_CENTERING: tuple[float, float] = (0.5, 0.22)            # Upper-biased vertical crop to preserve faces/heads
+BOTTOM_LUMINANCE_SAMPLE_RATIO: float = 0.35                       # Inspect bottom ~35% before drawing headline overlay
+BRIGHT_BOTTOM_LUMINANCE_THRESHOLD: float = 150.0                  # Bright/white press-release / document threshold (0..255)
+BRIGHT_SCRIM_TARGET_ALPHA: int = 240                              # ~94.1% opaque near-black behind bright text zone
 
 
 def select_card_canvas_size(width: int, height: int) -> tuple[int, int]:
@@ -391,30 +394,86 @@ class NewsCardGenerator:
         return self._create_fallback_background()
 
     @staticmethod
+    def _measure_bottom_luminance(
+        image: Image.Image,
+        bottom_ratio: float = BOTTOM_LUMINANCE_SAMPLE_RATIO,
+    ) -> float:
+        """Measure average perceptual luminance (0..255) of the bottom ~35% of `image`."""
+        w, h = image.size
+        if w <= 0 or h <= 0:
+            return 0.0
+        clamped_ratio = max(0.05, min(1.0, float(bottom_ratio)))
+        crop_top = max(0, min(h - 1, int(round(h * (1.0 - clamped_ratio)))))
+        bottom_crop = image.crop((0, crop_top, w, h)).convert("L")
+        return float(ImageStat.Stat(bottom_crop).mean[0])
+
+    @staticmethod
     def _apply_bottom_gradient(base: Image.Image) -> Image.Image:
-        """Apply smooth dark bottom gradient and subtle top vignette scaled to canvas size."""
+        """
+        Apply smooth dark bottom gradient and subtle top vignette scaled to canvas size.
+        When the bottom ~35% of the source image is bright (luminance > 150, e.g. white
+        official press-release statements or document screenshots), draw a much stronger
+        opaque dark gradient scrim (~94% opaque near-black across the headline & pill zone)
+        so white Sorani text and pills never clash with underlying bright graphics/text.
+        """
         w, h = base.size
         gradient = Image.new("RGBA", (w, h), (0, 0, 0, 0))
         draw = ImageDraw.Draw(gradient)
 
-        # Keep upper portrait/square subject region bright while giving bottom text strong contrast
-        if h >= 1200:
-            start_ratio = 0.52
-        elif h >= 950:
-            start_ratio = 0.50
+        bottom_luminance = NewsCardGenerator._measure_bottom_luminance(base)
+        is_bright_bottom = bottom_luminance > BRIGHT_BOTTOM_LUMINANCE_THRESHOLD
+
+        if is_bright_bottom:
+            # High-contrast opaque scrim for bright/white document images:
+            # Smoothly feather in above the pill/headline zone, reaching ~94% opaque near-black
+            # (alpha=240..246) across the entire bottom ~35% headline region.
+            if h >= 1200:
+                ramp_start_ratio = 0.42
+                solid_start_ratio = 0.64
+            elif h >= 950:
+                ramp_start_ratio = 0.38
+                solid_start_ratio = 0.63
+            else:
+                ramp_start_ratio = 0.32
+                solid_start_ratio = 0.62
+
+            ramp_start_y = int(h * ramp_start_ratio)
+            solid_start_y = max(ramp_start_y + 1, int(h * solid_start_ratio))
+            ramp_span = max(1, solid_start_y - ramp_start_y)
+            tail_span = max(1, h - solid_start_y)
+            target_alpha = BRIGHT_SCRIM_TARGET_ALPHA  # 240 (~94.1% opaque)
+            peak_alpha = min(250, target_alpha + 6)   # 246 (~96.5% opaque at bottom edge)
+
+            for y in range(ramp_start_y, solid_start_y):
+                t = (y - ramp_start_y) / float(ramp_span)
+                smooth_t = t * t * (3.0 - 2.0 * t)
+                alpha = int(round(target_alpha * smooth_t))
+                draw.line([(0, y), (w, y)], fill=(6, 9, 16, alpha))
+
+            for y in range(solid_start_y, h):
+                t = (y - solid_start_y) / float(tail_span)
+                alpha = int(round(target_alpha + (peak_alpha - target_alpha) * t))
+                draw.line([(0, y), (w, y)], fill=(6, 9, 16, alpha))
         else:
-            start_ratio = 0.45
-        start_y = int(h * start_ratio)
-        span = h - start_y
-        for y in range(start_y, h):
-            progress = (y - start_y) / max(span, 1)
-            alpha = int(242 * (progress ** 1.25))
-            draw.line([(0, y), (w, y)], fill=(8, 12, 22, alpha))
+            # Keep upper portrait/square subject region bright while giving bottom text strong contrast
+            if h >= 1200:
+                start_ratio = 0.52
+            elif h >= 950:
+                start_ratio = 0.50
+            else:
+                start_ratio = 0.45
+            start_y = int(h * start_ratio)
+            span = h - start_y
+            for y in range(start_y, h):
+                progress = (y - start_y) / max(span, 1)
+                alpha = int(242 * (progress ** 1.25))
+                draw.line([(0, y), (w, y)], fill=(8, 12, 22, alpha))
 
         # Top subtle vignette so top-right KGN logo/badge and top-left flag stay readable
         top_vig_h = 120 if h == CARD_HEIGHT else max(110, round(h * 0.14))
+        top_vig_peak = 140 if is_bright_bottom else 110
         for y in range(0, top_vig_h):
-            alpha = int(110 * (1.0 - (y / float(top_vig_h))))
+            alpha = int(top_vig_peak * (1.0 - (y / float(top_vig_h))))
             draw.line([(0, y), (w, y)], fill=(8, 12, 22, alpha))
 
         # Crisp crimson top border accent

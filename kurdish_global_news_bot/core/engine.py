@@ -992,6 +992,9 @@ class NewsEngine:
             if q_dup.classification == OUTCOME_THREAD_UPDATE and q_dup.thread_root_message_id is not None:
                 q_art.thread_root_message_id = int(q_dup.thread_root_message_id)
                 q_art.is_thread_update = True
+            elif q_dup.stage == "country_entity_guard":
+                q_art.thread_root_message_id = None
+                q_art.is_thread_update = False
 
             ref = self._build_queue_dedup_ref(q_art)
             queued_refs.append(ref)
