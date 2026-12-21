@@ -1,7 +1,7 @@
 name: Kurdish Global News Bot
 
 on:
-  workflow_dispatch: # Triggered every 5 minutes externally via cron-job.org or manually from Actions tab
+  workflow_dispatch: # Triggered every 1 minute externally via cron-job.org or manually from Actions tab
 
 concurrency:
   group: kurdish-global-news-bot
@@ -10,6 +10,7 @@ concurrency:
 jobs:
   run-news-bot:
     runs-on: ubuntu-latest
+    timeout-minutes: 4
     steps:
       - name: Checkout Repository
         uses: actions/checkout@v4
@@ -31,20 +32,16 @@ jobs:
             bot-db-
 
       - name: Install Dependencies
-        run: |
-          python -m pip install --upgrade pip
-          pip install -r kurdish_global_news_bot/requirements.txt
+        run: pip install -r kurdish_global_news_bot/requirements.txt
 
-      - name: Install RTL Text Libraries for Pillow
+      - name: Install Missing System Libraries
         run: |
-          sudo apt-get update
-          sudo apt-get install -y libfribidi0 libharfbuzz0b libraqm0
-
-      - name: Ensure FFmpeg is Available
-        run: |
-          if ! command -v ffmpeg >/dev/null 2>&1; then
+          missing=()
+          command -v ffmpeg >/dev/null 2>&1 || missing+=(ffmpeg)
+          ldconfig -p | grep -q 'libraqm\.so' || missing+=(libfribidi0 libharfbuzz0b libraqm0)
+          if [ "${#missing[@]}" -gt 0 ]; then
             sudo apt-get update
-            sudo apt-get install -y ffmpeg
+            sudo apt-get install -y "${missing[@]}"
           fi
 
       - name: Prefer IPv4 for Telegram API
@@ -71,11 +68,11 @@ jobs:
           ENABLE_LOCAL_LLM: 'false'
           AUTO_PUBLISH: 'true'
           MAX_ARTICLE_AGE_MINUTES: '60'
-          BATCH_TARGET_POSTS: '8'
-          BATCH_PUBLISH_LIMIT: '8'
-          MAX_NORMAL_POSTS_PER_CYCLE: '8'
+          BATCH_TARGET_POSTS: '3'
+          BATCH_PUBLISH_LIMIT: '3'
+          MAX_NORMAL_POSTS_PER_CYCLE: '3'
           BATCH_REST_COOLDOWN_MINUTES: '0'
-          BATCH_PUBLISH_INTERVAL_SECONDS: '10'
+          BATCH_PUBLISH_INTERVAL_SECONDS: '2'
           BATCH_ALIGN_TO_MINUTE_BOUNDARY: 'false'
         run: |
           python main.py --once
