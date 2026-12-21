@@ -38,7 +38,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/apt-cache
-          key: apt-raqm-ubuntu-latest-v1
+          key: apt-raqm-ubuntu-latest-v2
       - name: Install Missing System Libraries
         run: |
           missing=()
@@ -53,6 +53,8 @@ jobs:
               sudo apt-get install -y --no-install-recommends -o Dir::Cache::archives="$HOME/apt-cache" "${missing[@]}"
             fi
           fi
+          sudo rm -rf "$HOME/apt-cache/lock" "$HOME/apt-cache/partial"
+          sudo chown -R "$USER" "$HOME/apt-cache" 2>/dev/null || true
 
       - name: Prefer IPv4 for Telegram API
         run: |
