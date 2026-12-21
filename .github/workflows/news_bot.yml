@@ -87,5 +87,6 @@ jobs:
           MIDDLE_EAST_TARGET_RATIO: '0.70'
           MAX_GLOBAL_POSTS_PER_DAY: '60'
           TELEGRAM_EXTRA_CHANNELS: 'almayadeen,almanarnews,PressTV,farsna,AlHadath,BaghdadToday,QudsNen,YemenPressAgency,Mehrnews,KhabarFouri,mtvlebanonnews,IRNA_1313'
+          ENABLE_SMART_BACKGROUNDS: 'false'
         run: |
           python main.py --once
