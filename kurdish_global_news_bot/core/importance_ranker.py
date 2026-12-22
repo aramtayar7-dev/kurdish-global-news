@@ -996,6 +996,55 @@ def normalize_article_text(article: Article) -> str:
     return clean_article_event_text(article)
 
 
+# Military / intelligence / drone / missile / cyber-warfare / sanctions / armed-forces
+# override so defense & geopolitical stories mentioning tech companies or chips (e.g., Nvidia)
+# are NEVER rejected as consumer tech fluff (`banned_technology`).
+_TECH_OVERRIDE_AR_PRO = r"(?:[وف]?[بلك]?(?:ال|لل)?)"
+_TECH_OVERRIDE_CKB_SUF = r"(?:یی?ەکان[ی]?|یی?|یە|یان|دا|ەوە|وە|ەکە|ەکانی?|ەکان|ان|ی)?"
+MILITARY_INTEL_TECH_OVERRIDE_PATTERN = re.compile(
+    rf"(?:"
+    # English
+    r"\b(?:drones?|uavs?|missiles?|rockets?|warheads?|military|armed\s+forces?|army|navy|"
+    r"air\s+force|troops?|soldiers?|intelligence|espionage|cia|mossad|irgc|pentagon|"
+    r"defense|defence|weapons?|munitions?|warfare|cyber[\s\-]?warfare|cyber[\s\-]?weapons?|"
+    r"state[\s\-]?sponsored|sanctions?|embargoe?s?|export\s+controls?|"
+    r"attacks?|attacked|attacking|strikes?|struck|airstrikes?)\b|"
+    # Arabic (with attached proclitics like بـ/وـ/فـ/لـ/الـ -> بمسيرات, والمسيرات, القوات)
+    rf"(?<![\u0621-\u064A\u066E-\u06D5]){_TECH_OVERRIDE_AR_PRO}"
+    r"(?:مسيّ?ر(?:ة|ات|تين|تان)?|طائر(?:ة|ات)\s+مسيّ?رة|درون(?:ز)?|صاروخ|صواريخ|باليستي(?:ة)?|"
+    r"قوات|قوة|جيش|عسكري(?:ة|ون|ين)?|استخبارات(?:ي|ية)?|مخابرات(?:ي|ية)?|تجسس|جاسوس(?:ية)?|"
+    r"هجوم|هجمات|هاجم(?:ت|وا)?|يهاجم|تهاجم|استهدف(?:ت)?|قصف|غار(?:ة|ات)|ضرب(?:ة|ات)|"
+    r"عقوبات|حظر|حرس\s+ثوري|حرس\s+الثوري|بنتاغون|دفاع|حرب\s+سيبرانية|سلاح|أسلح(?:ة)?|اسلح(?:ة)?)"
+    r"(?![\u0621-\u064A\u066E-\u06D5])|"
+    # Sorani Kurdish (with common suffixes)
+    rf"(?<![\u0621-\u064A\u066E-\u06D5])"
+    rf"(?:درۆن|مووشەک|موشەک|هێرش|بۆردومان|تۆپباران|سوپا|هێز|سەرباز(?:ی|یی)?|"
+    rf"هەواڵگر(?:ی|یی)?|ئیتلاعات|سزا(?:کان)?|گەمارۆ|چەک|بەرگر(?:ی|یی)?|شەڕ|"
+    rf"سوپای\s+پاسداران|جەنگی\s+سایبەری|شەڕی\s+سایبەری){_TECH_OVERRIDE_CKB_SUF}"
+    r"(?![\u0621-\u064A\u066E-\u06D5])|"
+    # Persian
+    r"(?<![\u0621-\u064A\u066E-\u06D5])"
+    r"(?:پهپاد(?:های|ها)?|موشک(?:‌های|ها)?|نیروهای|ارتش|نظامی|اطلاعات(?:ی)?|"
+    r"حمل(?:ه|ات)|تحریم(?:‌ها|ها)?|سپاه(?:\s+پاسداران)?|سلاح|جنگ\s+سایبری)"
+    r"(?![\u0621-\u064A\u066E-\u06D5])"
+    r")",
+    re.IGNORECASE,
+)
+
+
+def detect_military_intel_tech_override(clean_text: str) -> tuple[bool, str]:
+    """
+    Return `(True, matched_keyword)` when a text contains military, intelligence, drone,
+    missile, cyber-warfare, sanctions, or armed-forces terms that override `banned_technology`.
+    """
+    if not clean_text:
+        return False, ""
+    m = MILITARY_INTEL_TECH_OVERRIDE_PATTERN.search(clean_text)
+    if m:
+        return True, m.group(0).strip()
+    return False, ""
+
+
 def detect_hard_banned_domain(clean_text: str, article: Optional[Article] = None) -> Optional[str]:
     """Detect if content belongs to hard-banned economy, technology, cyber, or disabled categories."""
     if article is not None:
@@ -1128,6 +1177,15 @@ def is_strictly_military_or_political(article: Article) -> tuple[bool, str]:
     if banned_domain:
         if is_mil:
             return True, f"substantive_military: {mil_reason} (military conflict involving {banned_domain})"
+        has_mil_intel, override_kw = detect_military_intel_tech_override(clean_text)
+        if has_mil_intel and (
+            banned_domain == "technology"
+            or (
+                banned_domain == "economy"
+                and not HARD_BANNED_ECONOMY_PATTERN.search(clean_text)
+            )
+        ):
+            return True, f"military_intel_override: {override_kw} (bypassed banned_{banned_domain})"
         return False, f"banned_{banned_domain}"
 
     # 6. Verify genuine Southern Kurdistan political/military/security event

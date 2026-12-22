@@ -384,6 +384,48 @@ class TestBannedTechnologySubstringLeakAndHolidays:
         assert tech_art.category == "ai_tech"
         assert check_pre_filter_off_topic(tech_art) == "banned_technology"
 
+    def test_nvidia_chips_in_iranian_drones_not_rejected_as_banned_technology(self):
+        """Military/intelligence/drone/sanctions override prevents defense stories mentioning chips/Nvidia from being rejected."""
+        ar_raw = RawArticle(
+            url="https://t.me/AjaNews/99881",
+            title="العثور على شرائح إنفيديا بمسيرات إيرانية هاجمت قوات أميركية بالشرق الأوسط",
+            summary="كشفت مصادر استخباراتية عن العثور على شرائح إلكترونية أمريكية في مسيرات إيرانية.",
+            source_name="Al Jazeera",
+            category="ai_tech",
+        )
+        ar_art = ArticleExtractor().extract(ar_raw)
+        assert check_pre_filter_off_topic(ar_art) is None
+        is_ok, reason = is_strictly_military_or_political(ar_art)
+        assert is_ok is True
+        assert not reason.startswith("banned_")
+        assert "military_intel_override" in reason or "substantive_military" in reason
+
+        # Also bypass when extractor/source tags Nvidia story as `economy_markets` without financial fluff
+        ar_art_econ = _make_article(
+            title="العثور على شرائح إنفيديا بمسيرات إيرانية هاجمت قوات أميركية بالشرق الأوسط",
+            url="https://t.me/AjaNews/99882",
+            summary="تقرير يكشف استخدام شرائح إنفيديا في مسيرات هاجمت قوات أميركية.",
+            category="economy_markets",
+        )
+        assert check_pre_filter_off_topic(ar_art_econ) is None
+
+        # English & Sorani variants
+        en_art = _make_article(
+            title="U.S. Chips Powered Iranian Drones",
+            url="https://reuters.com/world/us-chips-iran-drones",
+            summary="Intelligence investigators found sanctioned semiconductor chips inside Iranian drones.",
+            category="ai_tech",
+        )
+        assert check_pre_filter_off_topic(en_art) is None
+
+        ckb_art = _make_article(
+            title="دۆزینەوەی چیپی تەکنەلۆژیا لەناو درۆنە هێرشبەرەکاندا",
+            url="https://rudaw.net/sorani/world/chip-drone",
+            summary="دەزگای هەواڵگری دۆزینەوەی چیپی لەناو درۆنەکاندا پشتڕاست کردەوە.",
+            category="ai_tech",
+        )
+        assert check_pre_filter_off_topic(ckb_art) is None
+
     def test_iraq_krg_official_holiday_prompt_and_prefilter(self):
         for prompt in (GLOBAL_RELEVANCE_SYSTEM_PROMPT, BATCH_RELEVANCE_SYSTEM_PROMPT):
             assert "پشووی فەرمی" in prompt
