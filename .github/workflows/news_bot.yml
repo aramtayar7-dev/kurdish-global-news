@@ -2,6 +2,8 @@ name: Kurdish Global News Bot
 
 on:
   workflow_dispatch: # Triggered every 1 minute externally via cron-job.org or manually from Actions tab
+  schedule:
+    - cron: '*/2 * * * *'
 
 concurrency:
   group: kurdish-global-news-bot
