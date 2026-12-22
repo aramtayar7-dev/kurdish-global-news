@@ -11,7 +11,6 @@ concurrency:
 
 jobs:
   run-news-bot:
-    if: ${{ endsWith(format('{0}', github.run_number), '0') || endsWith(format('{0}', github.run_number), '2') || endsWith(format('{0}', github.run_number), '4') || endsWith(format('{0}', github.run_number), '6') || endsWith(format('{0}', github.run_number), '8') }}
     runs-on: ubuntu-latest
     timeout-minutes: 4
     steps:
@@ -59,9 +58,9 @@ jobs:
           ADMIN_CHAT_ID: ${{ secrets.ADMIN_CHAT_ID }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
-          LLM_TRANSLATOR_ENABLED: ${{ vars.LLM_TRANSLATOR_ENABLED || 'false' }}
+          LLM_TRANSLATOR_ENABLED: ${{ vars.LLM_TRANSLATOR_ENABLED || 'true' }}
           LLM_API_KEY: ${{ secrets.LLM_API_KEY }}
-          LLM_MODEL: ${{ vars.LLM_MODEL || 'gemini-3.8-flash' }}
+          LLM_MODEL: ${{ vars.LLM_MODEL || 'gemini-3.5-flash-lite' }}
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_KEY: ${{ secrets.SUPABASE_KEY }}
           ENABLE_LOCAL_LLM: 'false'
