@@ -9,6 +9,7 @@ concurrency:
 
 jobs:
   run-news-bot:
+    if: ${{ github.run_number % 2 == 0 }}
     runs-on: ubuntu-latest
     timeout-minutes: 4
     steps:
