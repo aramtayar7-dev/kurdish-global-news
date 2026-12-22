@@ -55,7 +55,12 @@ class DuplicateDetector:
 
         # Layer 2: Content hash match (excluding itself)
         if article.content_hash:
-            recent_hashes = await self._cached(('hashes',48), lambda: self._db.get_recent_content_hashes(hours=48))
+            # Exclude self: candidates are inserted into the DB before dedup,
+            # so without exclude_id every article matches its own hash.
+            recent_hashes = await self._cached(
+                ('hashes', 48, article.id),
+                lambda: self._db.get_recent_content_hashes(hours=48, exclude_id=article.id),
+            )
             if article.content_hash in recent_hashes:
                 return True, f"Content hash match: {article.content_hash[:16]}"
 
@@ -97,7 +102,7 @@ class DuplicateDetector:
 
     async def _check_fuzzy_title(self, article: Article) -> tuple[bool, str]:
         """Check for fuzzy title duplicates."""
-        recent_titles = await self._cached(('titles',48,False), lambda: self._db.get_recent_normalized_titles(hours=48))
+        recent_titles = await self._cached(('titles',48,True), lambda: self._db.get_recent_normalized_titles(hours=48, only_published=True))
         cand_title_for_guard = article.original_title or article.normalized_title
 
         for existing_id, existing_title in recent_titles:
