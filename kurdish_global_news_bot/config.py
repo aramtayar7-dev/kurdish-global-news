@@ -404,7 +404,9 @@ RETENTION_PRUNE_INTERVAL_HOURS: float = max(
 # Article Filtering & Recency
 # ═══════════════════════════════════════════════════
 MAX_ARTICLE_AGE_HOURS: float = float(os.getenv("MAX_ARTICLE_AGE_HOURS", "3.0"))
-MAX_ARTICLE_AGE_MINUTES: int = _int(os.getenv("MAX_ARTICLE_AGE_MINUTES"), 30)
+# Hard cap 15 (user rule): never publish news older than 15 minutes,
+# even if a stale workflow env still sets a larger value.
+MAX_ARTICLE_AGE_MINUTES: int = min(15, _int(os.getenv("MAX_ARTICLE_AGE_MINUTES"), 15))
 MIN_ARTICLE_DETAIL_CHARS: int = max(55, _int(os.getenv("MIN_ARTICLE_DETAIL_CHARS"), 160))
 TELEGRAM_MIN_ARTICLE_DETAIL_CHARS: int = max(15, _int(os.getenv("TELEGRAM_MIN_ARTICLE_DETAIL_CHARS"), 55))
 TELEGRAM_VIDEO_MIN_DETAIL_CHARS: int = max(20, _int(os.getenv("TELEGRAM_VIDEO_MIN_DETAIL_CHARS"), 30))

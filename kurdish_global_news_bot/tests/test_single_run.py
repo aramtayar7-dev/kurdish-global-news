@@ -125,4 +125,4 @@ def test_github_actions_workflow_configuration():
     assert "GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}" in content
     assert "ENABLE_LOCAL_LLM: 'false'" in content
     assert "AUTO_PUBLISH: 'true'" in content
-    assert "MAX_ARTICLE_AGE_MINUTES: '60'" in content
+    assert "MAX_ARTICLE_AGE_MINUTES: '15'" in content
