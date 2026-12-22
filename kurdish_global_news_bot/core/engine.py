@@ -1125,6 +1125,7 @@ class NewsEngine:
              record BATCH_COOLDOWN in `system_logs`, and sleep 15m in continuous loop mode
         """
         assert isinstance(self._pipeline, ArticlePipeline)
+        _t0 = time.monotonic()
         counts = {"published": 0, "queued": 0, "expired": 0, "rejected": 0}
         target_posts = int(getattr(config, "BATCH_TARGET_POSTS", 8))
         source_mix = dict(
@@ -1180,6 +1181,7 @@ class NewsEngine:
                         clean_eligible_new, wm_rej = await self._precheck_and_brand_videos(eligible_new)
                         counts["rejected"] += wm_rej
 
+        logger.info("[TIMING] queue-validate+discover+evaluate: %.1fs", time.monotonic() - _t0)
         candidate_pool = valid_queued + clean_eligible_new
         if not candidate_pool:
             return counts
@@ -1232,197 +1234,116 @@ class NewsEngine:
         substitute_pool = list(plan.deferred)
 
         try:
-            # 4. Prepare (Gemini Sorani translation) selected batch UP FRONT
-            for art in plan.selected:
+            # 4+5. Interleaved prepare+publish: prepare ONE article and publish
+            # it immediately, then move to the next. Preparing the whole batch
+            # up front (scrape + Gemini translation each) meant the 170s cycle
+            # deadline could hit before ANY post landed. Now at least the
+            # first prepared article publishes even if later ones run long.
+            per_source_cap = int(getattr(config, "MAX_POSTS_PER_SOURCE_PER_CYCLE", 2))
+            batch_source_counts: dict[str, int] = {}
+            interval_sec = float(getattr(config, "BATCH_PUBLISH_INTERVAL_SECONDS", 60.0))
+            align_minute = bool(getattr(config, "BATCH_ALIGN_TO_MINUTE_BOUNDARY", True))
+            prev_post_dt: Optional[datetime] = None
+            selected_ids = {a.id for a in plan.selected if a.id is not None}
+            tier1_subs = [a for a in substitute_pool if is_middle_east_priority(a)]
+            tier2_subs = [a for a in substitute_pool if not is_middle_east_priority(a)]
+            candidates = sort_batch_with_breaking_fast_lane(list(plan.selected)) + tier1_subs + tier2_subs
+            substitute_pool = []
+            tried_ids: set[int] = set()
+
+            for art in candidates:
+                if counts["published"] >= target_posts:
+                    substitute_pool.append(art)
+                    continue
+                if art.id is not None:
+                    if art.id in tried_ids:
+                        continue
+                    tried_ids.add(art.id)
+                is_substitute = art.id not in selected_ids
+                src_key = get_article_source_key(art)
+                if (
+                    is_substitute and per_source_cap > 0 and src_key != "unknown"
+                    and batch_source_counts.get(src_key, 0) >= per_source_cap
+                ):
+                    substitute_pool.append(art)
+                    continue
                 art_reg = getattr(art, "region", None) or classify_geographic_region(art)
                 art.region = art_reg
                 if art_reg == "global":
+                    if is_substitute and not can_admit_global_post(
+                        published_global_24h=global_posts_24h,
+                        total_published_24h=total_posts_last_24h,
+                        active_reservations=active_reservations_count,
+                        batch_global_selected=sum(
+                            1 for a in prepared_batch
+                            if (getattr(a, "region", "") or classify_geographic_region(a)) == "global"
+                        ),
+                    ):
+                        continue
                     reserved = await self._reserve_global_article_slot(
-                        art,
-                        owner_token=owner_token,
-                        batch_id=batch_id,
+                        art, owner_token=owner_token, batch_id=batch_id,
                         total_published_24h=total_posts_last_24h,
                     )
                     if not reserved:
                         logger.info("[BATCH PACING] Dropping global article %s: authoritative reservation denied", art.id)
                         counts["rejected"] += 1
                         continue
-                if art.status == ArticleStatus.QUEUED and is_valid_kurdish_sorani(art.translated_title or ""):
-                    prepared_batch.append(art)
-                    continue
-                try:
-                    if await self._pipeline.prepare_article_for_publishing(art):
+                # Prepare just this one article
+                if not (art.status == ArticleStatus.QUEUED and is_valid_kurdish_sorani(art.translated_title or "")):
+                    try:
+                        if not await self._pipeline.prepare_article_for_publishing(art):
+                            counts["rejected"] += 1
+                            if art_reg == "global":
+                                await self._release_global_article_slot(art, reason="batch_prepare_rejected")
+                            continue
                         art.is_breaking = is_strict_breaking(art)
-                        prepared_batch.append(art)
-                    else:
-                        counts["rejected"] += 1
+                    except Exception as exc:
+                        logger.error("Batch prepare error for article %s: %s", art.id, str(exc)[:200])
                         if art_reg == "global":
-                            await self._release_global_article_slot(art, reason="batch_prepare_rejected")
-                except Exception as exc:
-                    logger.error("Batch prepare error for article %s: %s", art.id, str(exc)[:200])
+                            await self._release_global_article_slot(art, reason="batch_prepare_exception")
+                        continue
+                prepared_batch.append(art)
+                if src_key != "unknown":
+                    batch_source_counts[src_key] = batch_source_counts.get(src_key, 0) + 1
+
+                if not config.AUTO_PUBLISH:
                     if art_reg == "global":
-                        await self._release_global_article_slot(art, reason="batch_prepare_exception")
-
-            # Substitute any translation failures from clean overflow up to target_posts
-            # (enforcing MAX_POSTS_PER_SOURCE_PER_CYCLE first, relaxing only if no other channel can fill,
-            # plus global cap & 90/10 ratio!)
-            per_source_cap = int(getattr(config, "MAX_POSTS_PER_SOURCE_PER_CYCLE", 2))
-            batch_source_counts: dict[str, int] = {}
-            for prep_art in prepared_batch:
-                s_key = get_article_source_key(prep_art)
-                if s_key != "unknown":
-                    batch_source_counts[s_key] = batch_source_counts.get(s_key, 0) + 1
-
-            used_sub_ids: set[int] = set()
-            tier1_subs = [a for a in substitute_pool if is_middle_east_priority(a)]
-            tier2_subs = [a for a in substitute_pool if not is_middle_east_priority(a)]
-            remaining_subs: list[Article] = []
-
-            for tier_pool in (tier1_subs, tier2_subs):
-                pool_q = list(tier_pool)
-                for relax_source_cap in (False, True):
-                    if len(prepared_batch) >= target_posts or not pool_q:
-                        break
-                    skipped_for_source_cap: list[Article] = []
-                    while len(prepared_batch) < target_posts and pool_q:
-                        sub = pool_q.pop(0)
-                        if sub.id is not None and sub.id in used_sub_ids:
-                            continue
-                        sub_src = get_article_source_key(sub)
-                        if (
-                            not relax_source_cap
-                            and per_source_cap > 0
-                            and sub_src != "unknown"
-                            and batch_source_counts.get(sub_src, 0) >= per_source_cap
-                        ):
-                            skipped_for_source_cap.append(sub)
-                            continue
-                        sub_reg = getattr(sub, "region", None) or classify_geographic_region(sub)
-                        sub.region = sub_reg
-                        curr_g = sum(
-                            1 for a in prepared_batch
-                            if (getattr(a, "region", "") or classify_geographic_region(a)) == "global"
-                        )
-                        if sub_reg == "global":
-                            if not can_admit_global_post(
-                                published_global_24h=global_posts_24h,
-                                total_published_24h=total_posts_last_24h,
-                                active_reservations=active_reservations_count,
-                                batch_global_selected=curr_g,
-                            ):
-                                continue
-                            reserved = await self._reserve_global_article_slot(
-                                sub,
-                                owner_token=owner_token,
-                                batch_id=batch_id,
-                                total_published_24h=total_posts_last_24h,
-                            )
-                            if not reserved:
-                                continue
-                        if sub.status == ArticleStatus.QUEUED and is_valid_kurdish_sorani(sub.translated_title or ""):
-                            prepared_batch.append(sub)
-                            if sub_src != "unknown":
-                                batch_source_counts[sub_src] = batch_source_counts.get(sub_src, 0) + 1
-                            if sub.id is not None:
-                                used_sub_ids.add(sub.id)
-                            continue
-                        try:
-                            if await self._pipeline.prepare_article_for_publishing(sub):
-                                sub.is_breaking = is_strict_breaking(sub)
-                                prepared_batch.append(sub)
-                                if sub_src != "unknown":
-                                    batch_source_counts[sub_src] = batch_source_counts.get(sub_src, 0) + 1
-                                if sub.id is not None:
-                                    used_sub_ids.add(sub.id)
-                            else:
-                                counts["rejected"] += 1
-                                if sub_reg == "global":
-                                    await self._release_global_article_slot(sub, reason="substitute_prepare_rejected")
-                        except Exception as exc:
-                            logger.error("Substitute prepare error for article %s: %s", sub.id, str(exc)[:200])
-                            if sub_reg == "global":
-                                await self._release_global_article_slot(sub, reason="substitute_prepare_exception")
-                    if skipped_for_source_cap:
-                        pool_q = skipped_for_source_cap + pool_q
-                remaining_subs.extend(pool_q)
-            substitute_pool = remaining_subs
-
-            if not prepared_batch:
-                return counts
-
-            if not config.AUTO_PUBLISH:
-                for q_art in prepared_batch + substitute_pool:
-                    if (getattr(q_art, "region", "") or classify_geographic_region(q_art)) == "global":
-                        await self._release_global_article_slot(q_art, reason="auto_publish_disabled")
-                    await self._enqueue_article(q_art)
-                    if q_art.status == ArticleStatus.QUEUED:
+                        await self._release_global_article_slot(art, reason="auto_publish_disabled")
+                    await self._enqueue_article(art)
+                    if art.status == ArticleStatus.QUEUED:
                         counts["queued"] += 1
-                counts["expired"] += await self._db.trim_queue(max(config.MAX_QUEUE_SIZE, target_posts))
-                return counts
+                    continue
 
-            # 5. Breaking Fast-Lane + Sequential Pacing:
-            # Sort score >= BREAKING_FAST_LANE_MIN_SCORE (9.5) / CRITICAL to front with 0s pacing delay.
-            prepared_batch = sort_batch_with_breaking_fast_lane(prepared_batch)
-            interval_sec = float(getattr(config, "BATCH_PUBLISH_INTERVAL_SECONDS", 60.0))
-            align_minute = bool(getattr(config, "BATCH_ALIGN_TO_MINUTE_BOUNDARY", True))
-            prev_post_dt: Optional[datetime] = None
-
-            for idx, art in enumerate(prepared_batch):
-                if idx > 0 and prev_post_dt is not None:
-                    if is_breaking_fast_lane_article(art):
-                        logger.info(
-                            "[BREAKING FAST-LANE] Skipping pacing delay (0s) before post %d/%d "
-                            "(score=%.1f, priority=%s, source=%s)...",
-                            idx + 1,
-                            len(prepared_batch),
-                            float(getattr(art, "importance_score", 0.0) or 0.0),
-                            getattr(art, "priority", ""),
-                            (art.source_name or "")[:30],
-                        )
-                    else:
-                        wait_sec = compute_next_post_delay(
-                            self._utc_now(),
-                            prev_post_dt,
-                            interval_seconds=interval_sec,
-                            align_to_minute=align_minute,
-                        )
-                        if wait_sec > 0:
-                            logger.info(
-                                "[BATCH PACING] Waiting %.1fs before post %d/%d (%s | bucket=%s)...",
-                                wait_sec,
-                                idx + 1,
-                                len(prepared_batch),
-                                (art.source_name or "")[:30],
-                                get_source_bucket(art),
-                            )
-                            await self._sleep_with_global_lease_renewal(wait_sec, prepared_batch[idx:])
-
+                # Publish immediately (respect pacing interval between posts)
+                if prev_post_dt is not None and not is_breaking_fast_lane_article(art):
+                    wait_sec = compute_next_post_delay(
+                        self._utc_now(), prev_post_dt,
+                        interval_seconds=interval_sec, align_to_minute=align_minute,
+                    )
+                    if wait_sec > 0:
+                        await self._sleep_with_global_lease_renewal(wait_sec, [art])
                 post_start_dt = self._utc_now()
                 try:
                     published = await self._pipeline._publish_immediately(art)
                 except Exception as pub_exc:
-                    logger.warning(
-                        "[BATCH PACING] Transient publish error on post %d/%d (article %s): %s",
-                        idx + 1,
-                        len(prepared_batch),
-                        art.id,
-                        str(pub_exc)[:160],
-                    )
+                    logger.warning("[BATCH PACING] Transient publish error (article %s): %s", art.id, str(pub_exc)[:160])
                     published = False
-
                 prev_post_dt = post_start_dt
                 if published:
                     counts["published"] += 1
-                    if (getattr(art, "region", "") or classify_geographic_region(art)) == "global":
-                        if not getattr(art, "_global_lifecycle_handled", False) and not getattr(art, "_global_reservation_id", None):
-                            if hasattr(self._db, "commit_global_admission"):
-                                await self._db.commit_global_admission(art.canonical_url or art.original_url or str(art.id))
+                    logger.info("[BATCH PACING] Published %d/%d (article %s) at %.1fs into batch cycle", counts["published"], target_posts, art.id, time.monotonic() - _t0)
+                    if art_reg == "global" and not getattr(art, "_global_lifecycle_handled", False) and not getattr(art, "_global_reservation_id", None):
+                        if hasattr(self._db, "commit_global_admission"):
+                            await self._db.commit_global_admission(art.canonical_url or art.original_url or str(art.id))
                 else:
-                    if (getattr(art, "region", "") or classify_geographic_region(art)) == "global":
-                        if not getattr(art, "_global_lifecycle_handled", False):
-                            await self._release_global_article_slot(art, reason="batch_publish_failed")
+                    if art_reg == "global" and not getattr(art, "_global_lifecycle_handled", False):
+                        await self._release_global_article_slot(art, reason="batch_publish_failed")
                     if art.status in (ArticleStatus.READY_TO_PUBLISH, ArticleStatus.QUEUED):
                         substitute_pool.append(art)
+
+            if not config.AUTO_PUBLISH:
+                counts["expired"] += await self._db.trim_queue(max(config.MAX_QUEUE_SIZE, target_posts))
+                return counts
 
             # Enqueue eligible overflow articles strictly Tier-1-First without letting waiting
             # Tier-2 non-Middle East items block new Tier-1 Middle East overflow from entering the queue.
@@ -1438,7 +1359,10 @@ class NewsEngine:
             )
             enqueued_new = 0
             enqueued_tier1 = 0
+            overflow_prepped = 0
             for q_art in ordered_overflow:
+                if overflow_prepped >= 2:
+                    break
                 if q_art.status == ArticleStatus.QUEUED:
                     counts["queued"] += 1
                     continue
@@ -1450,6 +1374,7 @@ class NewsEngine:
                     if (still_queued_count + enqueued_new) >= queue_budget:
                         continue
                 try:
+                    overflow_prepped += 1
                     if await self._pipeline.prepare_article_for_publishing(q_art):
                         q_art.is_breaking = is_strict_breaking(q_art)
                         await self._enqueue_article(q_art)
@@ -1658,6 +1583,7 @@ class NewsEngine:
           5. Persist remaining normal posts as QUEUED (capped at MAX_QUEUE_SIZE) for next cycle
         """
         assert isinstance(self._pipeline, ArticlePipeline)
+        _t0 = time.monotonic()
         counts = {"published": 0, "queued": 0, "expired": 0, "rejected": 0}
 
         # 1. Queue maintenance at cycle start
