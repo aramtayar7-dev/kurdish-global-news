@@ -2057,11 +2057,15 @@ class NewsEngine:
             logger.info("[PAUSED] Skipping recovered article publishing while bot is paused.")
             return
         # Get articles in DISCOVERED or PROCESSING states
-        discovered = await self._db.get_articles_by_status(ArticleStatus.DISCOVERED, limit=20)
-        ready = await self._db.get_articles_by_status(ArticleStatus.READY_TO_PUBLISH, limit=20)
-        retry = await self._db.get_articles_by_status(ArticleStatus.RETRY_PENDING, limit=10)
+        # Cap recovered work per cycle: processing ~20 recovered articles
+        # (~20s each) exceeded the 4-min job limit, jobs were cancelled,
+        # cache never saved, and the same backlog looped for hours with no
+        # posts. Ready-to-publish first, max 3 total per cycle.
+        ready = await self._db.get_articles_by_status(ArticleStatus.READY_TO_PUBLISH, limit=3)
+        retry = await self._db.get_articles_by_status(ArticleStatus.RETRY_PENDING, limit=3)
+        discovered = await self._db.get_articles_by_status(ArticleStatus.DISCOVERED, limit=3)
 
-        all_to_process = discovered + ready + retry
+        all_to_process = (ready + retry + discovered)[:3]
         if all_to_process:
             logger.info("Processing %d recovered articles.", len(all_to_process))
             max_rec = (

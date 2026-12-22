@@ -663,10 +663,10 @@ _WORLD_COUNTRY_FLAG_SPECS: tuple[tuple[str, str, tuple[str, ...], tuple[str, ...
         "🇮🇶",
         "iraq.png",
         (
-            "Iraq", "Iraqi", "Baghdad", "Basra", "Mosul", "Anbar", "Najaf", "Karbala",
-            "عێراق", "بەغدا", "بەسرە", "مووسڵ", "موسڵ", "ئەنبار", "نەجەف", "کەربەلا",
+            "Iraq", "Iraqi", "Baghdad", "Kataib Hezbollah", "Basra", "Mosul", "Anbar", "Najaf", "Karbala",
+            "عێراق", "بەغدا", "کتائب حزبوڵڵا", "کەتائیب حزبوڵڵا", "بەسرە", "مووسڵ", "موسڵ", "ئەنبار", "نەجەف", "کەربەلا",
             "بابل", "دیالە", "نەینەوا", "سەڵاحەدین", "زیقار", "میسان", "واست", "موسەننا", "قادسیە",
-            "العراق", "بغداد", "البصرة", "الموصل", "النجف", "كربلاء", "الأنبار",
+            "العراق", "بغداد", "كتائب حزب الله", "البصرة", "الموصل", "النجف", "كربلاء", "الأنبار",
         ),
         (),
     ),
@@ -2164,6 +2164,7 @@ def strip_leading_flag_emojis(text: str) -> str:
 def _extract_flags_from_text(text: str, max_flags: int = 3) -> list[str]:
     """Return up to `max_flags` unique flag emojis ordered strictly by appearance in `text`."""
     cleaned = _FLAG_OUTLET_DATELINE_STRIP_RE.sub(" ", text or "")
+    cleaned = re.sub(r"(?i)kataib\s+hezbollah|کتائب\s+حزبوڵڵا|کەتائیب\s+حزبوڵڵا|كتائب\s+حزب\s+الله", "Iraq", cleaned)
     if not cleaned.strip():
         return []
 

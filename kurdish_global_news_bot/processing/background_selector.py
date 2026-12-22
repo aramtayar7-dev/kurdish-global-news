@@ -193,7 +193,11 @@ def select_background_theme(article: Article) -> str:
         return THEME_ECONOMY_ENERGY
 
     # 4. Regional / Country Specific
-    # Lebanon/Palestine have their own capital photos; check before Levant theme
+    # Kataib Hezbollah is Iraqi, not Lebanese: neutralize before Levant checks
+    combined_text = re.sub(r"(?i)kataib\s+hezbollah|کتائب\s+حزبوڵڵا|کەتائیب\s+حزبوڵڵا|كتائب\s+حزب\s+الله", "Baghdad Iraq", combined_text)
+    # Gaza/Palestine stories get Palestine photo even when Israel mentioned first
+    if _detect_country_theme(combined_text, only_stems={"palestine"}):
+        return "country_palestine"
     levant_country = _detect_country_theme(combined_text, only_stems={"lebanon", "palestine"})
     if levant_country:
         return levant_country
