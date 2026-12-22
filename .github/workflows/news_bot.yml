@@ -3,7 +3,7 @@ name: Kurdish Global News Bot
 on:
   workflow_dispatch: # Triggered every 1 minute externally via cron-job.org or manually from Actions tab
   schedule:
-    - cron: '*/2 * * * *'
+    - cron: '*/5 * * * *'
 
 concurrency:
   group: kurdish-global-news-bot
@@ -58,9 +58,9 @@ jobs:
           ADMIN_CHAT_ID: ${{ secrets.ADMIN_CHAT_ID }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
-          LLM_TRANSLATOR_ENABLED: ${{ vars.LLM_TRANSLATOR_ENABLED || 'true' }}
+          LLM_TRANSLATOR_ENABLED: 'true'
           LLM_API_KEY: ${{ secrets.LLM_API_KEY }}
-          LLM_MODEL: ${{ vars.LLM_MODEL || 'gemini-3.5-flash-lite' }}
+          LLM_MODEL: 'gemini-3.5-flash-lite'
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_KEY: ${{ secrets.SUPABASE_KEY }}
           ENABLE_LOCAL_LLM: 'false'
