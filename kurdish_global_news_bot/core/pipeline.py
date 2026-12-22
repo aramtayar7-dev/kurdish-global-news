@@ -627,6 +627,16 @@ class ArticlePipeline:
         Returns True if the article is ready to publish/queue cleanly.
         """
         article_id = article.id
+        _prep_t0 = time.monotonic()
+        # Age gate: don't burn translation on items that will expire at
+        # 15min before they can publish.
+        _age_ref = article.publication_date or getattr(article, "discovered_at", None)
+        _young, _age_reason = ArticleValidator.is_recent(_age_ref, max_age_minutes=12)
+        if not _young:
+            logger.info("[EXPIRED] Article %s skipped pre-translation (age gate): %s", article_id, _age_reason)
+            await self._db.update_article_status(article_id, ArticleStatus.EXPIRED, error_message=f"Age gate pre-translation: {_age_reason}")
+            article.status = ArticleStatus.EXPIRED
+            return False
 
         # ── Step 5: Extract full article text & og:image, verify depth ──
         # Telegram dispatches already carry full text; scraping t.me adds up
@@ -780,6 +790,7 @@ class ArticlePipeline:
             ):
                 raise TranslationError("Post-normalization text failed strict Sorani gate.")
 
+            logger.info("[TIMING] prepare+translate article %s: %.1fs", article_id, time.monotonic() - _prep_t0)
             logger.info("[TRANSLATED] Article %s translated: '%s' -> '%s'",
                         article_id, article.original_title[:60], article.translated_title[:60])
 
