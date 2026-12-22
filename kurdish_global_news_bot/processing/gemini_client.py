@@ -404,6 +404,8 @@ class GeminiClient:
             }
             if "2.5" in target_model:
                 gen_cfg["thinkingConfig"] = {"thinkingBudget": 0}
+            elif target_model.startswith("gemini-3"):
+                gen_cfg["thinkingConfig"] = {"thinkingLevel": "minimal"}
             return {
                 "systemInstruction": {"parts": [{"text": resolved_system_prompt}]},
                 "contents": [{"role": "user", "parts": [{"text": user_content}]}],
