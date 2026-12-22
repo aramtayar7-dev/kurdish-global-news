@@ -533,3 +533,109 @@ def select_preferred_source(
             result.append(art)
 
     return result
+
+
+# ═══════════════════════════════════════════════════
+# Rumor Shield (Cross-Source Verification for OSINT)
+# ═══════════════════════════════════════════════════
+RUMOR_SHIELD_PREFIX = "⚠️ بەپێی سەرچاوە سەرەتاییەکان:"
+_KURDISH_DIGITS_MAP = str.maketrans("0123456789", "٠١٢٣٤٥٦٧٨٩")
+_RUMOR_SHIELD_SENSITIVE_RE = re.compile(
+    r"(?i)(?:"
+    r"airstrike|strike|strikes|explosion|explosions|blast|missile|missiles|drone|drones|"
+    r"assassination|assassinated|killed|dead|bombing|shelling|major\s+escalation|retaliation|"
+    r"هێرش|تەقینەوە|بۆردومان|تیرۆر|کوژراو|کوژرا|مووشەک|درۆن|شەڕ|"
+    r"قصف|انفجار|غارة|غارات|اغتيال|مقتل|صاروخ|مسيرة|هجوم|تصعيد"
+    r")"
+)
+_RUMOR_SHIELD_PREFIX_STRIP_RE = re.compile(
+    r"(?:⚠️\s*بەپێی\s+سەرچاوە\s+سەرەتاییەکان\s*:\s*"
+    r"|⚠️\s*هێشتا\s+پشتڕاست\s+نەکراوەتەوە(?:\s*[—–\-]\s*بەپێی\s+ڕاپۆرتە\s+سەرەتاییەکان\s*[،,]\s*|\.\s*))"
+)
+_CONFIRMED_SOURCES_LINE_RE = re.compile(
+    r"(?:^|\n)✅\s*پشتڕاستکرایەوە\s+لەلایەن\s+[^\n]+سەرچاوەوە\s*(?=\n|$)"
+)
+
+
+def is_high_sensitivity_breaking_claim(article: Article) -> bool:
+    """
+    Return True for high-sensitivity breaking claims such as strikes/explosions
+    (especially in Kurdistan/Iraq), assassinations, or major escalations.
+    """
+    text = " ".join(
+        part for part in (
+            getattr(article, "original_title", "") or "",
+            getattr(article, "original_summary", "") or "",
+            getattr(article, "translated_title", "") or "",
+            getattr(article, "translated_summary", "") or "",
+        )
+        if part
+    )
+    return bool(_RUMOR_SHIELD_SENSITIVE_RE.search(text))
+
+
+def needs_rumor_shield(article: Article, corroboration_count: int = 1) -> bool:
+    """
+    Return True when a high-sensitivity breaking claim comes from a single fast/unverified
+    OSINT or Telegram channel (not a Tier-1 wire or official media outlet).
+    """
+    if corroboration_count >= 2:
+        return False
+    source_name = getattr(article, "source_name", "") or ""
+    source_url = getattr(article, "original_url", "") or ""
+    if get_source_tier(source_name) == TIER_1:
+        return False
+    if is_official_media_source(source_name, source_url):
+        return False
+    if not is_high_sensitivity_breaking_claim(article):
+        return False
+    is_osint_or_tg = (
+        "t.me/" in source_url.lower()
+        or "telegram.me/" in source_url.lower()
+        or is_x_source_url(source_url)
+        or get_source_tier(source_name) == TIER_3
+        or bool(getattr(article, "is_breaking", False))
+    )
+    return is_osint_or_tg
+
+
+def has_rumor_shield_warning(text: str) -> bool:
+    """Return True if `text` carries a cautionary rumor-shield / unconfirmed prefix."""
+    return bool(_RUMOR_SHIELD_PREFIX_STRIP_RE.search(text or ""))
+
+
+def apply_rumor_shield_prefix(text: str) -> str:
+    """Idempotently prepend `⚠️ بەپێی سەرچاوە سەرەتاییەکان:` to a single-source OSINT claim."""
+    clean = (text or "").strip()
+    if not clean:
+        return RUMOR_SHIELD_PREFIX
+    if clean.startswith(RUMOR_SHIELD_PREFIX) or has_rumor_shield_warning(clean):
+        return clean
+    return f"{RUMOR_SHIELD_PREFIX} {clean}"
+
+
+def format_confirmed_sources_badge(source_count: int) -> str:
+    """Format `✅ پشتڕاستکرایەوە لەلایەن <N> سەرچاوەوە` using Kurdish digits."""
+    count = max(2, int(source_count))
+    return f"✅ پشتڕاستکرایەوە لەلایەن {str(count).translate(_KURDISH_DIGITS_MAP)} سەرچاوەوە"
+
+
+def upgrade_rumor_shield_to_confirmed(text: str, source_count: int) -> str:
+    """
+    Upgrade a rumor-shielded post via Live Edit once a 2nd+ independent source corroborates it:
+      - Strips the cautionary single-source prefix (`⚠️ بەپێی سەرچاوە سەرەتاییەکان:` /
+        `⚠️ هێشتا پشتڕاست نەکراوەتەوە — ...`).
+      - Inserts or updates `✅ پشتڕاستکرایەوە لەلایەن <N> سەرچاوەوە` idempotently.
+    """
+    if not text or source_count < 2:
+        return text or ""
+    cleaned = _RUMOR_SHIELD_PREFIX_STRIP_RE.sub("", text)
+    cleaned = _CONFIRMED_SOURCES_LINE_RE.sub("", cleaned)
+    badge = format_confirmed_sources_badge(source_count)
+
+    divider = "\n━━━━━━━━━━━━━━━"
+    div_idx = cleaned.find(divider)
+    if div_idx != -1:
+        after_div = div_idx + len(divider)
+        return f"{cleaned[:after_div]}\n{badge}{cleaned[after_div:]}"
+    return f"{cleaned}\n{badge}"

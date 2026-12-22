@@ -96,6 +96,9 @@ _SORANI_STOPWORDS: set[str] = {
     "نوێ", "نوێی", "زمانی", "کوردی", "سۆرانی", "پوختە", "پوختەی", "بڵاوکردنەوە",
     "بڵاوکرایەوە", "بڵاوی", "ڕاپۆرت", "راپۆرت", "ڕاپۆرتی", "راپۆرتی", "ڕاپۆرتێکی", "راپۆرتێکی",
     "ئەنجامدرا", "لێدوان",
+    # Common Sorani function/quantifier/reporting & generic military words (never specific event anchors)
+    "زیاتر", "کەمتر", "ئێستا", "سبەی", "بەرامبەر", "چەند", "هەموو", "گەورە",
+    "هێرش", "درۆن", "مووشەک",
     # Breaking markers & generic news/diplomatic/official role stopwords (never count as specific entities)
     "بەپەلە", "بەپەلەی", "بهپهله", "عاجل", "فوری", "breaking", "urgent", "alert",
     "نوێنەر", "نوێنەری", "نوێنەران", "نوێنەرانی", "نوێنەرێک", "نوێنەرێکی",
@@ -2081,6 +2084,7 @@ class SemanticDeduplicator:
             f"{cand_clean_title} {cand_clean_sum}"
         )
 
+        now_utc = datetime.now(timezone.utc)
         best_score = 0.0
         best_item: Optional[dict[str, Any]] = None
         best_detail = ""
@@ -2180,6 +2184,16 @@ class SemanticDeduplicator:
                     title_fuzz,
                     (0.45 * tok_contain) + (0.30 * gram_jaccard) + (0.25 * title_fuzz),
                 )
+                # Never block when both lexical Jaccard overlap and combined score are low.
+                if tok_jaccard < 0.18 and combined < 0.55:
+                    continue
+                # For matches > 24h old, require higher overlap so a brand-new story is
+                # never blocked by yesterday's loosely related report.
+                ref_dt = parse_utc_timestamp(item.get("published_at") or item.get("discovered_at"))
+                if ref_dt is not None:
+                    ref_age_hours = max(0.0, (now_utc - ref_dt).total_seconds() / 3600.0)
+                    if ref_age_hours > 24.0 and (tok_jaccard < 0.25 or combined < 0.65):
+                        continue
                 if combined > best_score:
                     best_score = combined
                     best_item = item

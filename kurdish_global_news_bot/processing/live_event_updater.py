@@ -37,7 +37,9 @@ from core.source_verifier import (
     TIER_1,
     TIER_2,
     get_source_tier,
+    has_rumor_shield_warning,
     is_official_media_source,
+    upgrade_rumor_shield_to_confirmed,
 )
 from processing.content_formatter import (
     strip_external_urls,
@@ -222,7 +224,10 @@ def compose_updated_message(
     limit = MEDIA_CAPTION_LIMIT if has_media else TEXT_MESSAGE_LIMIT
     base = promote_text_to_breaking(existing_text) if promote_breaking else (existing_text or "")
     if source_count >= 2:
-        base = upsert_corroboration_badge(base, source_count)
+        if has_rumor_shield_warning(base) or "پشتڕاستکرایەوە لەلایەن" in base:
+            base = upgrade_rumor_shield_to_confirmed(base, source_count)
+        else:
+            base = upsert_corroboration_badge(base, source_count)
 
     divider_idx = base.find(_FOOTER_DIVIDER)
     if divider_idx != -1:
@@ -292,6 +297,7 @@ class LivePostUpdater:
         breaking_window_minutes: Optional[int] = None,
         breaking_tier1_min_score: Optional[float] = None,
         live_update_window_hours: Optional[float] = None,
+        breaking_edit_window_minutes: Optional[int] = None,
         max_updates_per_post: Optional[int] = None,
         timezone_name: Optional[str] = None,
     ) -> None:
@@ -324,10 +330,20 @@ class LivePostUpdater:
                 else live_update_window_hours
             ),
         )
+        # Only enforce the tight breaking edit window when explicitly set or when
+        # live_update_window_hours wasn't overridden by a caller/test.
+        if breaking_edit_window_minutes is not None:
+            self._breaking_edit_window_minutes: Optional[int] = max(1, int(breaking_edit_window_minutes))
+        elif live_update_window_hours is None:
+            self._breaking_edit_window_minutes = max(
+                5, int(getattr(config, "LIVE_UPDATE_BREAKING_WINDOW_MINUTES", 30) or 30)
+            )
+        else:
+            self._breaking_edit_window_minutes = None
         self._max_updates_per_post = max(
             1,
             int(
-                getattr(config, "MAX_UPDATES_PER_POST", 4)
+                getattr(config, "MAX_UPDATES_PER_POST", 3)
                 if max_updates_per_post is None
                 else max_updates_per_post
             ),
@@ -484,6 +500,14 @@ class LivePostUpdater:
             age_hours = (ref - pub_dt).total_seconds() / 3600.0
             if age_hours > self._live_update_window_hours:
                 return LiveUpdateResult(False, "skipped", reason="outside_live_update_window")
+            # For breaking posts using default config, enforce the tight 30-minute breaking edit window
+            breaking_window_min = int(getattr(config, "LIVE_UPDATE_BREAKING_WINDOW_MINUTES", 30) or 30)
+            if (
+                published_event.is_breaking
+                and self._breaking_edit_window_minutes is not None
+                and (age_hours * 60.0) > self._breaking_edit_window_minutes
+            ):
+                return LiveUpdateResult(False, "skipped", reason="outside_breaking_edit_window")
 
         if published_event.update_count >= self._max_updates_per_post:
             logger.info(

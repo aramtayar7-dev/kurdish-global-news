@@ -52,7 +52,7 @@ def _make_article(
     translated_summary: str = "",
     event_key: str = "",
     event_entities: list[str] | None = None,
-    hours_ago: float = 0.2,
+    hours_ago: float = 0.05,
     status: str = ArticleStatus.DISCOVERED,
 ) -> Article:
     dt_iso = (datetime.now(timezone.utc) - timedelta(hours=hours_ago)).isoformat()
@@ -419,6 +419,75 @@ class TestPostTranslationSoraniGateAndHistory:
         )
         assert (await dedup.check_duplicate(cand_no_key, recent_history=[published_no_key])).is_duplicate is False
         assert (await dedup.check_post_translation_duplicate(cand_no_key, recent_history=[published_no_key])).is_duplicate is False
+
+    @pytest.mark.asyncio
+    async def test_kyiv_drone_attack_not_blocked_by_older_russian_mod_report(self, temp_db):
+        """Regression: brand-new Kyiv drone attack must never be blocked by >24h-old Russian MoD report
+        even when summaries share generic Sorani words like `زیاتر`."""
+        from processing.deduplicator import (
+            OUTCOME_NEW_STORY,
+            _SORANI_STOPWORDS,
+            _is_generic_conflict_token,
+            normalize_arabic_kurdish_text,
+        )
+
+        # Ensure required Sorani stopwords are registered and never treated as specific anchors
+        for word in (
+            "زیاتر", "کەمتر", "ئەمڕۆ", "ئێستا", "دوێنێ", "سبەی",
+            "ڕایگەیاند", "دەڵێت", "بەپێی", "لەلایەن", "سەبارەت",
+            "دوای", "پێش", "لەگەڵ", "بەرامبەر", "چەند", "هەموو",
+            "نوێ", "گەورە", "هێرش", "درۆن", "مووشەک",
+        ):
+            norm = normalize_arabic_kurdish_text(word)
+            assert norm in _SORANI_STOPWORDS
+            assert _is_generic_conflict_token(norm) is True
+
+        dedup = SemanticDeduplicator(temp_db)
+
+        old_ts = (datetime.now(timezone.utc) - timedelta(hours=30)).isoformat()
+        russian_mod_history = [
+            {
+                "id": 901,
+                "source_name": "TASS",
+                "original_title": "Russian MoD: 164 Ukrainian drones downed overnight",
+                "translated_title": "وەزارەتی بەرگریی ڕووسیا: ١٦٤ درۆنی ئۆکرانیا خرانە خوارەوە",
+                "translated_summary": (
+                    "وەزارەتی بەرگریی ڕووسیا ڕایگەیاند زیاتر لە ١٦٤ درۆنی ئۆکرانیا "
+                    "لە ناوچە جیاوازەکان لەلایەن سیستەمی بەرگریی ئاسمانییەوە خرانە خوارەوە."
+                ),
+                "published_at": old_ts,
+                "discovered_at": old_ts,
+                "telegram_message_id": 9101,
+            }
+        ]
+
+        kyiv_attack = _make_article(
+            title="UAV's are attacking Kiev",
+            url="https://t.me/clashreport/55123",
+            source_name="Clash Report",
+            translated_title="هێرشی درۆنی بۆ سەر کیێڤ",
+            translated_summary=(
+                "دەنگی تەقینەوە و چالاکبوونی بەرگریی ئاسمانی لە ئاسمانی کیێڤ بیسترا، "
+                "تا ئێستا زانیاری زیاتر لەسەر زیانەکان بڵاونەکراوەتەوە."
+            ),
+            hours_ago=0.05,
+        )
+
+        # Must NOT be blocked against >24h-old Russian MoD report
+        res_old = await dedup.check_post_translation_duplicate(
+            kyiv_attack, recent_history=russian_mod_history
+        )
+        assert res_old.is_duplicate is False
+        assert res_old.classification == OUTCOME_NEW_STORY
+
+        # Must also NOT be blocked even if the Russian MoD report were within 24h
+        recent_ts = (datetime.now(timezone.utc) - timedelta(hours=2)).isoformat()
+        russian_mod_recent = [{**russian_mod_history[0], "published_at": recent_ts, "discovered_at": recent_ts}]
+        res_recent = await dedup.check_post_translation_duplicate(
+            kyiv_attack, recent_history=russian_mod_recent
+        )
+        assert res_recent.is_duplicate is False
+        assert res_recent.classification == OUTCOME_NEW_STORY
 
 
 class TestSupabaseSchemaBackwardCompatibility:

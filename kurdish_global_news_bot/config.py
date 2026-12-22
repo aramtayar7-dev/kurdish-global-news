@@ -460,9 +460,24 @@ BREAKING_TIER1_MIN_SCORE: float = max(
 LIVE_UPDATE_WINDOW_HOURS: float = max(
     0.25, _float(os.getenv("LIVE_UPDATE_WINDOW_HOURS"), 2.0)
 )
-MAX_UPDATES_PER_POST: int = max(1, _int(os.getenv("MAX_UPDATES_PER_POST"), 4))
+LIVE_UPDATE_BREAKING_WINDOW_MINUTES: int = max(
+    5, _int(os.getenv("LIVE_UPDATE_BREAKING_WINDOW_MINUTES"), 30)
+)
+MAX_UPDATES_PER_POST: int = max(1, _int(os.getenv("MAX_UPDATES_PER_POST"), 3))
 LIVE_UPDATE_TIMEZONE: str = (
     os.getenv("LIVE_UPDATE_TIMEZONE", "Asia/Baghdad").strip() or "Asia/Baghdad"
+)
+
+# ═══════════════════════════════════════════════════
+# Auto-Pinned Live Crisis Tracker (stored in bot_state JSON)
+# ═══════════════════════════════════════════════════
+ENABLE_CRISIS_TRACKER: bool = _bool(os.getenv("ENABLE_CRISIS_TRACKER"), True)
+CRISIS_TRACKER_MIN_POSTS: int = max(2, _int(os.getenv("CRISIS_TRACKER_MIN_POSTS"), 3))
+CRISIS_TRACKER_WINDOW_HOURS: float = max(
+    0.5, _float(os.getenv("CRISIS_TRACKER_WINDOW_HOURS"), 2.0)
+)
+CRISIS_TRACKER_UNPIN_HOURS: float = max(
+    1.0, _float(os.getenv("CRISIS_TRACKER_UNPIN_HOURS"), 12.0)
 )
 
 # ═══════════════════════════════════════════════════

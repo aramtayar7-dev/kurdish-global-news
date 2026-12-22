@@ -876,6 +876,15 @@ class NewsEngine:
                     raw_discovered_count,
                 )
 
+                # Auto-unpin any Live Crisis Tracker idle >= 12h (stored in bot_state JSON)
+                if getattr(config, "ENABLE_CRISIS_TRACKER", True) and self._pipeline is not None:
+                    tracker = getattr(self._pipeline, "_crisis_tracker", None)
+                    if tracker is not None:
+                        try:
+                            await tracker.unpin_expired_trackers(self._db, self._publisher)
+                        except Exception as ct_exc:
+                            logger.debug("Skipping expired crisis tracker unpin check: %s", ct_exc)
+
                 # Private Admin Watchdog alerts & daily health report (ZERO Gemini calls, non-blocking)
                 if self._watchdog is not None:
                     wd_metrics = WatchdogCycleMetrics(

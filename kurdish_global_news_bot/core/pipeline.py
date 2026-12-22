@@ -43,12 +43,15 @@ from core.importance_ranker import (
 )
 from core.balancer import QuotaBalancer
 from core.duplicate_detector import DuplicateDetector
+from core.crisis_tracker import CrisisTracker
 from core.source_verifier import (
     TIER_3,
+    apply_rumor_shield_prefix,
     apply_verification_guard,
     compute_corroboration,
     get_source_tier,
     is_official_media_source,
+    needs_rumor_shield,
 )
 from processing.deduplicator import (
     OUTCOME_DUPLICATE,
@@ -76,6 +79,7 @@ from processing.content_formatter import (
     strip_rss_boilerplate,
 )
 from processing.live_event_updater import LivePostUpdater, extract_source_domain
+from processing.sorani_linter import lint_sorani_article
 from tg_bot.publisher import TelegramPublisher
 from monitoring.health import HealthMonitor
 from monitoring.metrics import Metrics, Timer
@@ -173,6 +177,7 @@ class ArticlePipeline:
         if translation_cache is not None:
             self._translator._owns_cache = True
         self._live_updater = LivePostUpdater()
+        self._crisis_tracker = CrisisTracker()
         self._formatter = ContentFormatter()
         self._semaphore = asyncio.Semaphore(MAX_CONCURRENT_ARTICLES)
         self._cold_start: Optional[bool] = None
@@ -834,7 +839,19 @@ class ArticlePipeline:
                     normalize_neutral_terminology(strip_rss_boilerplate(article.translated_summary))
                 )
 
-            # Uncorroborated Tier-3 attribution (only when uncorroborated)
+            # Deterministic Sorani Editorial Linter & Number Guard (0 API calls)
+            lint_res = lint_sorani_article(
+                article.translated_title or "",
+                article.translated_summary or "",
+                source_title=article.original_title or "",
+                source_summary=article_content or article.original_summary or "",
+            )
+            article.translated_title = lint_res.title
+            if article.translated_summary:
+                article.translated_summary = lint_res.summary
+
+            # Uncorroborated Tier-3 attribution & Rumor Shield for single-source OSINT claims
+            corrob_count_for_shield = int(getattr(article, "corroborated_source_count", 0) or 0)
             if getattr(config, "ENABLE_SOURCE_VERIFICATION", True):
                 if not getattr(article, "_verification_checked", False) and (
                     get_source_tier(article.source_name) == TIER_3
@@ -847,11 +864,21 @@ class ArticlePipeline:
                         recent_history=recent_hist,
                     )
                     apply_verification_guard(article, corrob)
+                    corrob_count_for_shield = max(corrob_count_for_shield, corrob.corroboration_count)
+                else:
+                    corrob_obj = getattr(article, "_corroboration_result", None)
+                    if corrob_obj is not None:
+                        corrob_count_for_shield = max(corrob_count_for_shield, int(getattr(corrob_obj, "corroboration_count", 0) or 0))
                 if getattr(article, "_is_uncorroborated_tier3", False):
                     if article.translated_summary:
                         article.translated_summary = prepend_tier3_attribution(article.translated_summary)
                     else:
                         article.translated_summary = "⚠️ هێشتا پشتڕاست نەکراوەتەوە."
+                elif needs_rumor_shield(article, corroboration_count=max(1, corrob_count_for_shield)):
+                    if article.translated_summary:
+                        article.translated_summary = apply_rumor_shield_prefix(article.translated_summary)
+                    else:
+                        article.translated_summary = apply_rumor_shield_prefix(article.translated_title or "")
 
             # Final Sorani re-check after terminology normalization
             if not is_valid_kurdish_sorani(article.translated_title or "") or (
@@ -1456,6 +1483,15 @@ class ArticlePipeline:
                         )
                     except Exception as pe_exc:
                         logger.debug("Skipping published_events persistence: %s", pe_exc)
+
+                # Update Auto-Pinned Live Crisis Tracker for breaking country clusters (stored in bot_state JSON)
+                if getattr(article, "is_breaking", False) and getattr(config, "ENABLE_CRISIS_TRACKER", True):
+                    try:
+                        await self._crisis_tracker.record_breaking_post(
+                            article, int(message_id), self._db, self._publisher
+                        )
+                    except Exception as ct_exc:
+                        logger.debug("Skipping crisis tracker update (%s): %s", article_id, str(ct_exc)[:140])
 
                 finalized_atomically = False
                 if require_global_guard and reservation_id and hasattr(self._db, "finalize_global_publication"):

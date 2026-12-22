@@ -10,6 +10,7 @@ Usage:
     python main.py --once             # Execute a single discovery & publishing cycle, then exit cleanly
     python main.py --daily-digest     # Generate and publish tonight's 24h Kurdish digest, then exit
     python main.py --morning-briefing # Generate and publish the 8:30 AM Erbil morning briefing + markets
+    python main.py --weekly-report    # Fetch 7d Telethon analytics and DM Sorani report to ADMIN_CHAT_ID
 """
 
 from __future__ import annotations
@@ -44,6 +45,11 @@ def parse_args(args: list[str] | None = None) -> argparse.Namespace:
         "--morning-briefing",
         action="store_true",
         help="Generate and publish the 8:30 AM Erbil morning briefing + market snapshot, then exit cleanly.",
+    )
+    parser.add_argument(
+        "--weekly-report",
+        action="store_true",
+        help="Fetch 7-day Telethon channel analytics and DM a Sorani report to ADMIN_CHAT_ID.",
     )
     parser.add_argument(
         "--force",
@@ -127,6 +133,22 @@ async def run_morning_briefing(force: bool = False) -> None:
     await engine.run_morning_briefing(force=force)
 
 
+async def run_weekly_report(days: int = 7) -> bool:
+    """Fetch 7-day Telethon analytics joined with DB metadata and DM ADMIN_CHAT_ID."""
+    from monitoring.weekly_report import send_weekly_report
+    from storage import create_database
+    from storage.migrations import run_migrations
+
+    db = create_database()
+    await db.connect()
+    if getattr(db, "conn", None) is not None:
+        await run_migrations(db.conn)
+    try:
+        return await send_weekly_report(db, days=days)
+    finally:
+        await db.close()
+
+
 def main(argv: list[str] | None = None) -> int:
     """Application entry point."""
     args = parse_args(argv)
@@ -134,7 +156,9 @@ def main(argv: list[str] | None = None) -> int:
     from monitoring.logger import setup_logging
     logger = setup_logging()
 
-    if args.morning_briefing:
+    if args.weekly_report:
+        mode_label = "Weekly Analytics Report Mode (--weekly-report)"
+    elif args.morning_briefing:
         mode_label = "Morning Briefing Mode (--morning-briefing)"
     elif args.daily_digest:
         mode_label = "Nightly Digest Mode (--daily-digest)"
@@ -161,6 +185,11 @@ def main(argv: list[str] | None = None) -> int:
         asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
 
     try:
+        if args.weekly_report:
+            logger.info("Running weekly Telethon analytics report...")
+            asyncio.run(run_weekly_report(days=7))
+            logger.info("Weekly report run finished cleanly. Exiting with code 0.")
+            return 0
         if args.morning_briefing:
             logger.info("Running morning briefing mode (force=%s)...", args.force)
             asyncio.run(run_morning_briefing(force=args.force))

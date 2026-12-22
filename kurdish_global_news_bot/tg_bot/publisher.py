@@ -20,7 +20,7 @@ from urllib.parse import urlparse
 import httpx
 from telegram import Bot, InputMediaPhoto, InputMediaVideo, LinkPreviewOptions
 from telegram.constants import ParseMode
-from telegram.error import BadRequest, NetworkError, RetryAfter, TelegramError, TimedOut
+from telegram.error import BadRequest, Forbidden, NetworkError, RetryAfter, TelegramError, TimedOut
 from telegram.request import HTTPXRequest
 
 import config
@@ -50,6 +50,7 @@ from processing.image_processor import (
     download_telethon_image_bytes,
     stamp_kgn_logo_on_photo_async,
 )
+from processing.sorani_linter import lint_sorani_article
 from processing.translator import is_valid_kurdish_sorani, trim_at_sentence_boundary
 from processing.video_processor import (
     WatermarkRejectedError,
@@ -203,7 +204,17 @@ class TelegramPublisher:
         # Track precise Telegram outcome ("not_sent" | "published" | "definitive_failure" | "ambiguous")
         article._telegram_outcome = "not_sent"  # type: ignore[attr-defined]
 
-        # Enforce local deterministic Sorani neutrality sanitizer immediately before publish gates
+        # Enforce deterministic Sorani editorial linter, number guard, and neutrality sanitizer before publish gates
+        if article.translated_title or article.translated_summary:
+            lint_res = lint_sorani_article(
+                article.translated_title or "",
+                article.translated_summary or "",
+                source_title=article.original_title or "",
+                source_summary=article.original_summary or "",
+            )
+            article.translated_title = lint_res.title
+            if article.translated_summary:
+                article.translated_summary = lint_res.summary
         if article.translated_title:
             article.translated_title = sanitize_neutral_sorani_text(article.translated_title)
         if article.translated_summary:
@@ -1363,6 +1374,79 @@ class TelegramPublisher:
                 str(exc)[:160],
             )
             return None
+
+    async def publish_pinned_tracker_message(
+        self,
+        text: str,
+        *,
+        chat_id: Optional[str] = None,
+    ) -> Optional[int]:
+        """Publish a Live Crisis Tracker message and silently pin it to the channel."""
+        if not self._bot:
+            return None
+        target_chat = chat_id or self._channel_id
+        if not target_chat:
+            return None
+        try:
+            msg = await self._bot.send_message(
+                chat_id=target_chat,
+                text=(text or "")[:4096],
+                parse_mode=ParseMode.HTML,
+                link_preview_options=LinkPreviewOptions(is_disabled=True),
+                disable_notification=True,
+            )
+            msg_id = int(msg.message_id) if msg else None
+            if msg_id is not None:
+                await self.pin_message_silently(msg_id, chat_id=target_chat)
+            return msg_id
+        except Exception as exc:
+            logger.warning("Crisis tracker publish failed: %s", str(exc)[:180])
+            return None
+
+    async def pin_message_silently(
+        self,
+        message_id: int,
+        *,
+        chat_id: Optional[str] = None,
+    ) -> bool:
+        """Silently pin a Telegram message (`disable_notification=True`)."""
+        if not self._bot:
+            return False
+        target_chat = chat_id or self._channel_id
+        if not target_chat or not message_id:
+            return False
+        try:
+            await self._bot.pin_chat_message(
+                chat_id=target_chat,
+                message_id=int(message_id),
+                disable_notification=True,
+            )
+            return True
+        except Exception as exc:
+            logger.warning("Silent pin failed for msg_id=%s: %s", message_id, str(exc)[:160])
+            return False
+
+    async def unpin_message(
+        self,
+        message_id: int,
+        *,
+        chat_id: Optional[str] = None,
+    ) -> bool:
+        """Unpin a previously pinned Telegram message."""
+        if not self._bot:
+            return False
+        target_chat = chat_id or self._channel_id
+        if not target_chat or not message_id:
+            return False
+        try:
+            await self._bot.unpin_chat_message(
+                chat_id=target_chat,
+                message_id=int(message_id),
+            )
+            return True
+        except Exception as exc:
+            logger.warning("Unpin failed for msg_id=%s: %s", message_id, str(exc)[:160])
+            return False
 
     async def publish_daily_digest(
         self,
