@@ -15,6 +15,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import random
 import time
 from typing import Any, Optional
 
@@ -100,7 +101,7 @@ class GeminiClient:
         session: Optional[aiohttp.ClientSession] = None,
         semaphore: Optional[asyncio.Semaphore] = None,
         base_backoff: float = 1.5,
-        max_rate_limit_retries: int = 2,
+        max_rate_limit_retries: int = 1,
         cooldown_store: Optional[dict[str, float]] = None,
         cooldown_seconds: Optional[float] = None,
         quota_cooldown_seconds: Optional[float] = None,
@@ -264,7 +265,7 @@ class GeminiClient:
             total_timeout = (
                 self._timeout_seconds
                 if self._timeout_seconds is not None
-                else max(REQUEST_TIMEOUT, 30)
+                else 15.0  # per-item cap: fail fast, next candidate
             )
             timeout = aiohttp.ClientTimeout(total=total_timeout)
             self._session = aiohttp.ClientSession(
@@ -545,7 +546,7 @@ class GeminiClient:
                     if response.status >= 500 and attempt < max_attempts - 1:
                         self._current_key_index = (self._current_key_index + 1) % total_keys
                         if self._base_backoff > 0:
-                            await asyncio.sleep(min(self._base_backoff, 2.0))
+                            await asyncio.sleep(min(self._base_backoff, 2.0) + random.uniform(0, 0.5))
                         continue
 
                     raise GeminiAPIError(f"Gemini API error ({last_error})")

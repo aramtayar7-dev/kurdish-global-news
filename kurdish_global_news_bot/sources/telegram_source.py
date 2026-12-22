@@ -10,7 +10,10 @@ from __future__ import annotations
 import asyncio
 from datetime import datetime, timezone
 import html
+import json
 import logging
+import os
+import time
 import re
 from typing import Any, Optional
 from urllib.parse import urljoin, urlparse
@@ -916,6 +919,7 @@ class TelegramSource(BaseSource):
             "Upgrade-Insecure-Requests": "1",
         }
         self._session: Optional[aiohttp.ClientSession] = None
+        self._failed_channels: set[str] = set()
 
     async def initialize(self) -> None:
         """Create aiohttp client session with realistic browser headers."""
@@ -1353,6 +1357,7 @@ class TelegramSource(BaseSource):
         try:
             async with self._session.get(url) as response:
                 if response.status != 200:
+                    self._failed_channels.add(username)
                     logger.warning(
                         "Telegram channel '%s' returned HTTP %d.",
                         username,
@@ -1361,12 +1366,15 @@ class TelegramSource(BaseSource):
                     return []
                 html_text = await response.text(errors="replace")
         except asyncio.TimeoutError:
+            self._failed_channels.add(username)
             logger.warning("Telegram channel '%s' timed out.", username)
             return []
         except aiohttp.ClientError as exc:
+            self._failed_channels.add(username)
             logger.warning("Telegram channel '%s' HTTP client error: %s", username, str(exc)[:160])
             return []
         except Exception as exc:
+            self._failed_channels.add(username)
             logger.warning("Telegram channel '%s' error: %s", username, str(exc)[:160])
             return []
 
@@ -1431,6 +1439,19 @@ class TelegramSource(BaseSource):
                 )
                 web_channels = list(self._channels)
 
+        # Per-channel circuit breaker (persisted beside the DB cache):
+        # 3 consecutive failed cycles -> 30min cooldown, then re-probe.
+        _health_path = os.path.join(os.path.dirname(os.getenv("DATABASE_PATH", "data/news_bot.db")) or ".", "channel_health.json")
+        try:
+            _health = json.loads(open(_health_path).read()) if os.path.exists(_health_path) else {}
+        except Exception:
+            _health = {}
+        _now = time.time()
+        _skipped = [c for c in web_channels if _health.get((c.get("username") or "").lstrip("@"), {}).get("cooldown_until", 0) > _now]
+        if _skipped:
+            logger.info("[CIRCUIT] Skipping %d cooled-down channel(s): %s", len(_skipped), [c.get("username") for c in _skipped])
+            web_channels = [c for c in web_channels if c not in _skipped]
+        self._failed_channels = set()
         if web_channels:
             if not self._session or self._session.closed:
                 await self.initialize()
@@ -1469,6 +1490,26 @@ class TelegramSource(BaseSource):
                 if isinstance(result, list):
                     all_articles.extend(result)
 
+        # Update circuit-breaker state
+        try:
+            for c in web_channels:
+                u = (c.get("username") or "").lstrip("@")
+                if not u:
+                    continue
+                if u in self._failed_channels:
+                    st = _health.get(u, {"fails": 0})
+                    st["fails"] = int(st.get("fails", 0)) + 1
+                    if st["fails"] >= 3:
+                        st = {"fails": 0, "cooldown_until": _now + 1800}
+                        logger.warning("[CIRCUIT] Channel '%s' cooled down 30min after 3 failed cycles.", u)
+                    _health[u] = st
+                else:
+                    _health.pop(u, None)
+            os.makedirs(os.path.dirname(_health_path) or ".", exist_ok=True)
+            with open(_health_path, "w") as fh:
+                json.dump(_health, fh)
+        except Exception as exc:
+            logger.debug("channel health persist failed: %s", str(exc)[:120])
         logger.info(
             "Telegram source discovered %d posts across %d channels.",
             len(all_articles),
