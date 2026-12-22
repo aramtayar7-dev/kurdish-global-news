@@ -701,7 +701,11 @@ SUBSTANTIVE_MILITARY_PATTERN = re.compile(
     r"ئۆپەراسیۆنی\s+سەربازی|تۆپباران|ڕووبەڕووبوونەوەی\s+چەکداری|کشانەوەی\s+سەربازی|ئاگربەست|"
     r"بەرگری\s+ئاسمانی|کوژرانی\s+فەرماندە|هێزە\s+ئەمنییەکان|"
     r"ضربة\s+جوية|غارة\s+جوية|قصف\s+جوي|هجوم\s+بطائرة\s+مسيرة|هجوم\s+صاروخي|اشتباكات\s+مسلحة|"
-    r"عملية\s+عسكرية|قصف\s+مدفعي|وقف\s+إطلاق\s+النار|دفاع\s+جوي|اغتيال\s+قيادي|مقتل\s+قائد\s+عسكري|الشهيد|شهيداً|ارتقاء\s+الشهيد|استشهاد|مقتل|قُتل|اغتيال|confirmed\s+the\s+deaths?|martyred|killed)",
+    r"عملية\s+عسكرية|قصف\s+مدفعي|وقف\s+إطلاق\s+النار|دفاع\s+جوي|اغتيال\s+قيادي|مقتل\s+قائد\s+عسكري|الشهيد|شهيداً|ارتقاء\s+الشهيد|استشهاد|مقتل|قُتل|اغتيال|confirmed\s+the\s+deaths?|martyred|killed|"
+    r"\bwounded\b|\binjured\b|\barrested\b|\bdetained\b|\braid(?:ed|s)?\b|\bshelling\b|"
+    r"\bdrones?\b|\bmissiles?\b|\brockets?\b|\bwarplanes?\b|\bfighter\s+jets?\b|"
+    r"بریندار|دەستگیر|هەڵمەت|درۆن|موشەک|فڕۆکەی\s+جەنگی|"
+    r"جرحى|إصابات|اعتقال|مداهمة|مسيرة|صاروخ|قصف|طائرات\s+حربية)",
     re.IGNORECASE,
 )
 
@@ -1094,7 +1098,11 @@ def is_strictly_military_or_political(article: Article) -> tuple[bool, str]:
 
     # 6. Verify genuine Southern Kurdistan political/military/security event
     art_url = str(getattr(article, "canonical_url", "") or getattr(article, "original_url", "") or "").lower()
-    is_short_tg_or_x = any(dom in art_url for dom in ("t.me/", "telegram.me/", "x.com/", "twitter.com/")) and len(clean_text) <= 260
+    # 700 (was 260): fresh Telegram dispatches with a quote/statement routinely
+    # exceed 260 chars and were dropped as insufficient importance before the
+    # LLM relevance gate could judge them. Blocked/protocol/banned checks
+    # above still apply; Gemini relevance remains the quality gate.
+    is_short_tg_or_x = any(dom in art_url for dom in ("t.me/", "telegram.me/", "x.com/", "twitter.com/")) and len(clean_text) <= 700
 
     if is_bashur_article(article):
         if is_mil:
