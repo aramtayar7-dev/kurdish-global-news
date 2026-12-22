@@ -853,23 +853,15 @@ class NewsEngine:
         capped_articles, locally_rejected = select_top_candidates_for_gemini(
             new_articles, max_candidates=MAX_GEMINI_CANDIDATES_PER_CYCLE
         )
-        for rej_art, rej_reason in locally_rejected:
+        async def _mark_rejected(rej_art, rej_reason):
             logger.info("[PRE-FILTER] Rejected article %s (%s): %s | %s", rej_art.id, rej_art.source_name, rej_reason, (rej_art.original_title or "")[:100])
             try:
-                await self._db.update_article_status(
-                    rej_art.id,
-                    ArticleStatus.SKIPPED,
-                    error_message=f"SKIPPED [Pre-Filter]: {rej_reason}",
-                )
+                await self._db.update_article_status(rej_art.id, ArticleStatus.SKIPPED, error_message=f"SKIPPED [Pre-Filter]: {rej_reason}")
                 if rej_reason.startswith(("Blocked", "Pre-filtered")):
-                    await self._db.mark_url_skipped(
-                        rej_art.canonical_url or rej_art.original_url,
-                        title=rej_art.original_title,
-                        score=2.0,
-                        reason=rej_reason,
-                    )
+                    await self._db.mark_url_skipped(rej_art.canonical_url or rej_art.original_url, title=rej_art.original_title, score=2.0, reason=rej_reason)
             except Exception:
                 pass
+        await asyncio.gather(*[_mark_rejected(a, r) for a, r in locally_rejected], return_exceptions=True)
 
         if len(locally_rejected) > 0:
             logger.info(
@@ -1161,7 +1153,7 @@ class NewsEngine:
         # Validate only the top of the queue (priority/recency ordered) each
         # cycle; semantic dedup over up to 200 queued items starved fresh
         # news of cycle time. The rest stay queued for later cycles.
-        combined_backlog = combined_backlog[:12]
+        combined_backlog = combined_backlog[:4]  # queued expires at 15min; validate top few only
         valid_queued, queued_refs = await self._validate_queued_candidates(
             combined_backlog,
             recent_history=recent_history,
@@ -1175,14 +1167,13 @@ class NewsEngine:
             if new_articles:
                 self._pipeline.set_cycle_corroboration_pool(new_articles)
                 clustered_articles, cluster_dropped = deduplicate_in_batch_clusters(new_articles)
-                for dropped_art, winner_art, cluster_reason in cluster_dropped:
-                    counts["rejected"] += 1
-                    if dropped_art.id is not None:
-                        await self._db.update_article_status(
-                            dropped_art.id,
-                            ArticleStatus.REJECTED_DUPLICATE,
-                            error_message=f"SKIPPED [In-Batch Cluster Duplicate of #{winner_art.id}]: {cluster_reason}"[:450],
-                        )
+                counts["rejected"] += len(cluster_dropped)
+                await asyncio.gather(*[
+                    self._db.update_article_status(
+                        d.id, ArticleStatus.REJECTED_DUPLICATE,
+                        error_message=f"SKIPPED [In-Batch Cluster Duplicate of #{w.id}]: {r}"[:450],
+                    ) for d, w, r in cluster_dropped if d.id is not None
+                ], return_exceptions=True)
                 capped_articles, rej_count = await self._apply_local_prefilter(clustered_articles)
                 counts["rejected"] += rej_count
                 if capped_articles:
@@ -1264,8 +1255,9 @@ class NewsEngine:
             candidates = sort_batch_with_breaking_fast_lane(list(plan.selected)) + tier1_subs + tier2_subs
             substitute_pool = []
             tried_ids: set[int] = set()
+            _prefetch: dict[int, asyncio.Task] = {}
 
-            for art in candidates:
+            for _ci, art in enumerate(candidates):
                 if counts["published"] >= target_posts:
                     substitute_pool.append(art)
                     continue
@@ -1305,7 +1297,9 @@ class NewsEngine:
                 # Prepare just this one article
                 if not (art.status == ArticleStatus.QUEUED and is_valid_kurdish_sorani(art.translated_title or "")):
                     try:
-                        if not await self._pipeline.prepare_article_for_publishing(art):
+                        _pt = _prefetch.pop(art.id, None) if art.id is not None else None
+                        _prepared = await _pt if _pt is not None else await self._pipeline.prepare_article_for_publishing(art)
+                        if not _prepared:
                             counts["rejected"] += 1
                             if art_reg == "global":
                                 await self._release_global_article_slot(art, reason="batch_prepare_rejected")
@@ -1327,6 +1321,15 @@ class NewsEngine:
                     if art.status == ArticleStatus.QUEUED:
                         counts["queued"] += 1
                     continue
+
+                # Prefetch: prepare next candidate while this one publishes
+                for _nxt in candidates[_ci + 1:]:
+                    if _nxt.id is None or _nxt.id in tried_ids or _nxt.id in _prefetch:
+                        continue
+                    if _nxt.status == ArticleStatus.QUEUED and is_valid_kurdish_sorani(_nxt.translated_title or ""):
+                        break
+                    _prefetch[_nxt.id] = asyncio.create_task(self._pipeline.prepare_article_for_publishing(_nxt))
+                    break
 
                 # Publish immediately (respect pacing interval between posts)
                 if prev_post_dt is not None and not is_breaking_fast_lane_article(art):
@@ -1375,7 +1378,7 @@ class NewsEngine:
             enqueued_tier1 = 0
             overflow_prepped = 0
             for q_art in ordered_overflow:
-                if overflow_prepped >= 2:
+                if overflow_prepped >= 0:  # overflow prep wastes cycle; queued expires at 15min
                     break
                 if q_art.status == ArticleStatus.QUEUED:
                     counts["queued"] += 1
@@ -1612,7 +1615,7 @@ class NewsEngine:
         combined_backlog = list(raw_queued) + [
             a for a in held_ready if a.id is not None and a.id not in seen_ids
         ]
-        combined_backlog = combined_backlog[:12]  # see batch pacing cycle
+        combined_backlog = combined_backlog[:4]  # queued expires at 15min; validate top few only  # see batch pacing cycle
         valid_queued, queued_refs = await self._validate_queued_candidates(
             combined_backlog,
             recent_history=recent_history,
@@ -1626,14 +1629,13 @@ class NewsEngine:
             if new_articles:
                 self._pipeline.set_cycle_corroboration_pool(new_articles)
                 clustered_articles, cluster_dropped = deduplicate_in_batch_clusters(new_articles)
-                for dropped_art, winner_art, cluster_reason in cluster_dropped:
-                    counts["rejected"] += 1
-                    if dropped_art.id is not None:
-                        await self._db.update_article_status(
-                            dropped_art.id,
-                            ArticleStatus.REJECTED_DUPLICATE,
-                            error_message=f"SKIPPED [In-Batch Cluster Duplicate of #{winner_art.id}]: {cluster_reason}"[:450],
-                        )
+                counts["rejected"] += len(cluster_dropped)
+                await asyncio.gather(*[
+                    self._db.update_article_status(
+                        d.id, ArticleStatus.REJECTED_DUPLICATE,
+                        error_message=f"SKIPPED [In-Batch Cluster Duplicate of #{w.id}]: {r}"[:450],
+                    ) for d, w, r in cluster_dropped if d.id is not None
+                ], return_exceptions=True)
                 capped_articles, rej_count = await self._apply_local_prefilter(clustered_articles)
                 counts["rejected"] += rej_count
                 if capped_articles:

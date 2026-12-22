@@ -629,7 +629,12 @@ class ArticlePipeline:
         article_id = article.id
 
         # ── Step 5: Extract full article text & og:image, verify depth ──
-        full_text, og_image = await self._extractor.fetch_article_content_and_image(article.original_url)
+        # Telegram dispatches already carry full text; scraping t.me adds up
+        # to 10s/article for nothing. Skip (fresh <15min must publish fast).
+        if _is_telegram_channel_url(article.original_url):
+            full_text, og_image = None, None
+        else:
+            full_text, og_image = await self._extractor.fetch_article_content_and_image(article.original_url)
         if not _is_telegram_channel_url(article.original_url):
             if not article.image_url and og_image:
                 article.image_url = og_image
