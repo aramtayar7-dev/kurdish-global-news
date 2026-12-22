@@ -904,6 +904,14 @@ class NewsEngine:
         async def _mark_rejected(rej_art, rej_reason):
             logger.info("[PRE-FILTER] Rejected article %s (%s): %s | %s", rej_art.id, rej_art.source_name, rej_reason, (rej_art.original_title or "")[:100])
             try:
+                if rej_reason.startswith("Deferred"):
+                    # Overflow only: keep fresh item eligible next cycle instead
+                    # of permanently SKIPPED (known-URL filter blocks rediscovery).
+                    await self._db.update_article_status(rej_art.id, ArticleStatus.RETRY_PENDING, error_message=f"Deferred [Pre-Filter]: {rej_reason}")
+                    return
+                if rej_reason.startswith("Expired"):
+                    await self._db.update_article_status(rej_art.id, ArticleStatus.EXPIRED, error_message=f"EXPIRED [Pre-Filter]: {rej_reason}")
+                    return
                 await self._db.update_article_status(rej_art.id, ArticleStatus.SKIPPED, error_message=f"SKIPPED [Pre-Filter]: {rej_reason}")
                 if rej_reason.startswith(("Blocked", "Pre-filtered")):
                     await self._db.mark_url_skipped(rej_art.canonical_url or rej_art.original_url, title=rej_art.original_title, score=2.0, reason=rej_reason)
@@ -1986,6 +1994,32 @@ class NewsEngine:
                 await self._db.update_source_status(source.name, success=False, error=str(e))
                 raise
 
+    async def _merge_deferred_fresh(self, new_articles: list) -> list:
+        """Re-admit fresh RETRY_PENDING (deferred overflow) items to compete again."""
+        try:
+            deferred = await self._db.get_articles_by_status(
+                ArticleStatus.RETRY_PENDING, limit=20
+            )
+        except Exception:
+            return new_articles
+        seen_ids = {getattr(a, "id", None) for a in new_articles}
+        now = datetime.now(timezone.utc)
+        for art in deferred or []:
+            if getattr(art, "id", None) in seen_ids:
+                continue
+            raw_dt = getattr(art, "publication_date", None) or getattr(art, "discovered_at", None)
+            try:
+                dt = datetime.fromisoformat(str(raw_dt).replace("Z", "+00:00")) if raw_dt else None
+            except Exception:
+                dt = None
+            if dt is not None:
+                if dt.tzinfo is None:
+                    dt = dt.replace(tzinfo=timezone.utc)
+                if (now - dt).total_seconds() > 12 * 60:
+                    continue
+            new_articles.append(art)
+        return new_articles
+
     async def _extract_and_insert(self, raw_articles: list[RawArticle]) -> list:
         """Extract article metadata and insert into database (batched when using real DB)."""
         new_articles = []
@@ -2030,7 +2064,7 @@ class NewsEngine:
                     article.publication_date or "N/A",
                 )
                 self._metrics.increment("new_articles_inserted")
-            return new_articles
+            return await self._merge_deferred_fresh(new_articles)
 
         # Compatibility fallback for mocked DB objects in unit tests
         for article in extracted:

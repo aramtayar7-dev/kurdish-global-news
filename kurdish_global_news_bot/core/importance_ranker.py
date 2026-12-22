@@ -1179,6 +1179,19 @@ def select_top_candidates_for_gemini(
     kept: list[Article] = []
     rejected: list[tuple[Article, str]] = []
 
+    # Freshness first: items already past the 15-min publish limit must not
+    # consume candidate slots (cap) ahead of fresh news.
+    _max_age_min = float(getattr(config, "MAX_ARTICLE_AGE_MINUTES", 15) or 15)
+    _now_ts = datetime.now(timezone.utc).timestamp()
+    _fresh: list[Article] = []
+    for art in articles:
+        _ts = _candidate_recency_ts(art)
+        if _ts and (_now_ts - _ts) > _max_age_min * 60:
+            rejected.append((art, f"Expired: older than {_max_age_min:.0f} minutes"))
+        else:
+            _fresh.append(art)
+    articles = _fresh
+
     for art in articles:
         reason = check_pre_filter_off_topic(art)
         if reason:
@@ -1206,6 +1219,7 @@ def select_top_candidates_for_gemini(
         ts = -_candidate_recency_ts(art)
         return (
             breaking_rank,
+            ts,
             prio_vid_rank,
             has_vid_rank,
             kurd_rank,
@@ -1214,7 +1228,6 @@ def select_top_candidates_for_gemini(
             src_prio,
             score,
             cred,
-            ts,
         )
 
     def _select_from_tier(tier_pool: list[Article], slots: int) -> list[Article]:

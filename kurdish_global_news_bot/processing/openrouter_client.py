@@ -491,6 +491,7 @@ class OpenRouterClient:
 
         session = await self._get_session()
         last_error = ""
+        _deadline = time.monotonic() + 25.0  # total cap across models/attempts
 
         resolved_system_prompt = resolve_openrouter_system_prompt(system_prompt)
         effective_max_tokens = max(_OPENROUTER_MIN_MAX_TOKENS, int(max_tokens or _OPENROUTER_MIN_MAX_TOKENS))
@@ -502,6 +503,9 @@ class OpenRouterClient:
         ] or list(self._models)
 
         for model in active_models:
+            if time.monotonic() >= _deadline - 2.0:
+                last_error = last_error or "OpenRouter total 25s cap reached."
+                break
             key = self._select_available_key()
             if not key:
                 break
@@ -542,7 +546,7 @@ class OpenRouterClient:
                             self._base_url,
                             headers=headers,
                             json=payload,
-                            timeout=aiohttp.ClientTimeout(total=self._timeout_seconds),
+                            timeout=aiohttp.ClientTimeout(total=max(2.0, min(self._timeout_seconds, _deadline - time.monotonic()))),
                         ) as resp:
                             if resp.status == 200:
                                 data = await resp.json(content_type=None)

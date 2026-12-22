@@ -195,6 +195,9 @@ GEMINI_SUPPORTED_MODELS: tuple[str, ...] = (
     "gemini-3.8-flash",
 )
 _DEPRECATED_GEMINI_MODEL_UPGRADES: dict[str, str] = {
+    # Workflow env may still pin gemini-3.8-flash; lite is faster/cheaper for
+    # translation+ranks within the 15-min freshness window.
+    "gemini-3.8-flash": DEFAULT_GEMINI_MODEL,
     "gemini-2.5-flash": DEFAULT_GEMINI_MODEL,
     "gemini-2.5-flash-preview": DEFAULT_GEMINI_MODEL,
     "gemini-2.5-flash-lite": DEFAULT_GEMINI_MODEL,
