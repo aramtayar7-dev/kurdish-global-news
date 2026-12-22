@@ -193,6 +193,10 @@ def select_background_theme(article: Article) -> str:
         return THEME_ECONOMY_ENERGY
 
     # 4. Regional / Country Specific
+    # Lebanon/Palestine have their own capital photos; check before Levant theme
+    levant_country = _detect_country_theme(combined_text, only_stems={"lebanon", "palestine"})
+    if levant_country:
+        return levant_country
     if ISRAEL_LEVANT_PATTERN.search(combined_text):
         return THEME_ISRAEL_LEVANT
 
@@ -211,6 +215,10 @@ def select_background_theme(article: Article) -> str:
     if USA_WASHINGTON_PATTERN.search(combined_text):
         return THEME_USA_WASHINGTON
 
+    # 4b. Any other country (flag-spec terms) with a capital photo on disk
+    country_theme = _detect_country_theme(combined_text)
+    if country_theme:
+        return country_theme
     # 5. Military / Conflict
     if norm_cat == "military_conflict" or raw_cat in {"جەنگ و ئەمنی", "military_conflict"} or MILITARY_CONFLICT_PATTERN.search(combined_text):
         return THEME_MILITARY_CONFLICT
@@ -253,6 +261,40 @@ def _filter_by_extension_priority(candidates: list[Path]) -> list[Path]:
 
     return candidates
 
+
+# Countries already covered by dedicated themes above; skip in generic lookup.
+_DEDICATED_COUNTRY_STEMS = {
+    "usa", "israel", "iran", "iraq", "kurdistan", "turkey", "syria",
+}
+
+def _detect_country_theme(combined_text: str, only_stems: Optional[set] = None) -> Optional[str]:
+    """Match any country from the flag specs (149 countries, EN/Kurdish/Arabic
+    terms) and return its country_<stem> background theme when a photo exists.
+    Earliest mention in the text wins, longest term breaks ties."""
+    try:
+        from processing.content_formatter import _WORLD_COUNTRY_FLAG_SPECS
+    except Exception:
+        return None
+    text_lower = combined_text.lower()
+    best: Optional[tuple[int, int, str]] = None
+    for _flag, filename, ci_terms, cs_terms in _WORLD_COUNTRY_FLAG_SPECS:
+        stem = filename.rsplit(".", 1)[0]
+        if stem in _DEDICATED_COUNTRY_STEMS:
+            continue
+        if only_stems is not None and stem not in only_stems:
+            continue
+        theme = f"country_{stem}"
+        if not _gather_theme_candidates(theme, BACKGROUNDS_DIR):
+            continue
+        for term in ci_terms:
+            idx = text_lower.find(term.lower())
+            if idx >= 0 and (best is None or idx < best[0] or (idx == best[0] and len(term) > best[1])):
+                best = (idx, len(term), theme)
+        for term in cs_terms:
+            idx = combined_text.find(term)
+            if idx >= 0 and (best is None or idx < best[0] or (idx == best[0] and len(term) > best[1])):
+                best = (idx, len(term), theme)
+    return best[2] if best else None
 
 def resolve_background_path(
     article: Article,
