@@ -1904,8 +1904,17 @@ class NewsEngine:
 
     @staticmethod
     def _get_source_fetch_timeout(source: BaseSource) -> float:
-        """Return per-source fetch timeout."""
-        return float(getattr(config, "SOURCE_FETCH_TIMEOUT_SECONDS", 10.0) or 0.0)
+        """Return per-source fetch timeout.
+
+        TelegramPublicWeb reads 32 channels; a flat 15s whole-source cap
+        cancelled the fetch before it returned, discarding even completed
+        channels (SOURCE_OUTAGE alerts). The source now enforces its own
+        internal budgets and returns partial results, so give it room.
+        """
+        base = float(getattr(config, "SOURCE_FETCH_TIMEOUT_SECONDS", 10.0) or 0.0)
+        if getattr(source, "name", "") == "TelegramPublicWeb":
+            return max(base, 50.0)
+        return base
 
     async def _fetch_from_source(self, source: BaseSource) -> list[RawArticle]:
         """Fetch articles from a single source with bounded concurrency and dedicated timeout."""

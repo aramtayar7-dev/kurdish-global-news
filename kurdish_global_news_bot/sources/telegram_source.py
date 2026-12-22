@@ -1381,16 +1381,24 @@ class TelegramSource(BaseSource):
                 if post_id.isdigit():
                     embed_used += 1
                     # Preserve compatibility if a test monkeypatched fetch_embed_image_fallback directly
-                    if "fetch_embed_image_fallback" in self.__dict__:
-                        recovered_img = await self.fetch_embed_image_fallback(username, post_id)
-                        if recovered_img and not art.image_url:
-                            art.image_url = recovered_img
-                    else:
-                        recovered_img, recovered_vid = await self.fetch_embed_media_fallback(username, post_id)
-                        if recovered_vid and not art.video_url:
-                            art.video_url = recovered_vid
-                        if recovered_img and not art.image_url:
-                            art.image_url = recovered_img
+                    try:
+                        if "fetch_embed_image_fallback" in self.__dict__:
+                            recovered_img = await asyncio.wait_for(
+                                self.fetch_embed_image_fallback(username, post_id), timeout=4.0
+                            )
+                            if recovered_img and not art.image_url:
+                                art.image_url = recovered_img
+                        else:
+                            recovered_img, recovered_vid = await asyncio.wait_for(
+                                self.fetch_embed_media_fallback(username, post_id), timeout=4.0
+                            )
+                            if recovered_vid and not art.video_url:
+                                art.video_url = recovered_vid
+                            if recovered_img and not art.image_url:
+                                art.image_url = recovered_img
+                    except asyncio.TimeoutError:
+                        # Media recovery must never hold up discovery.
+                        break
         return articles
 
     async def fetch_articles(self) -> list[RawArticle]:
@@ -1427,22 +1435,39 @@ class TelegramSource(BaseSource):
             if not self._session or self._session.closed:
                 await self.initialize()
 
-            semaphore = asyncio.Semaphore(5)  # Bounded concurrency: at most 5 channels at once
+            semaphore = asyncio.Semaphore(12)
 
             async def _fetch_bounded(ch: dict[str, str]) -> list[RawArticle]:
                 async with semaphore:
-                    return await self.fetch_channel(ch)
+                    try:
+                        return await asyncio.wait_for(self.fetch_channel(ch), timeout=8.0)
+                    except asyncio.TimeoutError:
+                        logger.warning(
+                            "Telegram channel '%s' timed out; skipping it only.",
+                            ch.get("username", "unknown"),
+                        )
+                        return []
 
-            tasks = [_fetch_bounded(ch) for ch in web_channels]
-            results = await asyncio.gather(*tasks, return_exceptions=True)
-
-            for idx, res in enumerate(results):
-                ch_name = web_channels[idx].get("username", "unknown")
-                if isinstance(res, Exception):
-                    logger.warning("Telegram channel '%s' failed: %s", ch_name, str(res)[:160])
+            tasks = [asyncio.ensure_future(_fetch_bounded(ch)) for ch in web_channels]
+            # Partial results: one slow channel must not discard the rest.
+            done, pending = await asyncio.wait(tasks, timeout=20.0)
+            for task in pending:
+                task.cancel()
+            if pending:
+                logger.warning(
+                    "Telegram web fetch budget hit; returning %d/%d channels.",
+                    len(done), len(tasks),
+                )
+            for task in done:
+                if task.cancelled():
                     continue
-                if isinstance(res, list):
-                    all_articles.extend(res)
+                res = task.exception()
+                if res is not None:
+                    logger.warning("Telegram channel failed: %s", str(res)[:160])
+                    continue
+                result = task.result()
+                if isinstance(result, list):
+                    all_articles.extend(result)
 
         logger.info(
             "Telegram source discovered %d posts across %d channels.",

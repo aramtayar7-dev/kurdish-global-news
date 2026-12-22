@@ -461,7 +461,7 @@ async def fetch_telethon_channels(
     *,
     max_age_hours: float = 24.0,
     limit_per_channel: int = DEFAULT_CHANNEL_FETCH_LIMIT,
-    timeout_per_channel: float = 15.0,
+    timeout_per_channel: float = 6.0,
 ) -> tuple[list[RawArticle], list[dict[str, str]]]:
     """
     Read-only batch fetch across configured Telegram channels using ONE shared Telethon
@@ -491,48 +491,67 @@ async def fetch_telethon_channels(
     fallback_channels: list[dict[str, str]] = []
 
     try:
-        await asyncio.wait_for(client.connect(), timeout=20.0)
+        await asyncio.wait_for(client.connect(), timeout=10.0)
         if hasattr(client, "is_user_authorized"):
-            authorized = await asyncio.wait_for(client.is_user_authorized(), timeout=15.0)
+            authorized = await asyncio.wait_for(client.is_user_authorized(), timeout=5.0)
             if not authorized:
                 logger.warning(
                     "Telethon session is not authorized; falling back to public t.me/s/ web scraper."
                 )
                 return [], list(channels)
 
-        for idx, ch in enumerate(channels):
+        # Parallel per-channel fetch: sequential reads of 32 channels blew
+        # the whole-source timeout and lost every completed channel.
+        semaphore = asyncio.Semaphore(8)
+        flood_hit = asyncio.Event()
+
+        async def _fetch_one(ch: dict[str, str]) -> None:
             username = (ch.get("username") or "").strip().lstrip("@")
             if not username:
-                continue
-            try:
-                raw_msgs = await asyncio.wait_for(
-                    client.get_messages(username, limit=limit_per_channel),
-                    timeout=timeout_per_channel,
-                )
-                msg_list = list(raw_msgs) if raw_msgs is not None else []
-                parsed = parse_telethon_channel_messages(
-                    msg_list,
-                    ch,
-                    max_age_hours=max_age_hours,
-                )
-                all_articles.extend(parsed)
-            except Exception as exc:
-                flood_secs = _is_flood_wait_error(exc)
-                if flood_secs is not None:
-                    logger.warning(
-                        "Telethon FloodWaitError (%ds) while fetching @%s; falling back to t.me/s/ for remaining %d channel(s).",
-                        flood_secs,
-                        username,
-                        len(channels) - idx,
-                    )
-                    fallback_channels.extend(channels[idx:])
-                    break
-                logger.warning(
-                    "Telethon fetch failed for @%s (%s); falling back to t.me/s/.",
-                    username,
-                    str(exc)[:160],
-                )
+                return
+            if flood_hit.is_set():
                 fallback_channels.append(ch)
+                return
+            async with semaphore:
+                if flood_hit.is_set():
+                    fallback_channels.append(ch)
+                    return
+                try:
+                    raw_msgs = await asyncio.wait_for(
+                        client.get_messages(username, limit=limit_per_channel),
+                        timeout=timeout_per_channel,
+                    )
+                    msg_list = list(raw_msgs) if raw_msgs is not None else []
+                    all_articles.extend(
+                        parse_telethon_channel_messages(
+                            msg_list, ch, max_age_hours=max_age_hours
+                        )
+                    )
+                except Exception as exc:
+                    flood_secs = _is_flood_wait_error(exc)
+                    if flood_secs is not None:
+                        flood_hit.set()
+                        logger.warning(
+                            "Telethon FloodWaitError (%ds) while fetching @%s; "
+                            "falling back to t.me/s/ for remaining channel(s).",
+                            flood_secs, username,
+                        )
+                    else:
+                        logger.warning(
+                            "Telethon fetch failed for @%s (%s); falling back to t.me/s/.",
+                            username, str(exc)[:160],
+                        )
+                    fallback_channels.append(ch)
+
+        tasks = [asyncio.ensure_future(_fetch_one(ch)) for ch in channels]
+        done, pending = await asyncio.wait(tasks, timeout=25.0)
+        if pending:
+            logger.warning(
+                "Telethon fetch budget hit; returning partial results "
+                "(%d/%d channels done).", len(done), len(tasks),
+            )
+            for task in pending:
+                task.cancel()
     except Exception as exc:
         flood_secs = _is_flood_wait_error(exc)
         if flood_secs is not None:
