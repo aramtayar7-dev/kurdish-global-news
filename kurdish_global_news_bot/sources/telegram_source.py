@@ -920,6 +920,7 @@ class TelegramSource(BaseSource):
         }
         self._session: Optional[aiohttp.ClientSession] = None
         self._failed_channels: set[str] = set()
+        self.circuit_open_channels: list[str] = []
 
     async def initialize(self) -> None:
         """Create aiohttp client session with realistic browser headers."""
@@ -1448,6 +1449,7 @@ class TelegramSource(BaseSource):
             _health = {}
         _now = time.time()
         _skipped = [c for c in web_channels if _health.get((c.get("username") or "").lstrip("@"), {}).get("cooldown_until", 0) > _now]
+        self.circuit_open_channels = [str(c.get("username") or "") for c in _skipped]
         if _skipped:
             logger.info("[CIRCUIT] Skipping %d cooled-down channel(s): %s", len(_skipped), [c.get("username") for c in _skipped])
             web_channels = [c for c in web_channels if c not in _skipped]

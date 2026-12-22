@@ -733,10 +733,12 @@ class NewsEngine:
                         return
 
             recent_history: list[dict] = []
+            _state_restore = "miss"
             try:
                 recent_history = await self._db.get_recent_published_headlines(hours=DEDUP_HISTORY_HOURS)
                 if self._pipeline is not None and hasattr(self._pipeline, "set_cycle_published_history"):
                     self._pipeline.set_cycle_published_history(recent_history)
+                _state_restore = "ok" if recent_history else "miss"
                 logger.info(
                     "Loaded %d published story records from the last %dh for cross-run deduplication.",
                     len(recent_history),
@@ -822,14 +824,60 @@ class NewsEngine:
                 if self._pipeline is not None and hasattr(self._pipeline, "set_cold_start"):
                     self._pipeline.set_cold_start(False)
 
+                # Per-cycle diagnostics summary (one greppable line per cycle)
+                raw_gem_stats = (
+                    self._pipeline.consume_gemini_cycle_stats()
+                    if self._pipeline is not None and hasattr(self._pipeline, "consume_gemini_cycle_stats")
+                    else {}
+                )
+                gem_stats = raw_gem_stats if isinstance(raw_gem_stats, dict) else {}
+                _diag = (
+                    self._pipeline.consume_cycle_diagnostics()
+                    if self._pipeline is not None and hasattr(self._pipeline, "consume_cycle_diagnostics")
+                    else {}
+                )
+                _circuit_open: list[str] = []
+                for _src in self._sources:
+                    _circuit_open.extend(getattr(_src, "circuit_open_channels", []) or [])
+                _newest_age_min = "none"
+                _ages = []
+                for _raw in all_raw_articles:
+                    _pd = getattr(_raw, "publication_date", None)
+                    if not _pd:
+                        continue
+                    try:
+                        _dt = datetime.fromisoformat(str(_pd).replace("Z", "+00:00"))
+                        if _dt.tzinfo is None:
+                            _dt = _dt.replace(tzinfo=timezone.utc)
+                        _ages.append((self._utc_now() - _dt).total_seconds() / 60.0)
+                    except Exception:
+                        continue
+                if _ages:
+                    _newest_age_min = f"{max(0.0, min(_ages)):.1f}"
+                logger.info(
+                    "[DIAG] cycle_summary translated_count=%d published_count=%d "
+                    "requeued_count=%d http_429_hits=%d quota_exhausted=%d "
+                    "gemini_calls_cycle=%d gemini_calls_today=%d "
+                    "circuit_open_channels=%s age_rejected_count=%d "
+                    "newest_candidate_age_min=%s loaded_ids=%d state_restore=%s "
+                    "raw_discovered=%d",
+                    int(_diag.get("translated_count", 0)),
+                    int(_diag.get("published_count", published_this_cycle)),
+                    int(_diag.get("requeued_count", 0)),
+                    int(gem_stats.get("http_429_hits", 0) or 0),
+                    int(gem_stats.get("quota_exhausted_events", 0) or 0),
+                    int(gem_stats.get("gemini_calls_cycle", 0) or 0),
+                    int(gem_stats.get("gemini_calls_today", 0) or 0),
+                    ",".join(_circuit_open) if _circuit_open else "none",
+                    int(_diag.get("age_rejected_count", 0)),
+                    _newest_age_min,
+                    len(recent_history),
+                    _state_restore,
+                    raw_discovered_count,
+                )
+
                 # Private Admin Watchdog alerts & daily health report (ZERO Gemini calls, non-blocking)
                 if self._watchdog is not None:
-                    raw_gem_stats = (
-                        self._pipeline.consume_gemini_cycle_stats()
-                        if self._pipeline is not None and hasattr(self._pipeline, "consume_gemini_cycle_stats")
-                        else {}
-                    )
-                    gem_stats = raw_gem_stats if isinstance(raw_gem_stats, dict) else {}
                     wd_metrics = WatchdogCycleMetrics(
                         discovered=raw_discovered_count,
                         published=published_this_cycle,
