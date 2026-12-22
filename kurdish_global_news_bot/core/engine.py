@@ -949,6 +949,20 @@ class NewsEngine:
         for q_art in raw_queued:
             if q_art.id is None:
                 continue
+            # Freshness gate: expire queued/held items older than 15 minutes
+            # instead of publishing stale news; look for fresh news instead.
+            from processing.validator import ArticleValidator as _AV
+            _fresh, _reason = _AV.is_recent(
+                q_art.publication_date or getattr(q_art, "discovered_at", None),
+                max_age_minutes=MAX_ARTICLE_AGE_MINUTES,
+            )
+            if not _fresh:
+                await self._db.update_article_status(
+                    q_art.id, ArticleStatus.EXPIRED,
+                    error_message=f"Expired from queue: {_reason}",
+                )
+                logger.info("[QUEUE EXPIRED] Article %s too old; skipped. %s", q_art.id, _reason)
+                continue
             blocked_reason = check_blocked_topic(q_art)
             if blocked_reason:
                 await self._pipeline._reject_blocked_topic(q_art, blocked_reason)

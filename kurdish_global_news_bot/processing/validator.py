@@ -77,23 +77,17 @@ class ArticleValidator:
         if len(article.original_title) > 500:
             return False, f"Title too long: {len(article.original_title)} chars"
 
-        # Check recency (cold start 30m guard or normal 3h limit)
-        cold = self.cold_start if is_cold_start is None else is_cold_start
-        if article.publication_date:
-            if cold:
-                is_recent, recency_reason = self.is_recent(
-                    article.publication_date,
-                    max_age_minutes=self.max_age_minutes,
-                )
-                if not is_recent:
-                    return False, f"Cold start recency limit: {recency_reason}"
-            elif self.max_age_hours is not None:
-                is_recent, recency_reason = self.is_recent(
-                    article.publication_date,
-                    max_age_hours=float(self.max_age_hours),
-                )
-                if not is_recent:
-                    return False, recency_reason
+        # Freshness gate (user rule): never publish news older than
+        # MAX_ARTICLE_AGE_MINUTES (15). Applies always, not only cold start.
+        # Fall back to discovered_at when the source gives no publish time.
+        pub_ref = article.publication_date or getattr(article, "discovered_at", None)
+        if pub_ref:
+            is_recent, recency_reason = self.is_recent(
+                pub_ref,
+                max_age_minutes=self.max_age_minutes,
+            )
+            if not is_recent:
+                return False, f"Freshness limit: {recency_reason}"
 
         # Validate URL
         url_valid, url_reason = self._validate_url(article.original_url)

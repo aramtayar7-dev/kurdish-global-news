@@ -70,7 +70,7 @@ class TestCloudSafeConfig:
 
     def test_max_article_age_minutes_default(self):
         """Startup cold start safety guard defaults to 30 minutes."""
-        assert MAX_ARTICLE_AGE_MINUTES == 30
+        assert MAX_ARTICLE_AGE_MINUTES == 15
 
 
 class TestColdStartSafetyGuard:
@@ -118,8 +118,8 @@ class TestColdStartSafetyGuard:
 
         is_valid, reason = validator.validate(old_article)
         assert is_valid is False
-        assert "Cold start recency limit" in reason
-        assert "30.0m limit" in reason
+        assert "Freshness limit" in reason
+        assert "15.0m limit" in reason
 
     def test_validator_cold_start_accepts_under_30_minutes(self):
         validator = ArticleValidator(cold_start=True)
@@ -140,12 +140,12 @@ class TestColdStartSafetyGuard:
         assert is_valid is True
         assert reason == ""
 
-    def test_validator_normal_mode_accepts_older_than_30_minutes(self):
-        """When cold_start=False, normal MAX_ARTICLE_AGE_HOURS (3h) applies."""
+    def test_validator_normal_mode_rejects_older_than_15_minutes(self):
+        """Freshness gate applies always: >15min old never publishes."""
         validator = ArticleValidator(cold_start=False)
         now = datetime.now(timezone.utc)
 
-        # 45 minutes old should pass when not in cold start
+        # 45 minutes old must be rejected even when not in cold start
         article_45m = Article(
             canonical_url="https://example.com/normal-mode",
             original_url="https://example.com/normal-mode",
@@ -157,7 +157,7 @@ class TestColdStartSafetyGuard:
         )
 
         is_valid, reason = validator.validate(article_45m)
-        assert is_valid is True
+        assert is_valid is False
 
     @pytest.mark.asyncio
     async def test_pipeline_cold_start_filter(self, temp_db):

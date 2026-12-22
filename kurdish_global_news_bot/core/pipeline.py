@@ -1039,6 +1039,24 @@ class ArticlePipeline:
                 article._global_lifecycle_handled = True
             return False
 
+        # Freshness gate (user rule): never publish news older than
+        # MAX_ARTICLE_AGE_MINUTES (15), however long it sat queued/recovered.
+        _pub_ref = article.publication_date or getattr(article, "discovered_at", None)
+        _fresh, _fresh_reason = ArticleValidator.is_recent(
+            _pub_ref, max_age_minutes=MAX_ARTICLE_AGE_MINUTES
+        )
+        if not _fresh:
+            logger.info("[EXPIRED] Article %s too old to publish: %s", article_id, _fresh_reason)
+            if require_global_guard and reservation_id:
+                await self._release_global_reservation_safe(reservation_id, owner_token, "article_too_old")
+                article._global_lifecycle_handled = True
+            await self._db.update_article_status(
+                article_id, ArticleStatus.EXPIRED,
+                error_message=f"Expired before publish: {_fresh_reason}",
+            )
+            article.status = ArticleStatus.EXPIRED
+            return False
+
         # Never publish blocked topics or non-Sorani/untranslated text (e.g. from older held DB rows)
         blocked_reason = check_blocked_topic(article)
         if blocked_reason:
