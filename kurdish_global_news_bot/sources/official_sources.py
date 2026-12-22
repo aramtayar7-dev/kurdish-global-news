@@ -23,6 +23,7 @@ OFFICIAL_FEEDS: list[dict[str, object]] = [
     {
         "name": "UN News",
         "url": "https://news.un.org/feed/subscribe/en/news/all/rss.xml",
+        "fallback_urls": ["https://news.un.org/feed/subscribe/en/news/region/middle-east/feed/rss.xml"],
         "category": "politics_world",
         "enabled": True,
     },
@@ -103,13 +104,24 @@ class OfficialSourcesAdapter(BaseSource):
         category = feed_config.get("category", "International Organizations")
         articles: list[RawArticle] = []
 
+        content = None
+        for attempt_url in [url, *feed_config.get("fallback_urls", [])]:
+            try:
+                assert self._session is not None
+                async with self._session.get(
+                    attempt_url,
+                    headers={"Accept": "application/rss+xml, application/xml;q=0.9, */*;q=0.5"},
+                ) as response:
+                    if response.status != 200:
+                        logger.warning("Official feed '%s' status %d (%s).", feed_name, response.status, attempt_url)
+                        continue
+                    content = await response.text()
+                    break
+            except Exception as e:
+                logger.warning("Official feed '%s' error (%s): %s", feed_name, attempt_url, str(e)[:200])
+        if not content:
+            return []
         try:
-            assert self._session is not None
-            async with self._session.get(url) as response:
-                if response.status != 200:
-                    logger.warning("Official feed '%s' status %d.", feed_name, response.status)
-                    return []
-                content = await response.text()
 
             parsed = await asyncio.to_thread(feedparser.parse, content)
 

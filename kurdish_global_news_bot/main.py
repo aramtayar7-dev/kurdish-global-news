@@ -92,10 +92,25 @@ async def run_bot_with_web_server() -> None:
 
 
 async def run_single_cycle() -> None:
-    """Run a single news discovery & publishing cycle."""
+    """Run a single news discovery & publishing cycle.
+
+    Hard internal deadline (default 170s, env CYCLE_DEADLINE_SECONDS): the
+    GitHub Actions job times out at 4 minutes and a cancelled job does not
+    save the SQLite cache, so the same backlog reprocesses forever and no
+    posts publish. Exiting cleanly before the job timeout lets the cache
+    save and the next run make progress.
+    """
+    import os
     from core.engine import NewsEngine
     engine = NewsEngine()
-    await engine.run_once()
+    deadline = float(os.getenv("CYCLE_DEADLINE_SECONDS", "170"))
+    try:
+        await asyncio.wait_for(engine.run_once(), timeout=deadline)
+    except asyncio.TimeoutError:
+        logging.getLogger("main").warning(
+            "Cycle deadline %.0fs reached; exiting cleanly so state/cache saves.",
+            deadline,
+        )
 
 
 async def run_daily_digest(force: bool = False) -> None:

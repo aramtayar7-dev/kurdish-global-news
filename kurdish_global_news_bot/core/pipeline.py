@@ -762,8 +762,11 @@ class ArticlePipeline:
                         recent_history=recent_hist,
                     )
                     apply_verification_guard(article, corrob)
-                if getattr(article, "_is_uncorroborated_tier3", False) and article.translated_summary:
-                    article.translated_summary = prepend_tier3_attribution(article.translated_summary)
+                if getattr(article, "_is_uncorroborated_tier3", False):
+                    if article.translated_summary:
+                        article.translated_summary = prepend_tier3_attribution(article.translated_summary)
+                    else:
+                        article.translated_summary = "⚠️ هێشتا پشتڕاست نەکراوەتەوە."
 
             # Final Sorani re-check after terminology normalization
             if not is_valid_kurdish_sorani(article.translated_title or "") or (

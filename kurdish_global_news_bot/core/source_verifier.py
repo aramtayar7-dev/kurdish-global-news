@@ -441,7 +441,20 @@ def compute_corroboration(
             best_tier = min(best_tier, rec_tier)
 
     corroboration_count = len(seen_groups)
-    is_uncorroborated_tier3 = (best_tier == TIER_3 and corroboration_count <= 1)
+    # Tier-3 single-source always flagged. Tier-2 (OSINT/regional) single-source
+    # flagged when breaking/sensitive, since weak posts came from tier-2 sources
+    # and never carried the unconfirmed warning.
+    _sensitive = bool(getattr(article, "is_breaking", False)) or bool(
+        re.search(
+            r"(?i)killed|dead|deaths?|airstrike|explosion|missile|drone|attack|"
+            r"کوژر|تەقینەوە|هێرش|مووشەک|درۆن|بۆردومان|"
+            r"مقتل|انفجار|غارة|صاروخ|مسيرة|هجوم",
+            f"{article.original_title or ''} {getattr(article, 'original_summary', '') or ''}",
+        )
+    )
+    is_uncorroborated_tier3 = corroboration_count <= 1 and (
+        best_tier == TIER_3 or (best_tier == TIER_2 and _sensitive)
+    )
 
     return CorroborationResult(
         corroborating_sources=sorted(seen_groups),
