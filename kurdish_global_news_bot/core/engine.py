@@ -1018,6 +1018,11 @@ class NewsEngine:
             minute-by-minute posting hits exact `:00` timestamps without mid-loop FFmpeg latency.
         """
         assert isinstance(self._pipeline, ArticlePipeline)
+        # Watermarked media is allowed, so upfront download+ffmpeg branding of
+        # EVERY eligible video only burns cycle time (deadline hit, 0 published).
+        # Defer branding to publish time, where only selected posts pay it.
+        if getattr(config, "ALLOW_WATERMARKED_MEDIA", True):
+            return list(candidates), 0
         clean: list[Article] = []
         rejected_count = 0
 
@@ -1138,6 +1143,10 @@ class NewsEngine:
         combined_backlog = list(raw_queued) + [
             a for a in held_ready if a.id is not None and a.id not in seen_ids
         ]
+        # Validate only the top of the queue (priority/recency ordered) each
+        # cycle; semantic dedup over up to 200 queued items starved fresh
+        # news of cycle time. The rest stay queued for later cycles.
+        combined_backlog = combined_backlog[:12]
         valid_queued, queued_refs = await self._validate_queued_candidates(
             combined_backlog,
             recent_history=recent_history,
@@ -1663,6 +1672,7 @@ class NewsEngine:
         combined_backlog = list(raw_queued) + [
             a for a in held_ready if a.id is not None and a.id not in seen_ids
         ]
+        combined_backlog = combined_backlog[:12]  # see batch pacing cycle
         valid_queued, queued_refs = await self._validate_queued_candidates(
             combined_backlog,
             recent_history=recent_history,
@@ -2061,11 +2071,11 @@ class NewsEngine:
         # (~20s each) exceeded the 4-min job limit, jobs were cancelled,
         # cache never saved, and the same backlog looped for hours with no
         # posts. Ready-to-publish first, max 3 total per cycle.
-        ready = await self._db.get_articles_by_status(ArticleStatus.READY_TO_PUBLISH, limit=3)
-        retry = await self._db.get_articles_by_status(ArticleStatus.RETRY_PENDING, limit=3)
-        discovered = await self._db.get_articles_by_status(ArticleStatus.DISCOVERED, limit=3)
-
-        all_to_process = (ready + retry + discovered)[:3]
+        # Only already-translated READY items, max 1: recovered evaluation/
+        # translation before discovery delayed fresh news past the deadline.
+        # Retry/discovered items re-enter via queue/discovery instead.
+        ready = await self._db.get_articles_by_status(ArticleStatus.READY_TO_PUBLISH, limit=1)
+        all_to_process = ready[:1]
         if all_to_process:
             logger.info("Processing %d recovered articles.", len(all_to_process))
             max_rec = (
