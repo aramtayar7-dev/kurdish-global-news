@@ -210,6 +210,7 @@ class SupabaseDatabase:
 
     async def insert_article(self, article: Article) -> Optional[int]:
         """Insert a new article. Returns the assigned ID or None if canonical_url already exists."""
+        self._recent_hash_rows_cache = None
         canonical = Article.canonicalize_url(article.canonical_url or article.original_url)
         if canonical:
             article.canonical_url = canonical
@@ -433,17 +434,27 @@ class SupabaseDatabase:
         self, hours: int = 48, exclude_id: Optional[int] = None
     ) -> set[str]:
         """Get content hashes from recent articles for deduplication."""
-        cutoff = (datetime.now(timezone.utc) - timedelta(hours=hours)).isoformat()
-        params: dict[str, str] = {
-            "select": "id,content_hash",
-            "discovered_at": f"gte.{cutoff}",
-            "content_hash": "neq.",
+        import time as _time
+        cache = getattr(self, "_recent_hash_rows_cache", None)
+        now = _time.monotonic()
+        if cache is not None and cache[1] == hours and (now - cache[0]) < 60.0:
+            rows = cache[2]
+        else:
+            cutoff = (datetime.now(timezone.utc) - timedelta(hours=hours)).isoformat()
+            params: dict[str, str] = {
+                "select": "id,content_hash",
+                "discovered_at": f"gte.{cutoff}",
+                "content_hash": "neq.",
+            }
+            resp = await self._request("GET", "articles", params=params)
+            rows = resp.json() if resp.content else []
+            self._recent_hash_rows_cache = (now, hours, rows)
+        return {
+            r["content_hash"]
+            for r in rows
+            if r.get("content_hash")
+            and (exclude_id is None or r.get("id") != exclude_id)
         }
-        if exclude_id is not None:
-            params["id"] = f"neq.{exclude_id}"
-        resp = await self._request("GET", "articles", params=params)
-        rows = resp.json() if resp.content else []
-        return {r["content_hash"] for r in rows if r.get("content_hash")}
 
     async def get_recent_normalized_titles(
         self,
@@ -619,6 +630,7 @@ class SupabaseDatabase:
         """
         if not articles:
             return []
+        self._recent_hash_rows_cache = None
 
         payloads: list[dict[str, Any]] = []
         canon_to_article: dict[str, Article] = {}

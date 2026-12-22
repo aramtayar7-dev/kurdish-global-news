@@ -151,12 +151,22 @@ class ArticleExtractor:
         best_score = 0
 
         for category, keywords in CATEGORY_KEYWORDS.items():
-            score = sum(1 for kw in keywords if kw in text)
+            score = sum(1 for kw in keywords if self._keyword_matches(kw, text))
             if score > best_score:
                 best_score = score
                 best_category = category
 
         return best_category
+
+    @staticmethod
+    def _keyword_matches(keyword: str, text: str) -> bool:
+        """Match ASCII category keywords on word boundaries to prevent substring leaks (e.g. 'ai' in 'said')."""
+        kw = keyword.strip().lower()
+        if not kw:
+            return False
+        if kw.isascii():
+            return bool(re.search(rf"(?<![a-z0-9]){re.escape(kw)}(?![a-z0-9])", text))
+        return kw in text
 
     @staticmethod
     def get_source_credibility(source_name: str) -> float:

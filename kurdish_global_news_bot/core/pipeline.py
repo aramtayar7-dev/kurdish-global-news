@@ -386,12 +386,19 @@ class ArticlePipeline:
         extra_recent: Optional[list[dict]] = None,
         use_off_topic_prefilter: bool = True,
         same_batch_winners: Optional[list[Article]] = None,
+        *,
+        preloaded_history: Optional[list[dict]] = None,
+        io_timeout: Optional[float] = None,
+        skip_transient_status_writes: bool = False,
     ) -> bool:
         """
         Zero-API local validation, topic pre-filtering, heuristic scoring, and
         cross-source deduplication BEFORE sending any candidate to Gemini.
         """
         article_id = article.id
+        eff_timeout = float(
+            io_timeout if io_timeout is not None else getattr(config, "PRE_SCREEN_IO_TIMEOUT_SECONDS", 5.0)
+        )
         logger.info(
             "[DISCOVERED] Processing article %s: '%s' (source: %s, pub_date: %s)",
             article_id, article.original_title[:80], article.source_name,
@@ -399,7 +406,8 @@ class ArticlePipeline:
         )
 
         # ── Step 1: Validate ──
-        await self._db.update_article_status(article_id, ArticleStatus.VALIDATING)
+        if not skip_transient_status_writes:
+            await self._db.update_article_status(article_id, ArticleStatus.VALIDATING)
         is_cold = await self._check_cold_start()
         is_valid, rejection_reason = self._validator.validate(article, is_cold_start=is_cold)
         if not is_valid:
@@ -422,7 +430,8 @@ class ArticlePipeline:
             return await self._reject_blocked_topic(article, blocked_reason)
 
         # ── Step 2: Score importance ──
-        await self._db.update_article_status(article_id, ArticleStatus.PROCESSING)
+        if not skip_transient_status_writes:
+            await self._db.update_article_status(article_id, ArticleStatus.PROCESSING)
         score, priority = self._ranker.score_article(article)
         article.importance_score = score
         article.priority = priority
@@ -439,8 +448,18 @@ class ArticlePipeline:
             self._metrics.increment("articles_below_threshold")
             return False
 
-        # ── Step 3: Duplicate detection (Zero-API local + cross-source) ──
-        is_dup, dup_reason = await self._dedup.is_duplicate(article)
+        # ── Step 3: Duplicate detection (Zero-API local + cross-source, bounded timeout) ──
+        try:
+            is_dup, dup_reason = await asyncio.wait_for(
+                self._dedup.is_duplicate(article), timeout=eff_timeout
+            )
+        except asyncio.TimeoutError:
+            logger.warning(
+                "[TIMEOUT] Duplicate check timed out after %.1fs for article %s; failing open.",
+                eff_timeout, article_id,
+            )
+            is_dup, dup_reason = False, ""
+
         if is_dup:
             await self._db.update_article_status(
                 article_id, ArticleStatus.REJECTED_DUPLICATE,
@@ -452,7 +471,20 @@ class ArticlePipeline:
             self._metrics.increment("articles_duplicate")
             return False
 
-        recent_history = await self._get_published_history()
+        if preloaded_history is not None:
+            recent_history = preloaded_history
+        else:
+            try:
+                recent_history = await asyncio.wait_for(
+                    self._get_published_history(), timeout=eff_timeout
+                )
+            except asyncio.TimeoutError:
+                logger.warning(
+                    "[TIMEOUT] History lookup timed out after %.1fs for article %s; failing open.",
+                    eff_timeout, article_id,
+                )
+                recent_history = []
+
         combined_extra = list(extra_recent or []) + list(self._cycle_accepted_refs)
         dedup_res = await self._semantic_dedup.check_duplicate(
             article,
@@ -461,9 +493,24 @@ class ArticlePipeline:
             allow_pending_cooldown=True,
         )
 
-        same_event, event_reason = await self._dedup.is_same_event_already_published(article)
+        try:
+            same_event, event_reason = await asyncio.wait_for(
+                self._dedup.is_same_event_already_published(article), timeout=eff_timeout
+            )
+        except asyncio.TimeoutError:
+            logger.warning(
+                "[TIMEOUT] Same-event check timed out after %.1fs for article %s; failing open.",
+                eff_timeout, article_id,
+            )
+            same_event, event_reason = False, ""
+
         if same_event and dedup_res.classification != OUTCOME_THREAD_UPDATE:
-            is_update = await self._dedup.is_meaningful_update(article)
+            try:
+                is_update = await asyncio.wait_for(
+                    self._dedup.is_meaningful_update(article), timeout=eff_timeout
+                )
+            except asyncio.TimeoutError:
+                is_update = True
             if not is_update:
                 await self._db.update_article_status(
                     article_id, ArticleStatus.REJECTED_DUPLICATE,
@@ -618,7 +665,7 @@ class ArticlePipeline:
                     article.thread_root_message_id,
                     ev_dup.delta_reason or ev_dup.reason,
                 )
-            elif ev_dup.stage == "thread_window_expired":
+            elif ev_dup.classification == OUTCOME_NEW_STORY and ev_dup.stage in ("thread_window_expired", "country_entity_guard"):
                 article.thread_root_message_id = None
                 article.is_thread_update = False
 
@@ -1636,52 +1683,176 @@ class ArticlePipeline:
         self,
         articles: list[Article],
         extra_queue_refs: Optional[list[dict]] = None,
+        *,
+        eval_timebox_seconds: Optional[float] = None,
+        cycle_start_monotonic: Optional[float] = None,
+        concurrency: Optional[int] = None,
     ) -> tuple[list[Article], dict[str, int]]:
         """
-        Pass 1 (zero-API validation, topic pre-filter, cross-source dedup) +
-        Pass 2 (batched Gemini relevance scoring & three-way event matching).
+        Pass 1 (concurrent zero-API validation, topic pre-filter, cross-source dedup
+        under a semaphore + soft evaluation time-box) +
+        Pass 2 (batched Gemini relevance scoring & three-way event matching with
+        rule-based fallback if the evaluation time-box is hit).
         Returns `(eligible_articles, status_counts)`.
         """
         results = {"published": 0, "rejected": 0, "failed": 0}
         if not articles:
             return [], results
 
+        start_ts = time.monotonic() if cycle_start_monotonic is None else float(cycle_start_monotonic)
+        timebox = (
+            float(eval_timebox_seconds)
+            if eval_timebox_seconds is not None
+            else float(getattr(config, "EVALUATION_SOFT_TIMEBOX_SECONDS", 85.0))
+        )
+        soft_deadline = start_ts + max(0.0, timebox)
+        sem_limit = max(
+            1,
+            int(concurrency if concurrency is not None else getattr(config, "EVALUATION_CONCURRENCY", 5)),
+        )
+        io_timeout = float(getattr(config, "PRE_SCREEN_IO_TIMEOUT_SECONDS", 5.0))
+
         seed_refs = list(extra_queue_refs or [])
         if getattr(config, "ENABLE_SOURCE_VERIFICATION", True):
             prioritized = sorted(articles, key=self._candidate_priority_key)
         else:
             prioritized = sorted(articles, key=article_selection_sort_key)
+
+        # Preload published history ONCE so concurrent Pass 1 tasks never issue N redundant DB reads
+        preloaded_history: list[dict] = []
+        hist_budget = max(0.5, min(io_timeout, max(0.0, soft_deadline - time.monotonic())))
+        if time.monotonic() < soft_deadline:
+            try:
+                preloaded_history = await asyncio.wait_for(
+                    self._get_published_history(), timeout=hist_budget
+                )
+            except asyncio.TimeoutError:
+                logger.warning(
+                    "[TIMEOUT] Preloading published history exceeded %.1fs; proceeding with empty history.",
+                    hist_budget,
+                )
+            except Exception as exc:
+                logger.warning("Preloading published history failed (%s); proceeding.", str(exc)[:160])
+
+        # Phase 1A: Concurrent pre-screening bounded by Semaphore and soft evaluation cutoff
+        sem = asyncio.Semaphore(sem_limit)
+
+        async def _screen_one(idx: int, art: Article) -> tuple[int, Article, Optional[bool]]:
+            async with sem:
+                if time.monotonic() >= soft_deadline:
+                    return idx, art, None
+                try:
+                    ok = await self._local_pre_screen_candidate(
+                        art,
+                        extra_recent=seed_refs,
+                        use_off_topic_prefilter=True,
+                        same_batch_winners=None,
+                        preloaded_history=preloaded_history,
+                        io_timeout=io_timeout,
+                        skip_transient_status_writes=True,
+                    )
+                    return idx, art, ok
+                except Exception as exc:
+                    logger.error("Batch pre-screen error for '%s': %s", art.original_title[:60], str(exc)[:200])
+                    results["failed"] += 1
+                    return idx, art, False
+
+        completed_results: list[tuple[int, Article, Optional[bool]]] = []
+        if time.monotonic() >= soft_deadline:
+            logger.warning(
+                "[TIMEBOX] Evaluation soft cutoff %.1fs already reached before Pass 1; deferring %d candidate(s).",
+                timebox,
+                len(prioritized),
+            )
+            return [], results
+
+        tasks = [
+            asyncio.create_task(_screen_one(idx, art))
+            for idx, art in enumerate(prioritized)
+        ]
+        pending: set[asyncio.Task] = set(tasks)
+        deferred_count = 0
+
+        while pending:
+            remaining = soft_deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            done, pending = await asyncio.wait(
+                pending,
+                timeout=remaining,
+                return_when=asyncio.FIRST_COMPLETED,
+            )
+            for t in done:
+                with suppress(asyncio.CancelledError, Exception):
+                    completed_results.append(t.result())
+
+        if pending:
+            deferred_count += len(pending)
+            for t in pending:
+                t.cancel()
+            await asyncio.gather(*pending, return_exceptions=True)
+
+        # Phase 1B: Deterministic priority-ordered in-memory same-batch dedup (0 extra DB/network calls)
+        completed_results.sort(key=lambda item: item[0])
         pre_screened: list[Article] = []
         accepted_batch_refs: list[dict] = []
 
-        # Pass 1: Zero-API validation, local topic pre-filtering & cross-source dedup
-        for art in prioritized:
-            try:
-                ok = await self._local_pre_screen_candidate(
+        for _, art, ok in completed_results:
+            if ok is None:
+                deferred_count += 1
+                continue
+            if not ok:
+                results["rejected"] += 1
+                continue
+
+            if accepted_batch_refs:
+                batch_dup = await self._semantic_dedup.check_duplicate(
                     art,
-                    extra_recent=seed_refs + accepted_batch_refs,
-                    use_off_topic_prefilter=True,
-                    same_batch_winners=pre_screened,
+                    extra_recent=accepted_batch_refs,
+                    recent_history=[],
+                    allow_pending_cooldown=True,
                 )
-                if ok:
-                    pre_screened.append(art)
-                    accepted_batch_refs.append({
-                        "id": art.id,
-                        "source_name": art.source_name or "",
-                        "original_title": art.original_title or "",
-                        "original_summary": art.original_summary or "",
-                        "translated_title": art.translated_title or "",
-                        "category": art.category or "",
-                        "published_at": art.published_at or art.discovered_at or "",
-                        "telegram_message_id": getattr(art, "telegram_message_id", None),
-                        "thread_root_message_id": getattr(art, "thread_root_message_id", None),
-                        "is_published": False,
-                    })
-                else:
+                if batch_dup.is_duplicate:
+                    try:
+                        await asyncio.wait_for(
+                            self._reject_duplicate_event(
+                                art,
+                                matched_id=batch_dup.matched_id,
+                                reason=batch_dup.reason,
+                                score=float(art.importance_score or 0.0),
+                                matched_title=batch_dup.matched_title,
+                            ),
+                            timeout=io_timeout,
+                        )
+                    except Exception:
+                        pass
                     results["rejected"] += 1
-            except Exception as exc:
-                logger.error("Batch pre-screen error for '%s': %s", art.original_title[:60], str(exc)[:200])
-                results["failed"] += 1
+                    continue
+                if batch_dup.classification == OUTCOME_THREAD_UPDATE and batch_dup.thread_root_message_id is not None:
+                    art.thread_root_message_id = int(batch_dup.thread_root_message_id)
+                    art.is_thread_update = True
+
+            pre_screened.append(art)
+            accepted_batch_refs.append({
+                "id": art.id,
+                "source_name": art.source_name or "",
+                "original_title": art.original_title or "",
+                "original_summary": art.original_summary or "",
+                "translated_title": art.translated_title or "",
+                "category": art.category or "",
+                "published_at": art.published_at or art.discovered_at or "",
+                "telegram_message_id": getattr(art, "telegram_message_id", None),
+                "thread_root_message_id": getattr(art, "thread_root_message_id", None),
+                "is_published": False,
+            })
+
+        if deferred_count > 0:
+            logger.warning(
+                "[TIMEBOX] Evaluation cutoff %.1fs reached; proceeding to score & publish %d already-evaluated candidate(s) (deferred %d).",
+                timebox,
+                len(pre_screened),
+                deferred_count,
+            )
 
         if not pre_screened:
             return [], results
@@ -1692,12 +1863,15 @@ class ArticlePipeline:
         )
         for overflow_art, cap_reason in capped_overflow:
             try:
-                await self._db.update_article_status(
-                    overflow_art.id,
-                    ArticleStatus.SKIPPED,
-                    error_message=cap_reason,
-                    importance_score=overflow_art.importance_score,
-                    priority=overflow_art.priority,
+                await asyncio.wait_for(
+                    self._db.update_article_status(
+                        overflow_art.id,
+                        ArticleStatus.SKIPPED,
+                        error_message=cap_reason,
+                        importance_score=overflow_art.importance_score,
+                        priority=overflow_art.priority,
+                    ),
+                    timeout=io_timeout,
                 )
             except Exception:
                 pass
@@ -1706,20 +1880,45 @@ class ArticlePipeline:
         if not gemini_candidates:
             return [], results
 
-        # Pass 2: Batched Gemini Importance Evaluation (10-15 articles per single JSON call)
+        # Pass 2: Batched Gemini Importance Evaluation (bounded by remaining time-box)
         eligible: list[Article] = []
         accepted_event_refs: list[dict] = []
         try:
-            evaluations = await self._ranker.evaluate_batch_relevance(
-                gemini_candidates, batch_size=GEMINI_RANK_BATCH_SIZE
-            )
+            remaining_eval = soft_deadline - time.monotonic()
+            if remaining_eval <= 1.0:
+                logger.warning(
+                    "[TIMEBOX] Evaluation cutoff reached before Pass 2; using fast rule-based fallback for %d candidate(s).",
+                    len(gemini_candidates),
+                )
+                evaluations = [
+                    self._ranker._rule_based_fallback(a, "evaluation time-box reached")
+                    for a in gemini_candidates
+                ]
+            else:
+                try:
+                    evaluations = await asyncio.wait_for(
+                        self._ranker.evaluate_batch_relevance(
+                            gemini_candidates, batch_size=GEMINI_RANK_BATCH_SIZE
+                        ),
+                        timeout=remaining_eval,
+                    )
+                except asyncio.TimeoutError:
+                    logger.warning(
+                        "[TIMEBOX] Batched Gemini scoring exceeded remaining %.1fs; falling back to rule-based scoring for %d candidate(s).",
+                        remaining_eval,
+                        len(gemini_candidates),
+                    )
+                    evaluations = [
+                        self._ranker._rule_based_fallback(a, "evaluation time-box timeout")
+                        for a in gemini_candidates
+                    ]
             evaluated_pairs = list(zip(gemini_candidates, evaluations))
 
             if getattr(config, "ENABLE_SOURCE_VERIFICATION", True):
                 for art, relevance in evaluated_pairs:
                     if relevance.passed:
                         self._populate_relevance_fields(art, relevance)
-                recent_hist = await self._get_published_history()
+                recent_hist = preloaded_history
                 batch_pool = list(self._cycle_corroboration_pool or articles)
                 combined_hist = seed_refs + list(self._cycle_accepted_refs) + recent_hist
                 for art, relevance in evaluated_pairs:

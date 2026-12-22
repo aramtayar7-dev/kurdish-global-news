@@ -318,6 +318,30 @@ TRAFFIC_MUNICIPAL_AD_PATTERN = re.compile(
     re.IGNORECASE,
 )
 
+# Fast local pre-filter for non-news daily calendar / Hijri date cards and religious ceremony posts
+# (e.g. "امروز ۲ دی", "ولادت حضرت ...") so they never consume evaluation or LLM time.
+DAILY_CALENDAR_RELIGIOUS_PATTERN = re.compile(
+    r"(?:"
+    r"امروز\s+[۰-۹٠-٩\d]{1,2}\s+(?:فروردین|اردیبهشت|خرداد|تیر|مرداد|شهریور|مهر|آبان|آذر|دی|بهمن|اسفند)|"
+    r"تقویم\s+(?:امروز|روزانه|هجری|شمسی|میلادی)|"
+    r"اوقات\s+شرعی|"
+    r"التقويم\s+(?:الهجري|اليومي)|"
+    r"تاريخ\s+اليوم|"
+    r"ڕۆژژمێری\s+ئەمڕۆ|بەرواری\s+ئەمڕۆ|"
+    r"(?:امروز|مطابق\s+با|الموافق|تاريخ\s+اليوم).{0,40}"
+    r"(?:محرم|صفر|ربیع|ربيع|جمادی|جمادى|رجب|شعبان|رمضان|شوال|ذی[\s\u200c]?القعد[هة]|ذو\s+القعد[هة]|ذی[\s\u200c]?الحج[هة]|ذو\s+الحج[هة])|"
+    r"ولادت\s+(?:حضرت|امام|پیامبر|بانو|فاطمه|علی|حسین|حسن|رضا|مهدی|صادق|باقر|کاظم|جواد|هادی|عسکری|سجاد|زینب)|"
+    r"شهادت\s+(?:حضرت|امام)|"
+    r"ایام\s+فاطمیه|"
+    r"عید\s+مبعث|"
+    r"مناسبت[\s\u200c]?های?\s+مذهبی|"
+    r"المولد\s+النبوي|"
+    r"ذکری\s+ولاد[ةە]|ذكرى\s+ولاد[ةە]|"
+    r"یادی\s+لەدایکبوونی\s+پێغەمبەر|لەدایکبوونی\s+حەزرەتی"
+    r")",
+    re.IGNORECASE,
+)
+
 # Deterministic local filter for Telegram channel self-promotions, podcast/show plugs,
 # livestreams, merch, and donation solicitations (runs BEFORE Gemini so GEMINI_EXHAUSTED
 # fail-open can never let ads slip through).
@@ -436,7 +460,9 @@ GLOBAL_RELEVANCE_SYSTEM_PROMPT = (
     "- ALL Technology / AI / Consumer Tech: AI models/OpenAI, software releases, smartphones, gadgets, space missions/NASA, ordinary hacking/ransomware.\n"
     "- ALL Ceremonial / Protocol / PR Fluff: festivals, exhibitions, ceremonies, book fairs, awards, marathons, charity foundation meetings with delegations, routine delegation visits, ribbon-cutting, inaugurating parks/schools/hospitals.\n"
     "- ALL Diplomatic Pleasantries: congratulatory messages, holiday greetings, routine condolences, ambassadors presenting credentials, courtesy visits, routine phone calls.\n"
-    "- ALL sports, celebrity/entertainment news, domestic crime/court trials, traffic accidents, municipal service notices.\n\n"
+    "- ALL sports, celebrity/entertainment news, domestic crime/court trials, traffic accidents, routine municipal service notices "
+    "(EXCEPTION: official Iraq or Kurdistan Region (KRG) Cabinet public holiday, salary, or major citizen decisions such as "
+    "پشووی فەرمی / تعطيل الدوام الرسمي are high-interest local news for our audience — NOT municipal fluff — and MUST pass with score >= 7).\n\n"
     "STRICT Breaking News Rule (`is_breaking`):\n"
     "- Set \"is_breaking\": true ONLY for sudden, unfolding, emergency, high-impact events happening right now (and ONLY when score >= 9): "
     "active military strikes, explosions, missile/drone attacks, assassinations, sudden declarations of war or ceasefires, major earthquakes/natural disasters, "
@@ -446,7 +472,7 @@ GLOBAL_RELEVANCE_SYSTEM_PROMPT = (
     "Scoring Criteria (1 to 10):\n"
     "- 9 to 10 (HIGHEST PRIORITY): Major Southern Kurdistan (Bashur) security/military/drone/missile incidents or major armed conflicts, military escalations, world leader summits, and severe state crises.\n"
     "- 8 (HIGH PASS): Genuine political, military, or security developments taking place in Southern Kurdistan; major regional geopolitics (Iraq, Iran, Turkey, Syria, Israel, Middle East); major strategic state-level treaties or critical sanctions.\n"
-    "- 7 (PASS): Notable international diplomacy, cross-border military crises, or ICJ/ICC state rulings.\n"
+    "- 7 (PASS): Notable international diplomacy, cross-border military crises, ICJ/ICC state rulings, OR official Iraq / Kurdistan Region (KRG) Cabinet public holiday, salary, and major citizen decisions (پشووی فەرمی / تعطيل الدوام الرسمي).\n"
     "- 1 to 6 (STRICTLY REJECT): All off-topic, economy, tech, ceremonial fluff, routine meetings, local crime, sports, entertainment.\n\n"
     "Cross-Language Event Identification & Live Threading:\n"
     "- Include concise standardized ENGLISH `event_key` (lowercase snake_case identifying the SPECIFIC incident), `event_entities` (3 to 5 lowercase English entity/location/topic tokens), and optional `update_type`.\n\n"
@@ -619,6 +645,13 @@ def check_blocked_topic(article: Article) -> Optional[str]:
     if TRAFFIC_MUNICIPAL_AD_PATTERN.search(clean_text):
         return "Blocked topic: traffic/municipal-service notice or advertisement"
 
+    if (
+        DAILY_CALENDAR_RELIGIOUS_PATTERN.search(clean_text)
+        and not SUBSTANTIVE_MILITARY_PATTERN.search(clean_text)
+        and not POLITICS_WAR_PATTERN.search(clean_text)
+    ):
+        return "Blocked topic: daily calendar or religious ceremony card"
+
     return None
 
 
@@ -718,6 +751,8 @@ HIGH_LEVEL_POLITICS_PATTERN = re.compile(
     r"\bmilitary\s+alliances?\b|\bgeopolitical\s+negotiations\b|\bforeign\s+policy\s+(?:shift|change)\b|"
     r"\bkrg\s+and\s+baghdad\b|\berbil\s+and\s+baghdad\b|\bpeshmerga\s+security\b|"
     r"\bregional\s+civil\s+service\s+salaries\b|\bbudget\s+mechanisms?\b|"
+    r"\b(?:official|public|national)\s+holidays?\b|\bcabinet\s+(?:declares?|announces?)\s+(?:a\s+)?(?:public\s+|official\s+)?holidays?\b|"
+    r"پشووی\s+فەرمی|پشووی\s+ڕەسمی|پشووی\s+رەسمی|تعطيل\s+الدوام\s+الرسمي|عطلة\s+رسمية|"
     r"\b(?:major|mass|widespread|large|anti-government)?\s*(?:protests?|demonstrations?|civil\s+unrest|popular\s+uprising)\b|"
     r"خۆپیشاندان(?:ی|ەکان)?|تەقینەوەی\s+جەماوەری|تظاهر(?:ات)?\s*(?:حاشدة|شعبية|عارمة)?|احتجاج(?:ات)?\s*(?:شعبية|واسعة)?|"
     r"هەڵوەشاندنەوەی\s+حکومەت|دەستلەکارکێشانەوەی\s+حکومەت|قەیرانی\s+پەرلەمانی|قەیرانی\s+دەستووری|"
@@ -976,8 +1011,7 @@ def detect_hard_banned_domain(clean_text: str, article: Optional[Article] = None
         return "economy"
 
     if HARD_BANNED_TECH_AI_CYBER_PATTERN.search(clean_text):
-        m = clean_text.lower()
-        if any(k in m for k in ("cyber", "hack", "ransomware", "سایبەری", "هاک", "أمن سيبراني", "فدية")):
+        if re.search(r"(?:\b(?:cyber\w*|hack\w*|ransomware)\b|سایبەری|هاک|أمن\s+سيبراني|فدية)", clean_text, re.IGNORECASE):
             return "cybersecurity"
         return "technology"
 
@@ -1353,7 +1387,7 @@ def normalize_category(raw_category: Optional[str], text_hint: str = "") -> str:
             return "military_conflict"
         if "cyber" in cleaned or "hack" in cleaned:
             return "cybersecurity"
-        if "ai" in cleaned or "tech" in cleaned:
+        if re.search(r"\b(?:ai|tech|technology)\b", cleaned):
             return "ai_tech"
         if "econom" in cleaned or "market" in cleaned or "business" in cleaned or "oil" in cleaned or "ئابووری" in cleaned:
             return "economy_markets"

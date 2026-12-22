@@ -1236,6 +1236,7 @@ class NewsEngine:
                     eligible_new, eval_counts = await self._pipeline.evaluate_batch_candidates(
                         capped_articles,
                         extra_queue_refs=queued_refs,
+                        cycle_start_monotonic=_t0,
                     )
                     counts["rejected"] += eval_counts.get("rejected", 0)
                     if eligible_new:
@@ -1698,6 +1699,7 @@ class NewsEngine:
                     eligible_new, eval_counts = await self._pipeline.evaluate_batch_candidates(
                         capped_articles,
                         extra_queue_refs=queued_refs,
+                        cycle_start_monotonic=time.monotonic(),
                     )
                     counts["rejected"] += eval_counts.get("rejected", 0)
 

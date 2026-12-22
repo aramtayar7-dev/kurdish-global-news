@@ -8,6 +8,7 @@ category labels, emojis, RTL-friendly layout, and clean sentence-boundary trimmi
 from __future__ import annotations
 
 from difflib import SequenceMatcher
+from functools import lru_cache
 import html
 import logging
 import re
@@ -2161,12 +2162,18 @@ def strip_leading_flag_emojis(text: str) -> str:
     return work.strip()
 
 
-def _extract_flags_from_text(text: str, max_flags: int = 3) -> list[str]:
-    """Return up to `max_flags` unique flag emojis ordered strictly by appearance in `text`."""
-    cleaned = _FLAG_OUTLET_DATELINE_STRIP_RE.sub(" ", text or "")
-    cleaned = re.sub(r"(?i)kataib\s+hezbollah|کتائب\s+حزبوڵڵا|کەتائیب\s+حزبوڵڵا|كتائب\s+حزب\s+الله", "Iraq", cleaned)
+_KATAIB_HEZBOLLAH_NORMALIZE_RE = re.compile(
+    r"(?i)kataib\s+hezbollah|کتائب\s+حزبوڵڵا|کەتائیب\s+حزبوڵڵا|كتائب\s+حزب\s+الله"
+)
+
+
+@lru_cache(maxsize=1024)
+def _extract_flags_from_text_cached(text: str, max_flags: int = 3) -> tuple[str, ...]:
+    """Cached core flag extractor returning an immutable tuple of ordered flag emojis."""
+    cleaned = _FLAG_OUTLET_DATELINE_STRIP_RE.sub(" ", text)
+    cleaned = _KATAIB_HEZBOLLAH_NORMALIZE_RE.sub("Iraq", cleaned)
     if not cleaned.strip():
-        return []
+        return ()
 
     raw_hits: list[tuple[int, int, str]] = []
     for flag, pat in _COMPILED_FLAG_EMOJI_MATCHERS:
@@ -2174,7 +2181,7 @@ def _extract_flags_from_text(text: str, max_flags: int = 3) -> list[str]:
             raw_hits.append((m.start(), m.end(), flag))
 
     if not raw_hits:
-        return []
+        return ()
 
     # Sort by earliest start position, preferring longer spans when two terms start at the same offset
     raw_hits.sort(key=lambda item: (item[0], -(item[1] - item[0])))
@@ -2189,7 +2196,14 @@ def _extract_flags_from_text(text: str, max_flags: int = 3) -> list[str]:
             flags.append(flag)
             if len(flags) >= max_flags:
                 break
-    return flags
+    return tuple(flags)
+
+
+def _extract_flags_from_text(text: str, max_flags: int = 3) -> list[str]:
+    """Return up to `max_flags` unique flag emojis ordered strictly by appearance in `text`."""
+    if not text:
+        return []
+    return list(_extract_flags_from_text_cached(text, max_flags))
 
 
 def extract_country_flags(

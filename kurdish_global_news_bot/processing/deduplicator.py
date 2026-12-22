@@ -27,6 +27,7 @@ import logging
 import re
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from functools import lru_cache
 from typing import Any, Optional
 
 from rapidfuzz import fuzz
@@ -198,7 +199,7 @@ _CONCEPT_GROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("loc:sulaymaniyah", ("sulaymaniyah", "slemani", "سلێمانی", "سلیمانیة")),
     ("loc:duhok", ("duhok", "دهۆک", "دهوك")),
     ("loc:kurdistan", ("kurdistan", "krg", "peshmerga", "کوردستان", "پێشمەرگە", "کوردستانی", "کردستان")),
-    ("loc:baghdad_iraq", ("iraq", "iraqi", "baghdad", "anbar", "basra", "عێراق", "بەغدا", "العراق", "بغداد")),
+    ("loc:baghdad_iraq", ("iraq", "iraqi", "baghdad", "anbar", "basra", "عێراق", "بەغدا", "بەسرە", "العراق", "بغداد", "البصرة", "بصرة")),
     ("loc:iran", ("iran", "iranian", "tehran", "ئێران", "تاران", "إيران", "طهران")),
     ("loc:israel", ("israel", "israeli", "tel aviv", "idf", "ئیسرائیل", "إسرائيل", "اسرائيل")),
     ("loc:lebanon_beirut", ("beirut", "lebanon", "lebanese", "hezbollah", "بەیروت", "لوبنان", "بیروت", "بيروت", "لبنان", "اللبناني", "اللبنانية")),
@@ -208,6 +209,10 @@ _CONCEPT_GROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("loc:usa", ("united states", "american", "pentagon", "washington", "white house", "ئەمریکا", "واشنتن", "الأمريكي", "أمريكا", "واشنطن")),
     ("loc:russia", ("russia", "russian", "moscow", "kremlin", "رووسیا", "مۆسکۆ", "روسيا", "موسكو")),
     ("loc:ukraine", ("ukraine", "ukrainian", "kyiv", "ئۆکرانیا", "کیێڤ", "أوكرانيا", "كييف")),
+    ("loc:cuba", ("cuba", "cuban", "havana", "کوبا", "کووبا", "کوبایی", "کووبایی", "هاڤانا", "هافانا", "كوبا", "كوبي", "كوبية")),
+    ("loc:venezuela", ("venezuela", "venezuelan", "caracas", "ڤەنزوێلا", "ڤێنزوێلا", "کاراکاس", "فنزويلا", "كاراكاس")),
+    ("loc:china", ("china", "chinese", "beijing", "چین", "پەکین", "بەیژینگ", "الصين", "بكين")),
+    ("loc:taiwan", ("taiwan", "taiwanese", "taipei", "تایوان", "تایپەی", "تايوان", "تايبيه")),
     ("loc:kuwait", ("kuwait", "kuwaiti", "کوەیت", "کوێت", "کوەیتی", "کوێتی", "الكويت", "كويت", "الكويتي", "الكويتية")),
     ("loc:saudi", ("saudi", "saudi arabia", "riyadh", "jeddah", "سعودیە", "سعوودیە", "ڕیاز", "ریاز", "السعودية", "الرياض")),
     ("loc:uae", ("uae", "emirates", "emirati", "dubai", "abu dhabi", "ئیمارات", "دوبەی", "ئەبوزەبی", "الإمارات", "دبي", "أبوظبي")),
@@ -403,12 +408,17 @@ _BROAD_CONTEXT_TOKENS = {
 
 
 _TOKEN_SYNONYM_MAP: dict[str, str] = {}
+_MULTIWORD_LOC_WORDS: set[str] = set()
 for _concept_name, _forms in _CONCEPT_GROUPS:
     for _form in _forms:
         _norm_form = normalize_arabic_kurdish_text(_form)
         for _key in (_form.lower(), _norm_form):
             if _key and " " not in _key:
                 _TOKEN_SYNONYM_MAP[_key] = _concept_name
+        if _concept_name.startswith("loc:") and " " in _norm_form:
+            for _part in _norm_form.split():
+                if len(_part) >= 2:
+                    _MULTIWORD_LOC_WORDS.add(_part)
 
 
 def _normalize_unicode_text(text: str) -> str:
@@ -549,7 +559,13 @@ def _extract_event_concepts(text: str) -> tuple[set[str], set[str], set[str]]:
     entities: set[str] = set()
     for cap in re.findall(r"\b[A-Z][a-zA-Z0-9]{2,}\b", text or ""):
         low = cap.lower()
-        if low not in _STOPWORDS and low not in _TOKEN_SYNONYM_MAP:
+        if (
+            low not in _STOPWORDS
+            and low not in _TOKEN_SYNONYM_MAP
+            and low not in _MULTIWORD_LOC_WORDS
+            and low not in _BROAD_CONTEXT_TOKENS
+            and low not in _GENERIC_CONFLICT_TOKENS_RAW
+        ):
             entities.add(low)
     for num in re.findall(r"\b\d{2,}\b", norm):
         entities.add(num)
@@ -657,18 +673,9 @@ def _extract_guard_text_parts(obj: Any) -> tuple[str, str, str]:
     return titles, summaries, meta
 
 
-def extract_post_countries(obj: Any) -> set[str]:
-    """
-    Deterministically extract all detected country/region flag codes from an Article,
-    history dict, PublishedEvent, or raw text across English, Arabic, Sorani Kurdish,
-    and literal Unicode flag emojis (stripping newsroom outlet datelines first).
-    """
+@lru_cache(maxsize=1024)
+def _extract_post_countries_cached(raw: str) -> frozenset[str]:
     from processing.content_formatter import _FLAG_OUTLET_DATELINE_STRIP_RE, _extract_flags_from_text
-
-    titles, summaries, meta = _extract_guard_text_parts(obj)
-    raw = " ".join(p for p in (titles, summaries, meta) if p).strip()
-    if not raw:
-        return set()
 
     countries: set[str] = set()
     for emoji_flag in _LITERAL_FLAG_EMOJI_RE.findall(raw):
@@ -684,26 +691,75 @@ def extract_post_countries(obj: Any) -> set[str]:
         if flag not in countries and pat.search(dateline_clean):
             countries.add(flag)
 
-    return countries
+    return frozenset(countries)
+
+
+def extract_post_countries(obj: Any) -> set[str]:
+    """
+    Deterministically extract all detected country/region flag codes from an Article,
+    history dict, PublishedEvent, or raw text across English, Arabic, Sorani Kurdish,
+    and literal Unicode flag emojis (stripping newsroom outlet datelines first).
+    """
+    titles, summaries, meta = _extract_guard_text_parts(obj)
+    raw = " ".join(p for p in (titles, summaries, meta) if p).strip()
+    if not raw:
+        return set()
+    return set(_extract_post_countries_cached(raw))
+
+
+_IRAQ_KURDISTAN_COMPATIBLE_FLAGS: frozenset[str] = frozenset({"☀️", "🇮🇶"})
+
+
+def _has_disjoint_theater_countries(cand: Any, ref: Any) -> tuple[bool, str]:
+    """
+    Return `(is_mismatch, reason)` when two items target disjoint countries/theaters.
+    Checks both full text (titles + summaries + event_meta) and headlines independently so
+    a passing background mention (e.g. 'Iran' in the body of a Cuba-strike story) never
+    masks a clear target-country mismatch between the two headlines.
+    """
+    cand_countries = extract_post_countries(cand)
+    ref_countries = extract_post_countries(ref)
+    if cand_countries and ref_countries:
+        if cand_countries.isdisjoint(ref_countries):
+            return (
+                True,
+                f"country_mismatch:{','.join(sorted(cand_countries))}!={','.join(sorted(ref_countries))}",
+            )
+        cand_theater = cand_countries - _GLOBAL_SUPERPOWER_FLAGS
+        ref_theater = ref_countries - _GLOBAL_SUPERPOWER_FLAGS
+        if cand_theater and ref_theater and cand_theater.isdisjoint(ref_theater):
+            return (
+                True,
+                f"theater_country_mismatch:{','.join(sorted(cand_theater))}!={','.join(sorted(ref_theater))}",
+            )
+
+    cand_titles, _, _ = _extract_guard_text_parts(cand)
+    ref_titles, _, _ = _extract_guard_text_parts(ref)
+    cand_title_theater = extract_post_countries(cand_titles) - _GLOBAL_SUPERPOWER_FLAGS
+    ref_title_theater = extract_post_countries(ref_titles) - _GLOBAL_SUPERPOWER_FLAGS
+    if (
+        cand_title_theater
+        and ref_title_theater
+        and cand_title_theater.isdisjoint(ref_title_theater)
+        and not ((cand_title_theater | ref_title_theater) <= _IRAQ_KURDISTAN_COMPATIBLE_FLAGS)
+    ):
+        return (
+            True,
+            f"theater_country_mismatch:{','.join(sorted(cand_title_theater))}!={','.join(sorted(ref_title_theater))}",
+        )
+
+    return False, ""
 
 
 def has_country_mismatch(cand: Any, ref: Any) -> bool:
     """
     Hard country/theater guard: returns True when both posts have detected countries/flags
     and share ZERO countries in common (or zero local theater countries in common when both
-    involve distinct regional theaters alongside a global superpower like US/EU).
+    involve distinct regional theaters alongside a global superpower like US/EU, or when
+    headlines target disjoint theater countries).
     """
-    cand_countries = extract_post_countries(cand)
-    ref_countries = extract_post_countries(ref)
-    if not cand_countries or not ref_countries:
-        return False
-    if cand_countries.isdisjoint(ref_countries):
-        return True
-    cand_theater = cand_countries - _GLOBAL_SUPERPOWER_FLAGS
-    ref_theater = ref_countries - _GLOBAL_SUPERPOWER_FLAGS
-    if cand_theater and ref_theater and cand_theater.isdisjoint(ref_theater):
-        return True
-    return False
+    is_mismatch, _ = _has_disjoint_theater_countries(cand, ref)
+    return is_mismatch
 
 
 def has_country_mismatch_texts(text_a: str, text_b: str) -> bool:
@@ -749,22 +805,12 @@ def check_threading_country_and_entity_guard(cand: Any, ref: Any) -> tuple[bool,
          air defense, strike, attack, درۆن, مووشەک, هێرش, بەرگری, etc.) are NEVER
          sufficient without a matching country, city/location concept, or concrete named entity.
     """
+    is_mismatch, mismatch_reason = _has_disjoint_theater_countries(cand, ref)
+    if is_mismatch:
+        return False, mismatch_reason
+
     cand_countries = extract_post_countries(cand)
     ref_countries = extract_post_countries(ref)
-
-    if cand_countries and ref_countries:
-        if cand_countries.isdisjoint(ref_countries):
-            return (
-                False,
-                f"country_mismatch:{','.join(sorted(cand_countries))}!={','.join(sorted(ref_countries))}",
-            )
-        cand_theater = cand_countries - _GLOBAL_SUPERPOWER_FLAGS
-        ref_theater = ref_countries - _GLOBAL_SUPERPOWER_FLAGS
-        if cand_theater and ref_theater and cand_theater.isdisjoint(ref_theater):
-            return (
-                False,
-                f"theater_country_mismatch:{','.join(sorted(cand_theater))}!={','.join(sorted(ref_theater))}",
-            )
 
     shared_countries = cand_countries & ref_countries
     if shared_countries:
@@ -801,6 +847,12 @@ _BROAD_LOCATION_CONCEPTS: frozenset[str] = frozenset({
 })
 _BROAD_ACTION_CONCEPTS: frozenset[str] = frozenset({
     "act:strike_explosion",
+    "act:summit_talks",
+})
+_GENERIC_ACTION_CONCEPTS: frozenset[str] = frozenset({
+    "act:strike_explosion",
+    "act:missile_drone",
+    "act:air_ops",
     "act:summit_talks",
 })
 _GENERIC_EVENT_KEY_TOKENS: frozenset[str] = frozenset({
@@ -1389,11 +1441,44 @@ class SemanticDeduplicator:
 
             combined = (0.38 * token_overlap) + (0.32 * token_set) + (0.30 * concept_jaccard)
 
+            shared_specific_places = shared_places - _BROAD_LOCATION_CONCEPTS
+            shared_specific_actions = shared_actions - _GENERIC_ACTION_CONCEPTS
+            shared_specific_entities = {
+                e for e in shared_entities
+                if not _is_generic_conflict_token(e) and e not in _BROAD_CONTEXT_TOKENS
+            }
+            cand_specific_places = cand_places - _BROAD_LOCATION_CONCEPTS
+            ref_specific_places = ref_places - _BROAD_LOCATION_CONCEPTS
+            if (
+                cand_specific_places
+                and ref_specific_places
+                and cand_specific_places.isdisjoint(ref_specific_places)
+            ):
+                continue
+
+            has_only_generic_anchors = (
+                not shared_specific_places
+                and not shared_specific_actions
+                and not shared_specific_entities
+            )
+            if has_only_generic_anchors and token_jaccard == 0.0:
+                continue
+
+            has_specific_anchor = bool(
+                shared_specific_places
+                or len(shared_specific_entities) >= 2
+                or (shared_places and len(shared_specific_entities) >= 1 and bool(shared_specific_actions))
+            )
+            has_real_text_overlap = bool(
+                (token_jaccard >= 0.12 and len(shared_non_loc_tokens) >= 1)
+                or (token_overlap >= 0.28 and len(shared_non_loc_tokens) >= 2)
+                or (token_set >= 0.55 and len(shared_non_loc_tokens) >= 2)
+            )
             concept_anchors = len(shared_places) + len(shared_actions) + (1 if len(shared_entities) >= 1 else 0)
             paraphrase_hit = bool(
-                (shared_places or len(shared_entities) >= 2)
-                and shared_actions
+                shared_actions
                 and (concept_anchors >= 3 or token_overlap >= 0.28 or token_set >= 0.42)
+                and (has_specific_anchor or (shared_places and has_real_text_overlap))
             )
             lexical_entity_hit = bool(
                 len(shared_non_loc_tokens) >= 2
@@ -1403,7 +1488,10 @@ class SemanticDeduplicator:
             )
             combined_hit = bool(
                 combined >= self._semantic_threshold
-                and (len(shared_non_loc_tokens) >= 2 or (bool(shared_actions) and len(shared_tokens) >= 2))
+                and (
+                    len(shared_non_loc_tokens) >= 2
+                    or (bool(shared_specific_places) and bool(shared_actions) and len(shared_tokens) >= 2)
+                )
             )
 
             if paraphrase_hit or lexical_entity_hit or combined_hit:
@@ -1622,17 +1710,6 @@ class SemanticDeduplicator:
                     root_title[:80],
                     root_guard_reason,
                 )
-                has_match_delta, _ = self._detect_material_delta(article, [matched_item])
-                if not has_match_delta:
-                    return DedupResult(
-                        is_duplicate=True,
-                        matched_id=matched_id,
-                        reason=f"Duplicate of matched item; blocked cross-country reply to root ({root_guard_reason})",
-                        stage=match_stage,
-                        matched_title=matched_title,
-                        classification=OUTCOME_DUPLICATE,
-                        thread_root_message_id=None,
-                    )
                 return DedupResult(
                     is_duplicate=False,
                     matched_id=None,

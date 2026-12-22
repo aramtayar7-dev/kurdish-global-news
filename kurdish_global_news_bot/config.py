@@ -100,6 +100,16 @@ AUTO_PUBLISH: bool = _bool(os.getenv("AUTO_PUBLISH"), True)
 # ═══════════════════════════════════════════════════
 MAX_CONCURRENT_SOURCES: int = max(5, _int(os.getenv("MAX_CONCURRENT_SOURCES"), 10))
 MAX_CONCURRENT_ARTICLES: int = _int(os.getenv("MAX_CONCURRENT_ARTICLES"), 3)
+EVALUATION_CONCURRENCY: int = max(1, min(10, _int(os.getenv("EVALUATION_CONCURRENCY"), 5)))
+PRE_SCREEN_IO_TIMEOUT_SECONDS: float = max(
+    1.0, min(15.0, _float(os.getenv("PRE_SCREEN_IO_TIMEOUT_SECONDS"), 5.0))
+)
+EVALUATION_SOFT_TIMEBOX_SECONDS: float = max(
+    10.0, _float(os.getenv("EVALUATION_SOFT_TIMEBOX_SECONDS"), 85.0)
+)
+CYCLE_DEADLINE_SECONDS: float = max(
+    60.0, _float(os.getenv("CYCLE_DEADLINE_SECONDS"), 220.0)
+)
 SOURCE_FETCH_TIMEOUT_SECONDS: float = max(
     3.0, _float(os.getenv("SOURCE_FETCH_TIMEOUT_SECONDS"), 10.0)
 )

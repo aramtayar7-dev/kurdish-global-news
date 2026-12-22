@@ -22,13 +22,12 @@ logger = logging.getLogger("sources.official")
 OFFICIAL_FEEDS: list[dict[str, object]] = [
     {
         "name": "UN News",
-        # Middle East feed first: the all-news URL intermittently 404s from
-        # GitHub Actions runners; both verified 200. Regional feed is also
-        # the more relevant one for this channel.
+        # Disabled: returns 404 intermittently from GitHub Actions runners (wasting ~6s/cycle)
+        # and aligns with the Reuters-only external whitelist policy.
         "url": "https://news.un.org/feed/subscribe/en/news/region/middle-east/feed/rss.xml",
-        "fallback_urls": ["https://news.un.org/feed/subscribe/en/news/all/rss.xml"],
+        "fallback_urls": [],
         "category": "politics_world",
-        "enabled": True,
+        "enabled": False,
     },
     {
         "name": "WHO News",
@@ -52,7 +51,7 @@ OFFICIAL_FEEDS: list[dict[str, object]] = [
         "name": "IAEA News",
         "url": "https://www.iaea.org/feeds/topnews",
         "category": "economy_markets",
-        "enabled": True,
+        "enabled": False,
     },
 ]
 
@@ -66,7 +65,7 @@ class OfficialSourcesAdapter(BaseSource):
 
     async def initialize(self) -> None:
         """Create aiohttp session."""
-        timeout = aiohttp.ClientTimeout(total=REQUEST_TIMEOUT)
+        timeout = aiohttp.ClientTimeout(total=min(REQUEST_TIMEOUT, 5.0))
         self._session = aiohttp.ClientSession(
             timeout=timeout,
             # Browser UA: some official CDNs 404/403 bot user agents.
