@@ -326,7 +326,9 @@ GROQ_API_KEY: str = os.getenv("GROQ_API_KEY", "").strip()
 # ═══════════════════════════════════════════════════
 # Tiered Sorani LLM Translator, Glossary & SQLite Cache
 # ═══════════════════════════════════════════════════
-LLM_TRANSLATOR_ENABLED: bool = _bool(os.getenv("LLM_TRANSLATOR_ENABLED"), True)
+# Always on: a stale repo variable (vars.LLM_TRANSLATOR_ENABLED=false) must not
+# silently disable Gemini translation and force the rate-limited fallback.
+LLM_TRANSLATOR_ENABLED: bool = True
 # Provider mode: "auto" (OpenAI-compatible if LLM_BASE_URL set, else Gemini), "gemini", or "openai"
 LLM_PROVIDER: str = os.getenv("LLM_PROVIDER", "auto").strip().lower() or "auto"
 LLM_API_KEY: str = os.getenv("LLM_API_KEY", "").strip()
@@ -406,7 +408,9 @@ RETENTION_PRUNE_INTERVAL_HOURS: float = max(
 # ═══════════════════════════════════════════════════
 # Article Filtering & Recency
 # ═══════════════════════════════════════════════════
-MAX_ARTICLE_AGE_HOURS: float = float(os.getenv("MAX_ARTICLE_AGE_HOURS", "3.0"))
+# Source fetch window aligned with the 15-min publish rule: fetching 3h of
+# backlog after an outage floods discovery with stale items that can never publish.
+MAX_ARTICLE_AGE_HOURS: float = min(0.25, float(os.getenv("MAX_ARTICLE_AGE_HOURS", "0.25")))
 # Hard cap 15 (user rule): never publish news older than 15 minutes,
 # even if a stale workflow env still sets a larger value.
 MAX_ARTICLE_AGE_MINUTES: int = min(15, _int(os.getenv("MAX_ARTICLE_AGE_MINUTES"), 15))
