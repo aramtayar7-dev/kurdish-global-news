@@ -179,6 +179,19 @@ class ArticlePipeline:
         self._cycle_published_history: Optional[list[dict]] = None
         self._cycle_accepted_refs: list[dict] = []
         self._cycle_corroboration_pool: Optional[list[Article]] = None
+        self._diag: dict[str, int] = {
+            "translated_count": 0, "published_count": 0,
+            "requeued_count": 0, "age_rejected_count": 0,
+        }
+
+    def _diag_inc(self, key: str) -> None:
+        self._diag[key] = int(self._diag.get(key, 0)) + 1
+
+    def consume_cycle_diagnostics(self) -> dict[str, int]:
+        diag = dict(self._diag)
+        for k in self._diag:
+            self._diag[k] = 0
+        return diag
 
     def set_cold_start(self, enabled: bool) -> None:
         """Set whether cold start protection is active."""
@@ -302,6 +315,15 @@ class ArticlePipeline:
             "openrouter_rescued": (
                 int(r_stats.get("openrouter_rescued", 0))
                 + int(t_stats.get("openrouter_rescued", 0))
+            ),
+            "gemini_calls_cycle": (
+                int(r_stats.get("gemini_calls_cycle", 0))
+                + int(t_stats.get("gemini_calls_cycle", 0))
+            ),
+            # Both clients share the same persisted daily counter file.
+            "gemini_calls_today": max(
+                int(r_stats.get("gemini_calls_today", 0)),
+                int(t_stats.get("gemini_calls_today", 0)),
             ),
         }
 
@@ -633,6 +655,7 @@ class ArticlePipeline:
         _age_ref = article.publication_date or getattr(article, "discovered_at", None)
         _young, _age_reason = ArticleValidator.is_recent(_age_ref, max_age_minutes=12)
         if not _young:
+            self._diag_inc("age_rejected_count")
             logger.info("[EXPIRED] Article %s skipped pre-translation (age gate): %s", article_id, _age_reason)
             await self._db.update_article_status(article_id, ArticleStatus.EXPIRED, error_message=f"Age gate pre-translation: {_age_reason}")
             article.status = ArticleStatus.EXPIRED
@@ -791,6 +814,7 @@ class ArticlePipeline:
                 raise TranslationError("Post-normalization text failed strict Sorani gate.")
 
             logger.info("[TIMING] prepare+translate article %s: %.1fs", article_id, time.monotonic() - _prep_t0)
+            self._diag_inc("translated_count")
             logger.info("[TRANSLATED] Article %s translated: '%s' -> '%s'",
                         article_id, article.original_title[:60], article.translated_title[:60])
 
@@ -815,6 +839,7 @@ class ArticlePipeline:
         except TranslationError as e:
             err_str = str(e)
             if _is_transient_quota_or_sorani_error(err_str):
+                self._diag_inc("requeued_count")
                 # Preserve RETRY_PENDING cleanly so rate-limited stories retry next cycle (never skipped/published)
                 await self._db.update_article_status(
                     article_id,
@@ -1034,6 +1059,31 @@ class ArticlePipeline:
             )
 
     async def _publish_immediately(self, article: Article) -> bool:
+        """Publish and always log a publish_result line (message_id or error_type)."""
+        try:
+            ok = await self._publish_immediately_inner(article)
+        except Exception as exc:
+            logger.error(
+                "[DIAG] publish_result article_id=%s ok=false message_id=none error_type=%s",
+                article.id, type(exc).__name__,
+            )
+            raise
+        if ok:
+            self._diag_inc("published_count")
+        elif getattr(article, "status", None) in (
+            ArticleStatus.RETRY_PENDING, ArticleStatus.QUEUED,
+        ):
+            self._diag_inc("requeued_count")
+        logger.info(
+            "[DIAG] publish_result article_id=%s ok=%s message_id=%s error_type=%s status=%s",
+            article.id, str(bool(ok)).lower(),
+            getattr(article, "telegram_message_id", None) or "none",
+            getattr(article, "_publish_error_type", None) or ("none" if ok else "not_published"),
+            getattr(getattr(article, "status", None), "value", getattr(article, "status", None)),
+        )
+        return ok
+
+    async def _publish_immediately_inner(self, article: Article) -> bool:
         """Publish an article to Telegram IMMEDIATELY after final topic & Sorani verification."""
         article_id = article.id
         require_global_guard = self._requires_authoritative_global_guard(article)
@@ -1062,6 +1112,8 @@ class ArticlePipeline:
             _pub_ref, max_age_minutes=MAX_ARTICLE_AGE_MINUTES
         )
         if not _fresh:
+            self._diag_inc("age_rejected_count")
+            article._publish_error_type = "age_expired"
             logger.info("[EXPIRED] Article %s too old to publish: %s", article_id, _fresh_reason)
             if require_global_guard and reservation_id:
                 await self._release_global_reservation_safe(reservation_id, owner_token, "article_too_old")
@@ -1541,6 +1593,7 @@ class ArticlePipeline:
                 article._global_lifecycle_handled = True
                 global_lifecycle_closed = True
 
+            article._publish_error_type = type(e).__name__
             logger.error("Publish error for article %d: %s", article_id, str(e)[:200])
             await self._db.increment_retry(article_id, str(e)[:500])
             self._health.record_failure("publishing", str(e))

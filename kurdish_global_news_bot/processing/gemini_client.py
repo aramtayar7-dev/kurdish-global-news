@@ -15,6 +15,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import os
 import random
 import time
 from typing import Any, Optional
@@ -151,6 +152,38 @@ class GeminiClient:
         self._exhausted_events_cycle: int = 0
         self._openrouter_client: Optional[OpenRouterClient] = None
         self._openrouter_rescued_cycle: int = 0
+        self._calls_cycle: int = 0
+
+    def _daily_counter_path(self) -> str:
+        base = os.path.dirname(os.getenv("DATABASE_PATH", "data/news_bot.db")) or "."
+        return os.path.join(base, "gemini_daily_calls.json")
+
+    def _bump_daily_call_counter(self) -> int:
+        """Persist today's Gemini HTTP attempt count beside the DB cache."""
+        import datetime as _dt
+        today = _dt.datetime.now(_dt.timezone.utc).strftime("%Y-%m-%d")
+        path = self._daily_counter_path()
+        try:
+            data = json.loads(open(path).read()) if os.path.exists(path) else {}
+        except Exception:
+            data = {}
+        count = int(data.get("count", 0)) + 1 if data.get("date") == today else 1
+        try:
+            os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+            with open(path, "w") as fh:
+                json.dump({"date": today, "count": count}, fh)
+        except Exception:
+            pass
+        return count
+
+    def daily_call_count(self) -> int:
+        import datetime as _dt
+        today = _dt.datetime.now(_dt.timezone.utc).strftime("%Y-%m-%d")
+        try:
+            data = json.loads(open(self._daily_counter_path()).read())
+            return int(data.get("count", 0)) if data.get("date") == today else 0
+        except Exception:
+            return 0
 
     def consume_cycle_stats(self) -> dict[str, int]:
         """Return and reset per-cycle Gemini HTTP 429 & quota exhaustion counters."""
@@ -158,10 +191,13 @@ class GeminiClient:
             "http_429_hits": int(self._rate_limit_hits_cycle),
             "quota_exhausted_events": int(self._exhausted_events_cycle),
             "openrouter_rescued": int(self._openrouter_rescued_cycle),
+            "gemini_calls_cycle": int(self._calls_cycle),
+            "gemini_calls_today": int(self.daily_call_count()),
         }
         self._rate_limit_hits_cycle = 0
         self._exhausted_events_cycle = 0
         self._openrouter_rescued_cycle = 0
+        self._calls_cycle = 0
         return stats
 
     @property
@@ -470,6 +506,8 @@ class GeminiClient:
                 "x-goog-api-key": key,
             }
 
+            self._calls_cycle += 1
+            self._bump_daily_call_counter()
             try:
                 async with session.post(endpoint, headers=headers, json=payload) as response:
                     if response.status == 200:
