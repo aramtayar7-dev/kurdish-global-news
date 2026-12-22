@@ -8,6 +8,7 @@ content hashing, fuzzy title matching, and event fingerprinting.
 from __future__ import annotations
 
 import logging
+import time
 from typing import Optional
 
 from rapidfuzz import fuzz
@@ -29,6 +30,18 @@ class DuplicateDetector:
 
     def __init__(self, db: Database) -> None:
         self._db = db
+        # Per-cycle caches: Supabase lookups repeated per article were a
+        # major cycle cost. 120s TTL covers one cycle, refreshes next.
+        self._cache: dict = {}
+
+    async def _cached(self, key, loader):
+        now = time.monotonic()
+        hit = self._cache.get(key)
+        if hit and now - hit[0] < 120.0:
+            return hit[1]
+        val = await loader()
+        self._cache[key] = (now, val)
+        return val
 
     async def is_duplicate(self, article: Article) -> tuple[bool, str]:
         """
@@ -42,7 +55,7 @@ class DuplicateDetector:
 
         # Layer 2: Content hash match (excluding itself)
         if article.content_hash:
-            recent_hashes = await self._db.get_recent_content_hashes(hours=48, exclude_id=article.id)
+            recent_hashes = await self._cached(('hashes',48), lambda: self._db.get_recent_content_hashes(hours=48))
             if article.content_hash in recent_hashes:
                 return True, f"Content hash match: {article.content_hash[:16]}"
 
@@ -64,12 +77,12 @@ class DuplicateDetector:
         if not article.event_fingerprint:
             return False, ""
 
-        published_fps = await self._db.get_published_event_fingerprints(hours=72)
+        published_fps = await self._cached(('fps',72), lambda: self._db.get_published_event_fingerprints(hours=72))
         if article.event_fingerprint in published_fps:
             return True, f"Same event fingerprint already published: {article.event_fingerprint[:16]}"
 
         # Also check fuzzy event similarity against published titles
-        recent_titles = await self._db.get_recent_normalized_titles(hours=48, exclude_id=article.id, only_published=True)
+        recent_titles = await self._cached(('titles',48,True), lambda: self._db.get_recent_normalized_titles(hours=48, only_published=True))
         cand_title_for_guard = article.original_title or article.normalized_title
         for _, existing_title in recent_titles:
             if not existing_title:
@@ -84,7 +97,7 @@ class DuplicateDetector:
 
     async def _check_fuzzy_title(self, article: Article) -> tuple[bool, str]:
         """Check for fuzzy title duplicates."""
-        recent_titles = await self._db.get_recent_normalized_titles(hours=48, exclude_id=article.id)
+        recent_titles = await self._cached(('titles',48,False), lambda: self._db.get_recent_normalized_titles(hours=48))
         cand_title_for_guard = article.original_title or article.normalized_title
 
         for existing_id, existing_title in recent_titles:
@@ -114,7 +127,7 @@ class DuplicateDetector:
             return True  # New event entirely
 
         # Check if this article has substantially different content
-        recent_titles = await self._db.get_recent_normalized_titles(hours=72)
+        recent_titles = await self._cached(('titles',72,False), lambda: self._db.get_recent_normalized_titles(hours=72))
         for _, existing_title in recent_titles:
             if not existing_title:
                 continue
