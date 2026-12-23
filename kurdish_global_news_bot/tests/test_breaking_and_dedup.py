@@ -132,7 +132,7 @@ class TestBreakingNotificationsAndBadge:
         publisher._bot = mock_bot
         publisher._channel_id = "@KurdishGlobalNews"
         publisher._image_handler = MagicMock()
-        publisher._image_handler.download_image = AsyncMock(return_value=None)
+        publisher._image_handler.download_image = AsyncMock(return_value=b"REAL_IMG")
 
         fake_card = tmp_path / "card.jpg"
         fake_card.write_bytes(b"\xff\xd8\xff\xe0dummy")
@@ -145,6 +145,7 @@ class TestBreakingNotificationsAndBadge:
             is_breaking=False,
             importance_score=8.0,
         )
+        normal_art.image_url = "https://reuters.com/media/normal.jpg"
         breaking_art = _make_article(
             translated_title="هێزە جیهانییەکان کۆبوونەوەی بەپەلە ئەنجام دەدەن",
             translated_summary="لە کۆبوونەوەیەکدا بەرپرسانی باڵا تاوتوێی دۆخی ئاسایشی ناوچەکەیان کرد.",
@@ -152,6 +153,7 @@ class TestBreakingNotificationsAndBadge:
             importance_score=9.0,
             url="https://reuters.com/world/brk",
         )
+        breaking_art.image_url = "https://reuters.com/media/brk.jpg"
 
         with patch("tg_bot.publisher.ENABLE_IMAGES", True):
             await publisher.publish_article(normal_art)
@@ -185,7 +187,7 @@ class TestBreakingNotificationsAndBadge:
         publisher._bot = mock_bot
         publisher._channel_id = "@KurdishGlobalNews"
         publisher._image_handler = MagicMock()
-        publisher._image_handler.download_image = AsyncMock(return_value=None)
+        publisher._image_handler.download_image = AsyncMock(return_value=b"REAL_IMG")
 
         fake_card = tmp_path / "kurd_card.jpg"
         fake_card.write_bytes(b"\xff\xd8\xff\xe0dummy")
@@ -201,6 +203,7 @@ class TestBreakingNotificationsAndBadge:
             importance_score=9.0,
             url="https://rudaw.net/kurdistan/interview-1",
         )
+        kurd_interview.image_url = "https://rudaw.net/media/interview.jpg"
         # Even if upstream erroneously passed is_breaking=True on importance_score=8.5, publisher blocks it
         sub9_flagged = _make_article(
             title="Spokesperson Issues Statement on Tariff Talks",
@@ -211,6 +214,7 @@ class TestBreakingNotificationsAndBadge:
             importance_score=8.5,
             url="https://rudaw.net/kurdistan/statement-8",
         )
+        sub9_flagged.image_url = "https://rudaw.net/media/statement.jpg"
 
         with patch("tg_bot.publisher.ENABLE_IMAGES", True):
             await publisher.publish_article(kurd_interview)

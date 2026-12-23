@@ -640,19 +640,12 @@ class TestTelethonSinglePhotoCardResolution:
         publisher = TelegramPublisher()
         mock_bot = MagicMock()
         mock_bot.send_photo = AsyncMock(return_value=SimpleNamespace(message_id=99402))
+        mock_bot.send_message = AsyncMock(return_value=SimpleNamespace(message_id=99403))
         publisher._bot = mock_bot
         publisher._channel_id = "@KurdishGlobalNews"
 
-        captured_card_bytes: list[bytes | None] = []
-        fake_card = tmp_path / "fallback_stock_card.jpg"
-
-        async def _fake_generate_card(art, image_bytes=None, is_breaking=False):
-            captured_card_bytes.append(image_bytes)
-            fake_card.write_bytes(_make_solid_jpeg_bytes(1280, 720, (30, 30, 30)))
-            return fake_card
-
         publisher._card_generator = MagicMock()
-        publisher._card_generator.generate_card_file = AsyncMock(side_effect=_fake_generate_card)
+        publisher._card_generator.generate_card_file = AsyncMock()
 
         art = Article(
             original_title="Deleted photo post fallback test",
@@ -669,8 +662,10 @@ class TestTelethonSinglePhotoCardResolution:
         ):
             msg_id = await publisher.publish_article(art)
 
-        assert msg_id == 99402
-        assert captured_card_bytes == [None]  # Clean fallback to Smart Background
+        # Clean text-only fallback: no card generated, send_photo never called
+        assert msg_id == 99403
+        mock_bot.send_photo.assert_not_awaited()
+        mock_bot.send_message.assert_awaited_once()
+        publisher._card_generator.generate_card_file.assert_not_awaited()
         assert any("Telethon single-photo download failed" in rec.message for rec in caplog.records)
-        assert not fake_card.exists()
 

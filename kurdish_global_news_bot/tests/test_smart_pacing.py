@@ -276,7 +276,7 @@ class TestSmartPacingAndQueueDrain:
             await engine._discovery_cycle()
 
         # Test 1: Exactly 3 published (prioritizing Southern Kurdistan P&W), 3 queued
-        assert mock_bot.send_photo.await_count == 3
+        assert mock_bot.send_message.await_count == 3
         published_rows = await temp_db.get_recent_published_articles(limit=20)
         assert len(published_rows) == 3
         first_two_cats = [a.category for a in published_rows]
@@ -304,6 +304,7 @@ class TestSmartPacingAndQueueDrain:
         rank_mock.reset_mock()
         trans_mock.reset_mock()
         mock_bot.send_photo.reset_mock()
+        mock_bot.send_message.reset_mock()
         sleep_calls.clear()
 
         with patch("core.engine.asyncio.sleep", side_effect=_fake_sleep):
@@ -312,7 +313,7 @@ class TestSmartPacingAndQueueDrain:
         # Test 3: All 3 QUEUED articles drained cleanly with ZERO Gemini calls
         assert rank_mock.await_count == 0
         assert trans_mock.await_count == 0
-        assert mock_bot.send_photo.await_count == 3
+        assert mock_bot.send_message.await_count == 3
         assert sleep_calls == [25.0, 25.0]
 
         remaining_queued = await temp_db.get_queued_articles()
@@ -397,7 +398,7 @@ class TestSmartPacingAndQueueDrain:
             await engine._discovery_cycle()
 
         # Only the breaking story published; normal queued story waited cleanly; 0 sleep called!
-        assert mock_bot.send_photo.await_count == 1
+        assert mock_bot.send_message.await_count == 1
         assert sleep_calls == []
         saved_brk = await temp_db.get_article_by_canonical_url(brk_raw.url)
         assert saved_brk is not None
@@ -607,11 +608,11 @@ class TestSmartPacingAndQueueDrain:
 
         await engine._discovery_cycle()
 
-        mock_bot.send_photo.assert_awaited_once()
-        send_kwargs = mock_bot.send_photo.call_args.kwargs
+        mock_bot.send_message.assert_awaited_once()
+        send_kwargs = mock_bot.send_message.call_args.kwargs
         assert send_kwargs["reply_to_message_id"] == 7500
         assert send_kwargs["allow_sending_without_reply"] is True
-        assert "🔄 نوێکردنەوە | " in send_kwargs["caption"]
+        assert "🔄 نوێکردنەوە | " in send_kwargs["text"]
 
         saved = await temp_db.get_article_by_canonical_url(queued_thread_reply.canonical_url)
         assert saved.status == ArticleStatus.PUBLISHED
@@ -676,7 +677,7 @@ class TestSmartPacingAndQueueDrain:
         with patch("core.engine.asyncio.sleep", side_effect=lambda s: sleep_calls.append(s)):
             await engine._discovery_cycle()
 
-        assert mock_bot.send_photo.await_count == 3
+        assert mock_bot.send_message.await_count == 3
         assert sleep_calls == []
         assert await temp_db.get_queued_articles() == []
 

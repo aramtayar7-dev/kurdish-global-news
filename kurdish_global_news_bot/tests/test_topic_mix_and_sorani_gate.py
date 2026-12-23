@@ -229,6 +229,7 @@ class TestSevenPlusOneTopicMixBalancer:
         msg_obj = MagicMock()
         msg_obj.message_id = 6060
         mock_bot.send_photo = AsyncMock(return_value=msg_obj)
+        mock_bot.send_message = AsyncMock(return_value=msg_obj)
 
         publisher = TelegramPublisher()
         publisher._channel_id = "@KurdishGlobalNews"

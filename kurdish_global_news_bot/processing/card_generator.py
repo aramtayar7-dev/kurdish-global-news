@@ -352,7 +352,8 @@ class NewsCardGenerator:
         Prepare background canvas:
           - Downloaded article photo: adaptive canvas (1280x720 landscape, 1080x1080 square,
             1080x1350 portrait) with face-safe top-biased cropping `(0.5, 0.22)`.
-          - Smart stock theme or geometric fallback (no article photo): stays 16:9 `1280x720`.
+          - No article photo (direct caller only): plain geometric gradient canvas —
+            never loads stock/fallback background image files from disk.
         """
         if image_bytes:
             try:
@@ -368,28 +369,7 @@ class NewsCardGenerator:
                 )
                 return fitted
             except Exception as e:
-                logger.warning("Background image decode failed (%s); using fallback.", e)
-
-        # Smart Location & Topic-Aware Fallback Background (stays 16:9 1280x720)
-        if article is not None:
-            try:
-                from processing.background_selector import resolve_background_bytes
-                bg_bytes = resolve_background_bytes(
-                    article,
-                    backgrounds_dir=self._assets_dir / "backgrounds",
-                )
-                if bg_bytes:
-                    src = Image.open(io.BytesIO(bg_bytes))
-                    src = ImageOps.exif_transpose(src)
-                    src = src.convert("RGBA")
-                    return ImageOps.fit(
-                        src,
-                        CARD_SIZE_LANDSCAPE,
-                        method=Image.Resampling.LANCZOS,
-                        centering=CARD_CROP_CENTERING,
-                    )
-            except Exception as e:
-                logger.warning("Smart fallback background resolution failed (%s); using geometric fallback.", e)
+                logger.warning("Background image decode failed (%s); using geometric fallback.", e)
 
         return self._create_fallback_background()
 

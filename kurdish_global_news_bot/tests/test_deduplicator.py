@@ -182,6 +182,7 @@ class TestCrossLanguageEventFingerprinting:
         msg_obj = MagicMock()
         msg_obj.message_id = 3301
         mock_bot.send_photo = AsyncMock(return_value=msg_obj)
+        mock_bot.send_message = AsyncMock(return_value=msg_obj)
 
         publisher = TelegramPublisher()
         publisher._channel_id = "@KurdishGlobalNews"
@@ -258,10 +259,11 @@ class TestCrossLanguageEventFingerprinting:
              patch.object(pipeline._translator, "translate_article", side_effect=mock_translate):
             res = await pipeline.process_batch([reuters_en, sab_ar, rudaw_ku], max_publish=8)
 
-        # Only ONE article publishes; duplicates blocked BEFORE calling translation/card generation!
+        # Only ONE article publishes (text-only since no real media); duplicates blocked BEFORE calling translation/card generation!
         assert res["published"] == 1
         assert tr_calls == 1
-        mock_bot.send_photo.assert_awaited_once()
+        mock_bot.send_message.assert_awaited_once()
+        mock_bot.send_photo.assert_not_awaited()
         assert await temp_db.is_url_skipped(sab_ar.canonical_url) is True
         assert await temp_db.is_url_skipped(rudaw_ku.canonical_url) is True
 
@@ -301,6 +303,7 @@ class TestPostTranslationSoraniGateAndHistory:
         msg_obj = MagicMock()
         msg_obj.message_id = 4402
         mock_bot.send_photo = AsyncMock(return_value=msg_obj)
+        mock_bot.send_message = AsyncMock(return_value=msg_obj)
 
         publisher = TelegramPublisher()
         publisher._channel_id = "@KurdishGlobalNews"
@@ -365,9 +368,10 @@ class TestPostTranslationSoraniGateAndHistory:
                 max_publish=8,
             )
 
-        # Exactly ONE Kirkuk pipeline story publishes; cand_vs_history (vs 36h DB) & the duplicate Kirkuk story are skipped!
+        # Exactly ONE Kirkuk pipeline story publishes (text-only); cand_vs_history (vs 36h DB) & the duplicate Kirkuk story are skipped!
         assert res["published"] == 1
-        assert mock_bot.send_photo.await_count == 1
+        assert mock_bot.send_message.await_count == 1
+        mock_bot.send_photo.assert_not_awaited()
         assert "Duplicate story blocked:" in caplog.text
         assert await temp_db.is_url_skipped(cand_vs_history.canonical_url) is True
         kirkuk_skipped = [

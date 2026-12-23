@@ -1458,7 +1458,12 @@ class ArticlePipeline:
                         fp = article.event_fingerprint or article.compute_event_fingerprint()
                         canon_ev_key = resolve_article_canonical_event_key(article)
                         domain = extract_source_domain(article.original_url, article.source_name)
-                        has_media = bool(getattr(article, "_last_published_has_media", True))
+                        default_has_media = bool(
+                            getattr(article, "image_url", None)
+                            or getattr(article, "video_url", None)
+                            or getattr(article, "media_group", None)
+                        )
+                        has_media = bool(getattr(article, "_last_published_has_media", default_has_media))
                         rendered = str(getattr(article, "_last_published_text", "") or "")
                         if not rendered:
                             rendered = (

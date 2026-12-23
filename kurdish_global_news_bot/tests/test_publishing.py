@@ -338,12 +338,13 @@ class TestTelegramVideoPublishingAndFallback:
     async def test_publish_video_breaking_alert_and_fallback_to_card_when_branding_fails(self, tmp_path):
         from tg_bot.publisher import TelegramPublisher
 
-        # Case 1: Branding fails (returns None) -> seamlessly falls back to branded photo card using video thumbnail
+        # Case 1: Branding fails (returns None) and thumbnail download returns None -> falls back cleanly to text-only
         mock_bot = AsyncMock()
-        photo_msg = MagicMock()
-        photo_msg.message_id = 8843
+        text_msg = MagicMock()
+        text_msg.message_id = 8843
         mock_bot.send_video = AsyncMock()
-        mock_bot.send_photo = AsyncMock(return_value=photo_msg)
+        mock_bot.send_photo = AsyncMock()
+        mock_bot.send_message = AsyncMock(return_value=text_msg)
 
         pub = TelegramPublisher()
         pub._channel_id = "@KurdishGlobalNews"
@@ -369,12 +370,13 @@ class TestTelegramVideoPublishingAndFallback:
 
         assert msg_id == 8843
         mock_bot.send_video.assert_not_awaited()
-        mock_bot.send_photo.assert_awaited_once()
+        mock_bot.send_photo.assert_not_awaited()
+        mock_bot.send_message.assert_awaited_once()
         pub._image_handler.download_image.assert_awaited_once_with("https://cdn4.telegram-cdn.org/file/thumb_4201.jpg")
-        photo_kwargs = mock_bot.send_photo.call_args.kwargs
-        assert "📡 @KurdishGlobalNews" in photo_kwargs["caption"]
-        assert "Sabereen Plus" not in photo_kwargs["caption"]
-        assert "https://t.me/Sabren_News1/4201" not in photo_kwargs["caption"]
+        text_kwargs = mock_bot.send_message.call_args.kwargs
+        assert "📡 @KurdishGlobalNews" in text_kwargs["text"]
+        assert "Sabereen Plus" not in text_kwargs["text"]
+        assert "https://t.me/Sabren_News1/4201" not in text_kwargs["text"]
 
         # Case 2: True emergency video (score >= 9.0 + is_breaking=True) uses alert notification + prefix
         mock_bot.send_video.reset_mock()

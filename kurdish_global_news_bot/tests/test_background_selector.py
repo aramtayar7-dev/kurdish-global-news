@@ -46,23 +46,19 @@ from storage.models import Article
 # ═══════════════════════════════════════════════════
 
 def test_all_11_canonical_backgrounds_exist():
-    """Verify that all 11 canonical fallback background PNGs exist in assets/backgrounds."""
-    assert BACKGROUNDS_DIR.exists(), f"Directory not found: {BACKGROUNDS_DIR}"
-
-    for theme in CANONICAL_THEMES:
-        bg_path = BACKGROUNDS_DIR / f"{theme}.png"
-        assert bg_path.exists(), f"Missing default background for theme: {theme} at {bg_path}"
-        assert bg_path.is_file()
-        assert bg_path.stat().st_size > 1000, f"File {bg_path} appears empty or truncated"
+    """Verify that all stock/fallback background images have been removed from assets/backgrounds."""
+    assert not BACKGROUNDS_DIR.exists() or not any(
+        p.suffix.lower() in {".jpg", ".jpeg", ".png", ".webp"}
+        for p in BACKGROUNDS_DIR.rglob("*")
+        if p.is_file()
+    ), f"Stock background images must be removed from {BACKGROUNDS_DIR}"
 
 
 def test_default_backgrounds_are_valid_1280x720_images():
-    """Verify each default background can be decoded by PIL and has exact 1280x720 dimensions."""
-    for theme in CANONICAL_THEMES:
-        bg_path = BACKGROUNDS_DIR / f"{theme}.png"
-        with Image.open(bg_path) as img:
-            assert img.size == (1280, 720), f"Theme {theme} has invalid size {img.size}, expected (1280, 720)"
-            assert img.mode in ("RGB", "RGBA"), f"Theme {theme} has unexpected mode {img.mode}"
+    """Verify logo, fonts, and flag assets remain intact after removing stock backgrounds."""
+    assert (ASSETS_DIR / "logo.png").is_file()
+    assert (ASSETS_DIR / "fonts").is_dir() and any((ASSETS_DIR / "fonts").glob("*.ttf"))
+    assert (ASSETS_DIR / "flags").is_dir() and any((ASSETS_DIR / "flags").glob("*.png"))
 
 
 # ═══════════════════════════════════════════════════
@@ -318,7 +314,7 @@ def test_custom_jpg_overrides_default_png(tmp_path: Path):
         canonical_url="https://example.com/test-article-1",
     )
 
-    selector = BackgroundSelector(backgrounds_dir=tmp_path)
+    selector = BackgroundSelector(backgrounds_dir=tmp_path, enabled=True)
     resolved = selector.resolve_path(art)
     assert resolved is not None
     assert resolved == jpg_file
@@ -334,22 +330,22 @@ def test_extension_priority_order(tmp_path: Path):
     # Only .png exists -> picks .png
     f_png = tmp_path / f"{theme}.png"
     f_png.write_bytes(b"png")
-    assert resolve_background_path(art, backgrounds_dir=tmp_path) == f_png
+    assert resolve_background_path(art, backgrounds_dir=tmp_path, enabled=True) == f_png
 
     # Add .webp -> picks .webp over .png
     f_webp = tmp_path / f"{theme}.webp"
     f_webp.write_bytes(b"webp")
-    assert resolve_background_path(art, backgrounds_dir=tmp_path) == f_webp
+    assert resolve_background_path(art, backgrounds_dir=tmp_path, enabled=True) == f_webp
 
     # Add .jpeg -> picks .jpeg over .webp
     f_jpeg = tmp_path / f"{theme}.jpeg"
     f_jpeg.write_bytes(b"jpeg")
-    assert resolve_background_path(art, backgrounds_dir=tmp_path) == f_jpeg
+    assert resolve_background_path(art, backgrounds_dir=tmp_path, enabled=True) == f_jpeg
 
     # Add .jpg -> picks .jpg over .jpeg
     f_jpg = tmp_path / f"{theme}.jpg"
     f_jpg.write_bytes(b"jpg")
-    assert resolve_background_path(art, backgrounds_dir=tmp_path) == f_jpg
+    assert resolve_background_path(art, backgrounds_dir=tmp_path, enabled=True) == f_jpg
 
 
 # ═══════════════════════════════════════════════════
@@ -377,7 +373,7 @@ def test_deterministic_numbered_variant_selection(tmp_path: Path):
         category="kurdistan",
     )
 
-    selector = BackgroundSelector(backgrounds_dir=tmp_path)
+    selector = BackgroundSelector(backgrounds_dir=tmp_path, enabled=True)
     res_a1 = selector.resolve_path(art_a)
     res_a2 = selector.resolve_path(art_a)
     # Consistency check: exact same article always yields the exact same variant

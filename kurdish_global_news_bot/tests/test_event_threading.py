@@ -226,6 +226,7 @@ class TestThreeWayClassificationAndGuardrails:
         photo_reply_msg = MagicMock()
         photo_reply_msg.message_id = 8101
         mock_bot.send_photo = AsyncMock(return_value=photo_reply_msg)
+        mock_bot.send_message = AsyncMock(return_value=photo_reply_msg)
 
         video_reply_msg = MagicMock()
         video_reply_msg.message_id = 8102
@@ -274,12 +275,12 @@ class TestThreeWayClassificationAndGuardrails:
             ok_photo = await pipeline.process_article(update_photo)
 
         assert ok_photo is True
-        mock_bot.send_photo.assert_awaited_once()
-        p_kwargs = mock_bot.send_photo.call_args.kwargs
+        mock_bot.send_message.assert_awaited_once()
+        p_kwargs = mock_bot.send_message.call_args.kwargs
         assert p_kwargs["reply_to_message_id"] == 8100
         assert p_kwargs["allow_sending_without_reply"] is True
-        assert "🔄 نوێکردنەوە | " in p_kwargs["caption"]
-        assert len(p_kwargs["caption"]) <= 1024
+        assert "🔄 نوێکردنەوە | " in p_kwargs["text"]
+        assert len(p_kwargs["text"]) <= 4096
 
         saved_reply = await temp_db.get_article_by_canonical_url(update_photo.canonical_url)
         assert saved_reply is not None
@@ -318,10 +319,10 @@ class TestThreeWayClassificationAndGuardrails:
         assert "🔴 بەپەلە | " in v_kwargs["caption"]
         assert len(v_kwargs["caption"]) <= 1024
 
-        # Deleted root BadRequest fallback on send_photo -> retries cleanly without reply_to_message_id
+        # Deleted root BadRequest fallback on send_message -> retries cleanly without reply_to_message_id
         fallback_msg = MagicMock()
         fallback_msg.message_id = 8109
-        mock_bot.send_photo = AsyncMock(
+        mock_bot.send_message = AsyncMock(
             side_effect=[BadRequest("Message to be replied not found"), fallback_msg]
         )
         deleted_root_reply = _make_article(
@@ -334,8 +335,8 @@ class TestThreeWayClassificationAndGuardrails:
         )
         deleted_root_reply.is_thread_update = True
         assert await publisher.publish_article(deleted_root_reply) == 8109
-        assert mock_bot.send_photo.await_count == 2
-        assert "reply_to_message_id" not in mock_bot.send_photo.call_args_list[1].kwargs
+        assert mock_bot.send_message.await_count == 2
+        assert "reply_to_message_id" not in mock_bot.send_message.call_args_list[1].kwargs
 
     @pytest.mark.asyncio
     async def test_cooldown_blocks_non_breaking_but_breaking_bypasses_cooldown(self, temp_db):

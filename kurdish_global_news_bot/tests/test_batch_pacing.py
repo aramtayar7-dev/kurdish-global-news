@@ -438,9 +438,10 @@ async def test_5_post_batch_1_minute_sequential_pacing_timestamps_and_resilience
             sleep_calls.append(secs)
             clock["now"] = clock["now"] + timedelta(seconds=secs)
 
-        # Wrap send_photo / send_video to log publish wall-clock times & fail post #4 once transiently
+        # Wrap send_photo / send_message / send_video to log publish wall-clock times & fail post #4 once transiently
         call_counter = {"n": 0}
         orig_send_photo = pub._bot.send_photo
+        orig_send_message = pub._bot.send_message
         orig_send_video = pub._bot.send_video
 
         async def _timed_send(*args, **kwargs):
@@ -448,12 +449,18 @@ async def test_5_post_batch_1_minute_sequential_pacing_timestamps_and_resilience
             call_counter["n"] += 1
             return await orig_send_photo(*args, **kwargs)
 
+        async def _timed_send_msg(*args, **kwargs):
+            post_timestamps.append(clock["now"].strftime("%H:%M:%S"))
+            call_counter["n"] += 1
+            return await orig_send_message(*args, **kwargs)
+
         async def _timed_send_video(*args, **kwargs):
             post_timestamps.append(clock["now"].strftime("%H:%M:%S"))
             call_counter["n"] += 1
             return await orig_send_video(*args, **kwargs)
 
         pub._bot.send_photo = AsyncMock(side_effect=_timed_send)
+        pub._bot.send_message = AsyncMock(side_effect=_timed_send_msg)
         pub._bot.send_video = AsyncMock(side_effect=_timed_send_video)
 
         async def _fake_brand(video_url: str, **kwargs):
@@ -469,7 +476,7 @@ async def test_5_post_batch_1_minute_sequential_pacing_timestamps_and_resilience
             await engine._discovery_cycle()
 
         # Exactly 5 posts published sequentially at 1-minute intervals!
-        total_sent = pub._bot.send_photo.await_count + pub._bot.send_video.await_count
+        total_sent = pub._bot.send_photo.await_count + pub._bot.send_message.await_count + pub._bot.send_video.await_count
         assert total_sent == 5
         # Exactly 4 sleeps of 60s (between posts 1->2..4->5), ZERO sleep after post 5!
         assert sleep_calls == [60.0] * 4
@@ -553,7 +560,7 @@ async def test_15_minute_persisted_rest_cooldown_stateless_and_continuous(tmp_pa
             await engine._discovery_cycle()
 
         mock_src.fetch_articles.assert_awaited_once()
-        mock_bot.send_photo.assert_awaited_once()
+        mock_bot.send_message.assert_awaited_once()
         assert cont_sleeps == [900.0]
     finally:
         await db.close()
@@ -626,7 +633,7 @@ async def test_mid_batch_single_post_failure_continues_remaining_posts(tmp_path,
             await engine._discovery_cycle()
 
         # Post #2 failed transiently, yet posts #1, #3, #4 all published (3 total)!
-        assert mock_bot.send_photo.await_count == 3
+        assert mock_bot.send_message.await_count == 3
         assert len(sleep_calls) == 3
         assert all(59.0 <= s <= 60.0 for s in sleep_calls)
     finally:

@@ -262,6 +262,7 @@ class TestStrictCountryRegionThreadingGuard:
 
         mock_bot = AsyncMock()
         mock_bot.send_photo = AsyncMock(return_value=MagicMock(message_id=9155))
+        mock_bot.send_message = AsyncMock(return_value=MagicMock(message_id=9155))
 
         publisher = TelegramPublisher()
         publisher._channel_id = "@KurdishGlobalNews"
@@ -302,8 +303,8 @@ class TestStrictCountryRegionThreadingGuard:
             published = await pipeline.process_article(kw_post)
 
         assert published is True
-        mock_bot.send_photo.assert_awaited_once()
-        send_kwargs = mock_bot.send_photo.call_args.kwargs
+        mock_bot.send_message.assert_awaited_once()
+        send_kwargs = mock_bot.send_message.call_args.kwargs
         assert "reply_to_message_id" not in send_kwargs
 
         saved = await temp_db.get_article_by_canonical_url(kw_post.canonical_url)
@@ -491,6 +492,7 @@ class TestStrictCountryRegionThreadingGuard:
         # 2. Full end-to-end ArticlePipeline -> TelegramPublisher verification
         mock_bot = AsyncMock()
         mock_bot.send_photo = AsyncMock(return_value=MagicMock(message_id=9205))
+        mock_bot.send_message = AsyncMock(return_value=MagicMock(message_id=9205))
 
         publisher = TelegramPublisher()
         publisher._channel_id = "@KurdishGlobalNews"
@@ -532,8 +534,8 @@ class TestStrictCountryRegionThreadingGuard:
             ok = await pipeline.process_article(kw_followup)
 
         assert ok is True
-        mock_bot.send_photo.assert_awaited_once()
-        send_kwargs = mock_bot.send_photo.call_args.kwargs
+        mock_bot.send_message.assert_awaited_once()
+        send_kwargs = mock_bot.send_message.call_args.kwargs
         assert send_kwargs["reply_to_message_id"] == 9200
         assert send_kwargs["allow_sending_without_reply"] is True
 

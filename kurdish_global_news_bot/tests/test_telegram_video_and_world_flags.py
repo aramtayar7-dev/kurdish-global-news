@@ -484,10 +484,11 @@ class TestThreadUpdateSendVideoAndFallbackWarning:
     @pytest.mark.asyncio
     async def test_video_fallback_to_photo_card_logs_exact_reason_at_warning(self, caplog):
         mock_bot = AsyncMock()
-        photo_msg = MagicMock()
-        photo_msg.message_id = 88811
-        mock_bot.send_photo = AsyncMock(return_value=photo_msg)
+        text_msg = MagicMock()
+        text_msg.message_id = 88811
+        mock_bot.send_photo = AsyncMock()
         mock_bot.send_video = AsyncMock()
+        mock_bot.send_message = AsyncMock(return_value=text_msg)
 
         publisher = TelegramPublisher()
         publisher._channel_id = "@KurdishGlobalNews"
@@ -518,7 +519,8 @@ class TestThreadUpdateSendVideoAndFallbackWarning:
             msg_id = await publisher.publish_article(art)
 
         assert msg_id == 88811
-        mock_bot.send_photo.assert_awaited_once()
+        mock_bot.send_photo.assert_not_awaited()
         mock_bot.send_video.assert_not_awaited()
+        mock_bot.send_message.assert_awaited_once()
         warn_msgs = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
-        assert any("video_download_http_403" in m and "Video fallback to branded photo card" in m for m in warn_msgs)
+        assert any("video_download_http_403" in m and "Video fallback" in m for m in warn_msgs)

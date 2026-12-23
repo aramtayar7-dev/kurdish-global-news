@@ -294,7 +294,8 @@ class TelegramPublisher:
                 or "unknown_video_failure"
             )
             logger.warning(
-                "Video fallback to branded photo card for '%s' (reason=%s, is_thread_update=%s, reply_to=%s, video_url=%s).",
+                "Video fallback for '%s' (reason=%s, is_thread_update=%s, reply_to=%s, video_url=%s); "
+                "using real photo card if available or clean text-only post.",
                 (article.original_title or "")[:60],
                 fb_reason,
                 bool(getattr(article, "is_thread_update", False)),
@@ -303,6 +304,7 @@ class TelegramPublisher:
             )
 
         if ENABLE_IMAGES:
+            article._no_real_media = False  # type: ignore[attr-defined]
             message_id = await self._publish_with_card(article)
             if message_id is not None:
                 article._telegram_outcome = "published"  # type: ignore[attr-defined]
@@ -313,14 +315,20 @@ class TelegramPublisher:
                     (article.original_title or "")[:60],
                 )
                 return None
-            if not getattr(article, "_card_generation_failed", False):
+            if getattr(article, "_no_real_media", False):
+                logger.info(
+                    "No real media available for '%s'; publishing as clean text-only message.",
+                    (article.original_title or "")[:60],
+                )
+            elif not getattr(article, "_card_generation_failed", False):
                 logger.warning(
                     "Visual news card was rendered for '%s' but send_photo failed; "
                     "not falling back to plain text.",
                     (article.original_title or "")[:60],
                 )
                 return None
-            logger.info("Card generation raised an unhandled error, falling back to text-only.")
+            else:
+                logger.info("Card generation raised an unhandled error, falling back to text-only.")
 
         msg_id = await self._publish_text_only(article)
         if msg_id is not None:
@@ -1099,13 +1107,20 @@ class TelegramPublisher:
                             )
                         else:
                             logger.info(
-                                "Stripping watermarked image (%s) from unofficial source '%s'; using clean background.",
+                                "Stripping watermarked image (%s) from unofficial source '%s'; falling back to text-only.",
                                 wm_reason,
                                 getattr(article, "source_name", "Unknown"),
                             )
                             image_bytes = None
                             article.image_url = ""
 
+        # No real downloaded photo -> publish cleanly as text-only (no stock/fallback card)
+        if image_bytes is None:
+            article._no_real_media = True  # type: ignore[attr-defined]
+            article._card_generation_failed = False  # type: ignore[attr-defined]
+            return None
+
+        article._no_real_media = False  # type: ignore[attr-defined]
         article._card_generation_failed = False  # type: ignore[attr-defined]
         reply_markup = None
         caption = self._trim_caption_at_sentence(
@@ -1114,25 +1129,13 @@ class TelegramPublisher:
         card_path: Optional[Path] = None
 
         try:
-            try:
-                card_path = await self._card_generator.generate_card_file(
-                    article, image_bytes=image_bytes, is_breaking=breaking
-                )
-            except Exception as gen_exc:
-                if image_bytes is not None:
-                    logger.warning(
-                        "Card generation with downloaded image failed (%s); retrying with Smart Background.",
-                        str(gen_exc)[:150],
-                    )
-                    card_path = await self._card_generator.generate_card_file(
-                        article, image_bytes=None, is_breaking=breaking
-                    )
-                else:
-                    raise
+            card_path = await self._card_generator.generate_card_file(
+                article, image_bytes=image_bytes, is_breaking=breaking
+            )
         except Exception as card_err:
             article._card_generation_failed = True  # type: ignore[attr-defined]
             logger.error(
-                "Card generation raised unhandled error (%s): %s",
+                "Card generation with real photo raised error (%s): %s; falling back to text-only.",
                 type(card_err).__name__,
                 str(card_err)[:200],
             )

@@ -203,7 +203,7 @@ class TestPublisherInlineButtonIntegration:
         pub = TelegramPublisher()
         pub._channel_id = "@KurdishGlobalNews"
         pub._bot = mock_bot
-        pub._image_handler.download_image = AsyncMock(return_value=None)
+        pub._image_handler.download_image = AsyncMock(return_value=b"REAL_IMG_BYTES")
         pub._card_generator.generate_card_file = AsyncMock(return_value=fake_card)
 
         threaded_art = _make_article(
@@ -211,6 +211,7 @@ class TestPublisherInlineButtonIntegration:
             source_name="Kurdistan24 Sorani",
             thread_root_message_id=400,
         )
+        threaded_art.image_url = "https://www.kurdistan24.net/media/story555.jpg"
 
         with patch.object(GeminiClient, "generate_json", new=AsyncMock()) as mock_gemini:
             # 1. Branded card (send_photo) keeps reply_to_message_id and NEVER attaches external source link/button
@@ -253,7 +254,7 @@ class TestPublisherInlineButtonIntegration:
         pub = TelegramPublisher()
         pub._channel_id = "@KurdishGlobalNews"
         pub._bot = mock_bot
-        pub._image_handler.download_image = AsyncMock(return_value=None)
+        pub._image_handler.download_image = AsyncMock(return_value=b"REAL_IMG_BYTES")
         pub._card_generator.generate_card_file = AsyncMock(return_value=fake_card)
 
         art = _make_article(
@@ -261,6 +262,7 @@ class TestPublisherInlineButtonIntegration:
             source_name="Reuters",
             thread_root_message_id=321,
         )
+        art.image_url = "https://www.reuters.com/media/pic.jpg"
 
         with patch("tg_bot.publisher.ENABLE_IMAGES", True):
             msg_id = await pub.publish_article(art)
@@ -313,7 +315,7 @@ class TestTextOnlyTelegramAndXVisualCardsAndButtons:
         pub._bot = mock_bot
         pub._image_handler.download_image = AsyncMock(return_value=None)
 
-        # 1. Text-only Telegram post with NO external URL -> renders real visual card via background_selector + card_generator
+        # 1. Text-only Telegram post with NO media -> publishes cleanly via send_message (no stock card)
         tg_text_art = _make_article(
             url="https://t.me/rudawdigital/8801",
             source_name="Rudaw",
@@ -322,15 +324,15 @@ class TestTextOnlyTelegramAndXVisualCardsAndButtons:
         tg_text_art.image_url = ""
         tg_text_art.video_url = None
         msg_tg = await pub.publish_article(tg_text_art)
-        assert msg_tg == 801
-        mock_bot.send_photo.assert_awaited_once()
-        mock_bot.send_message.assert_not_awaited()
-        # Blocked t.me/ link has no inline button by default
-        assert "reply_markup" not in mock_bot.send_photo.call_args.kwargs
+        assert msg_tg == 802
+        mock_bot.send_photo.assert_not_awaited()
+        mock_bot.send_message.assert_awaited_once()
+        assert "reply_markup" not in mock_bot.send_message.call_args.kwargs
+        assert "📡 @KurdishGlobalNews" in mock_bot.send_message.call_args.kwargs["text"]
 
-        mock_bot.send_photo.reset_mock()
+        mock_bot.send_message.reset_mock()
 
-        # 2. Text-only post carrying a web URL -> renders visual card with NO external button or URL
+        # 2. Text-only post carrying a web URL -> publishes cleanly via send_message with NO external button or URL
         x_text_art = _make_article(
             url="https://x.com/RudawEnglish/status/8802",
             source_name="Rudaw",
@@ -340,19 +342,19 @@ class TestTextOnlyTelegramAndXVisualCardsAndButtons:
         x_text_art.image_url = ""
         x_text_art.video_url = None
         msg_x = await pub.publish_article(x_text_art)
-        assert msg_x == 801
-        mock_bot.send_photo.assert_awaited_once()
-        mock_bot.send_message.assert_not_awaited()
-        assert "reply_markup" not in mock_bot.send_photo.call_args.kwargs
-        assert "rudaw.net" not in mock_bot.send_photo.call_args.kwargs["caption"]
-        assert "📡 @KurdishGlobalNews" in mock_bot.send_photo.call_args.kwargs["caption"]
+        assert msg_x == 802
+        mock_bot.send_photo.assert_not_awaited()
+        mock_bot.send_message.assert_awaited_once()
+        assert "reply_markup" not in mock_bot.send_message.call_args.kwargs
+        assert "rudaw.net" not in mock_bot.send_message.call_args.kwargs["text"]
+        assert "📡 @KurdishGlobalNews" in mock_bot.send_message.call_args.kwargs["text"]
 
     @pytest.mark.asyncio
     async def test_no_plain_text_fallback_when_card_rendered_only_on_card_generation_error(self, tmp_path):
         fake_card = tmp_path / "card_ok.jpg"
         fake_card.write_bytes(b"VALID_CARD_BYTES")
 
-        # Case A: Card renders cleanly, send_photo caption rejected once -> retries send_photo (NO plain-text fallback!)
+        # Case A: Real photo card renders cleanly, send_photo caption rejected once -> retries send_photo (NO plain-text fallback!)
         mock_bot = AsyncMock()
         mock_bot.send_photo = AsyncMock(
             side_effect=[BadRequest("Message caption is too long"), MagicMock(message_id=901)]
@@ -362,15 +364,17 @@ class TestTextOnlyTelegramAndXVisualCardsAndButtons:
         pub = TelegramPublisher()
         pub._channel_id = "@KurdishGlobalNews"
         pub._bot = mock_bot
+        pub._image_handler.download_image = AsyncMock(return_value=b"REAL_PHOTO_BYTES")
         pub._card_generator.generate_card_file = AsyncMock(return_value=fake_card)
 
         tg_art = _make_article(url="https://t.me/Kurdistan24news/901", source_name="Kurdistan24")
+        tg_art.image_url = "https://example.com/photo901.jpg"
         msg_id = await pub.publish_article(tg_art)
         assert msg_id == 901
         assert mock_bot.send_photo.await_count == 2
         mock_bot.send_message.assert_not_awaited()
 
-        # Case B: Card renders cleanly, send_photo raises hard error -> returns None, STILL never falls back to plain text!
+        # Case B: Real photo card renders cleanly, send_photo raises hard error -> returns None, STILL never falls back to plain text!
         fake_card.write_bytes(b"VALID_CARD_BYTES")
         mock_bot.send_photo = AsyncMock(side_effect=RuntimeError("Telegram upload outage"))
         mock_bot.send_message.reset_mock()

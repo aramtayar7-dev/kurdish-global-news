@@ -293,6 +293,7 @@ class TestThreadGuardNoDuplicateFallthrough:
 
         mock_bot = AsyncMock()
         mock_bot.send_photo = AsyncMock(return_value=MagicMock(message_id=6199))
+        mock_bot.send_message = AsyncMock(return_value=MagicMock(message_id=6199))
         publisher = TelegramPublisher()
         publisher._channel_id = "@KurdishGlobalNews"
         publisher._bot = mock_bot
@@ -332,8 +333,9 @@ class TestThreadGuardNoDuplicateFallthrough:
             published = await pipeline.process_article(cand)
 
         assert published is True
-        mock_bot.send_photo.assert_awaited_once()
-        send_kwargs = mock_bot.send_photo.call_args.kwargs
+        mock_bot.send_message.assert_awaited_once()
+        mock_bot.send_photo.assert_not_awaited()
+        send_kwargs = mock_bot.send_message.call_args.kwargs
         assert "reply_to_message_id" not in send_kwargs
 
         saved = await temp_db.get_article_by_canonical_url(cand.canonical_url)
