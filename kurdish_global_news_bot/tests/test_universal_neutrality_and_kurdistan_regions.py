@@ -61,6 +61,57 @@ class TestUniversalPartisanNeutralizer:
         # Idempotent
         assert sanitize_neutral_sorani_text(sanitized) == sanitized
 
+    def test_regression_persian_zionist_regime_pre_and_sorani_post_translation(self):
+        from processing.sorani_linter import lint_sorani_text
+
+        # Exact live Sorani leak from fallback translation of Persian sources
+        sorani_leak = "فلۆریدا سزای سێ وڵاتی ئەورووپی دەدات بە تۆمەتی پشتیوانی لە رژێمی زایۆنیستی"
+        for fn in (
+            sanitize_neutral_sorani_text,
+            normalize_neutral_terminology,
+            apply_universal_sorani_neutralizer,
+            lambda s: lint_sorani_text(s)[0],
+        ):
+            out = fn(sorani_leak)
+            assert "زایۆنی" not in out
+            assert "زایۆنیستی" not in out
+            assert "ئیسرائیل" in out
+
+        # All requested Sorani safety-net variants
+        sorani_cases = [
+            ("ڕژێمی زایۆنیستی هێرشی کرد", "ئیسرائیل", ("زایۆنی", "زایۆنیستی")),
+            ("قەوارەی داگیرکەری زایۆنی ڕایگەیاند", "ئیسرائیل", ("زایۆنی", "داگیرکەر")),
+            ("دەسەڵاتی زایۆنی لە ناوچەکە", "ئیسرائیل", ("زایۆنی", "دەسەڵاتی")),
+            ("زایۆنیستەکان و زایۆنییەکان کشانەوە", "ئیسرائیلییەکان", ("زایۆنیستەکان", "زایۆنییەکان")),
+            ("سوپای داگیرکەر و هێزە داگیرکەرەکان", "سوپای ئیسرائیل", ("داگیرکەر",)),
+        ]
+        for raw, expected, forbidden in sorani_cases:
+            out = sanitize_neutral_sorani_text(raw)
+            assert expected in out
+            for bad in forbidden:
+                assert bad not in out
+
+        # Persian pre-translation neutralization (IRNA, Fars, Mehrnews, KhabarFouri)
+        persian_cases = [
+            ("حمایت از رژیم صهیونیستی در منطقه", "اسرائیل", ("صهیونیستی", "رژیم")),
+            ("رژیم اشغالگر قدس و رژیم اشغالگر و رژیم جعلی صهیونیستی", "اسرائیل", ("اشغالگر", "جعلی", "صهیونیستی")),
+            ("صهیونیست‌ها و صهیونیستها عقب‌نشینی کردند", "اسرائیلی‌ها", ("صهیونیست",)),
+            ("نظامیان صهیونیست وارد شدند", "ارتش اسرائیل", ("صهیونیست",)),
+            ("دشمن صهیونیستی در شمال", "اسرائیل", ("دشمن", "صهیونیستی")),
+            ("دشمن آمریکایی و آمریکای جنایتکار و شیطان بزرگ", "آمریکا", ("دشمن", "جنایتکار", "شیطان")),
+            ("دشمن سعودی در بیانیه", "عربستان سعودی", ("دشمن",)),
+        ]
+        for fa_in, expected_fa, forbidden_fa in persian_cases:
+            pre = sanitize_arabic_source_text(fa_in)
+            assert expected_fa in pre
+            for bad in forbidden_fa:
+                assert bad not in pre
+
+            # Direct Sorani post-translation sanitizer also clears leaked untranslated Persian
+            post = sanitize_neutral_sorani_text(fa_in)
+            for bad in forbidden_fa:
+                assert bad not in post
+
     def test_regression_saudi_mercenaries_arabic_pre_and_post_translation(self):
         arabic = "قصف استهدف مواقع مرتزقة العدو السعودي في محافظة مأرب."
         pre = sanitize_arabic_source_text(arabic)

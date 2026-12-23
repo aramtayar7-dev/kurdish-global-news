@@ -293,6 +293,8 @@ async def test_sanitizer_integrated_before_publish():
     pub = TelegramPublisher()
     pub._bot = MagicMock()
     pub._bot.send_photo = AsyncMock(return_value=MagicMock(message_id=42))
+    pub._image_handler = MagicMock()
+    pub._image_handler.download_image = AsyncMock(return_value=_make_valid_png_bytes())
     pub._card_generator = MagicMock()
     card_path = Path(BOT_ROOT / "data" / "test_dummy_card.jpg")
     card_path.parent.mkdir(parents=True, exist_ok=True)
@@ -306,6 +308,7 @@ async def test_sanitizer_integrated_before_publish():
         source_name="Rudaw",
         category="Kurdistan",
         original_url="https://rudaw.net/test",
+        image_url="https://rudaw.net/media/test.jpg",
     )
     try:
         msg_id = await pub.publish_article(art)
@@ -596,6 +599,7 @@ async def test_telegram_k24_image_url_preserved_through_pipeline_to_publisher(tm
         pub._channel_id = "@KurdishGlobalNews"
         pub._bot = AsyncMock()
         pub._bot.send_photo = AsyncMock(return_value=MagicMock(message_id=9191))
+        pub._bot.send_message = AsyncMock(return_value=MagicMock(message_id=9192))
 
         valid_png = _make_valid_png_bytes(64, 64)
         fake_card = tmp_path / "k24_card.jpg"
@@ -648,9 +652,8 @@ async def test_telegram_k24_image_url_preserved_through_pipeline_to_publisher(tm
         assert mock_cdn_dl.call_args.args[0] == cdn_photo_url
         assert pub._card_generator.generate_card_file.call_args.kwargs["image_bytes"] == valid_png
 
-        # 2. Kurdistan24news post without extracted photo -> stays empty (no og:image leak) & falls back to luxury background
+        # 2. Kurdistan24news post without extracted photo -> stays empty (no og:image leak) & publishes cleanly as text-only
         pub._card_generator.generate_card_file.reset_mock()
-        fake_card.write_bytes(b"JPG")
         k24_no_photo = Article(
             original_url="https://t.me/Kurdistan24news/778",
             canonical_url="https://t.me/Kurdistan24news/778",
@@ -671,7 +674,8 @@ async def test_telegram_k24_image_url_preserved_through_pipeline_to_publisher(tm
         ok_no_photo = await pipeline.process_article(k24_no_photo)
         assert ok_no_photo is True
         assert k24_no_photo.image_url == ""
-        assert pub._card_generator.generate_card_file.call_args.kwargs["image_bytes"] is None
+        pub._card_generator.generate_card_file.assert_not_awaited()
+        pub._bot.send_message.assert_awaited_once()
     finally:
         await db.close()
 

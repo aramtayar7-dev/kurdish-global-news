@@ -82,6 +82,31 @@ def record_global_selection(url_or_id: str) -> None:
         _ACTIVE_GLOBAL_SELECTIONS.append((now, url_or_id))
 
 
+def check_volume_caps(
+    *,
+    posts_last_hour: int = 0,
+    posts_last_24h: int = 0,
+    score: float = 0.0,
+    is_breaking: bool = False,
+) -> tuple[bool, str]:
+    """
+    Enforce rolling volume caps (`MAX_POSTS_PER_24H=100`, `MAX_POSTS_PER_HOUR=6`):
+      - Hard 24h cap blocks further publishing once `posts_last_24h >= MAX_POSTS_PER_24H`
+        (urgent `score >= 9.5` crises may still bypass soft hourly pacing).
+      - Soft hourly cap blocks non-urgent posts once `posts_last_hour >= MAX_POSTS_PER_HOUR`.
+    Returns `(allowed, reason)`.
+    """
+    cap_24h = int(getattr(config, "MAX_POSTS_PER_24H", 100) or 100)
+    cap_hour = int(getattr(config, "MAX_POSTS_PER_HOUR", 6) or 6)
+    is_urgent_crisis = float(score or 0.0) >= 9.5 and bool(is_breaking or float(score or 0.0) >= 9.5)
+
+    if posts_last_24h >= cap_24h and not is_urgent_crisis:
+        return False, f"max_posts_per_24h_reached({posts_last_24h}>={cap_24h})"
+    if posts_last_hour >= cap_hour and not is_urgent_crisis:
+        return False, f"max_posts_per_hour_reached({posts_last_hour}>={cap_hour})"
+    return True, "ok"
+
+
 def compute_cycle_search_cap(
     *,
     telegram_candidates_count: int,

@@ -199,6 +199,111 @@ _AR_EXPLICIT_PRE_RULES: tuple[tuple[re.Pattern[str], str], ...] = (
     ),
 )
 
+# Explicit Persian pre-translation partisan epithet rules (IRNA, Fars, Mehrnews, KhabarFouri)
+# Note: preserve Persian ZWNJ (\u200C) inside words like `صهیونیست‌ها` by ordering longest first
+# and matching explicit word boundaries without forbidding internal ZWNJ.
+_FA_LB = r"(?<![A-Za-z0-9_\u0621-\u064A\u0660-\u0669\u0671-\u06D5\u06F0-\u06F9])"
+_FA_RB = r"(?![A-Za-z0-9_\u0621-\u064A\u0660-\u0669\u0671-\u06D5\u06F0-\u06F9])"
+_FA_EXPLICIT_PRE_RULES: tuple[tuple[re.Pattern[str], str], ...] = (
+    # Longest phrases first so partial matches never leave stray adjectives behind
+    (
+        re.compile(rf"{_FA_LB}رژیم\s+جعلی\s+صهیونیست[یي]{_FA_RB}"),
+        "اسرائیل",
+    ),
+    (
+        re.compile(rf"{_FA_LB}رژیم\s+اشغالگر\s+قدس{_FA_RB}"),
+        "اسرائیل",
+    ),
+    (
+        re.compile(rf"{_FA_LB}رژیم\s+صهیونیست[یي]{_FA_RB}"),
+        "اسرائیل",
+    ),
+    (
+        re.compile(rf"{_FA_LB}رژیم\s+اشغالگر{_FA_RB}"),
+        "اسرائیل",
+    ),
+    (
+        re.compile(rf"{_FA_LB}نظامیان\s+صهیونیست{_FA_RB}"),
+        "ارتش اسرائیل",
+    ),
+    (
+        re.compile(rf"{_FA_LB}صهیونیست(?:\u200C|\s)?ها{_FA_RB}"),
+        "اسرائیلی‌ها",
+    ),
+    (
+        re.compile(rf"{_FA_LB}دشمن\s+صهیونیست[یي]{_FA_RB}"),
+        "اسرائیل",
+    ),
+    (
+        re.compile(rf"{_FA_LB}دشمن\s+[آا]مر[یي]کا[یي][یي]{_FA_RB}"),
+        "آمریکا",
+    ),
+    (
+        re.compile(rf"{_FA_LB}دشمن\s+سعود[یي]{_FA_RB}"),
+        "عربستان سعودی",
+    ),
+    (
+        re.compile(rf"{_FA_LB}[آا]مر[یي]کا[یي]\s+جنا[یي]تکار{_FA_RB}"),
+        "آمریکا",
+    ),
+    (
+        re.compile(rf"{_FA_LB}ش[یي]طان\s+بزرگ{_FA_RB}"),
+        "آمریکا",
+    ),
+)
+
+# Sorani post-translation safety net for leaked Persian/Arabic Zionist & occupier epithets
+_KU_ZIONIST_OCCUPIER_RULES: tuple[tuple[re.Pattern[str], str], ...] = (
+    # Longest phrases first: `رژێمی داگیرکەری زایۆنی`, `رژێمی زایۆنیستی`, etc. -> `ئیسرائیل`
+    (
+        re.compile(
+            rf"{_BOUNDARY_LEFT}"
+            rf"(?:رژێم[یى]|ڕژێم[یى]|قەوارە[یى]|دەسەڵات[یى]|کیان[یى])\s+"
+            rf"(?:داگیرکەر[یى]\s+زایۆنیست[یى]|داگیرکەر[یى]\s+زایۆن[یى]|زایۆنیست[یى]{{1,2}}|زایۆن[یى]{{1,2}}|داگیرکەر)"
+            rf"(?P<suffix>دا|ەوە|یش)?"
+            rf"{_BOUNDARY_RIGHT}"
+        ),
+        r"ئیسرائیل\g<suffix>",
+    ),
+    (
+        re.compile(rf"{_BOUNDARY_LEFT}(?:زایۆنیستەکان[یى]|زایۆنییەکان[یى]|زایۆنییەکان[یى]){_BOUNDARY_RIGHT}"),
+        "ئیسرائیلییەکانی",
+    ),
+    (
+        re.compile(rf"{_BOUNDARY_LEFT}(?:زایۆنیستەکان|زایۆنییەکان){_BOUNDARY_RIGHT}"),
+        "ئیسرائیلییەکان",
+    ),
+    (
+        re.compile(rf"{_BOUNDARY_LEFT}(?:سوپا[یى]\s+داگیرکەر|هێزە\s+داگیرکەرەکان)(?P<suffix>دا|ەوە|یش)?{_BOUNDARY_RIGHT}"),
+        r"سوپای ئیسرائیل\g<suffix>",
+    ),
+    # Also neutralize any raw Persian partisan phrases that leaked untranslated into Sorani output
+    (
+        re.compile(rf"{_FA_LB}رژیم\s+(?:جعلی\s+صهیونیست[یي]|اشغالگر\s+قدس|صهیونیست[یي]|اشغالگر){_FA_RB}"),
+        "ئیسرائیل",
+    ),
+    (
+        re.compile(rf"{_FA_LB}نظامیان\s+صهیونیست{_FA_RB}"),
+        "سوپای ئیسرائیل",
+    ),
+    (
+        re.compile(rf"{_FA_LB}صهیونیست(?:\u200C|\s)?ها{_FA_RB}"),
+        "ئیسرائیلییەکان",
+    ),
+    (
+        re.compile(rf"{_FA_LB}دشمن\s+صهیونیست[یي]{_FA_RB}"),
+        "ئیسرائیل",
+    ),
+    (
+        re.compile(rf"{_FA_LB}(?:دشمن\s+[آا]مر[یي]کا[یي][یي]|[آا]مر[یي]کا[یي]\s+جنا[یي]تکار|ش[یي]طان\s+بزرگ){_FA_RB}"),
+        "ئەمریکا",
+    ),
+    (
+        re.compile(rf"{_FA_LB}دشمن\s+سعود[یي]{_FA_RB}"),
+        "سعودیە",
+    ),
+)
+
 _AR_STANDALONE_MERCENARIES_ENEMY_RE = re.compile(
     rf"{_BOUNDARY_LEFT}(?P<proc>و|ف|ب|ل)?مرتزق[ةه]\s+(?:العدو|العدوان){_BOUNDARY_RIGHT}"
 )
@@ -313,8 +418,10 @@ def sanitize_arabic_source_text(text: str) -> str:
 
     work = _AR_ENEMY_COUNTRY_RE.sub(_sub_enemy_country, work)
 
-    # 4. Explicit Israel/US/Zionist/Iran/Syria pre-translation rules
+    # 4. Explicit Israel/US/Zionist/Iran/Syria pre-translation rules (Arabic + Persian)
     for pat, repl in _AR_EXPLICIT_PRE_RULES:
+        work = pat.sub(repl, work)
+    for pat, repl in _FA_EXPLICIT_PRE_RULES:
         work = pat.sub(repl, work)
 
     # 5. Standalone `مرتزقة العدو` / `مرتزقة <X>` / bare `المرتزقة` / `العملاء`
@@ -520,6 +627,10 @@ def apply_universal_sorani_neutralizer(text: str) -> str:
         work,
     )
     work = _KU_GENERIC_MERCENARIES_OF_RE.sub("چەکدارانی سەر بە ", work)
+
+    # 5b. Sorani & leaked Persian Zionist/occupier partisan epithet safety net
+    for pat, repl in _KU_ZIONIST_OCCUPIER_RULES:
+        work = pat.sub(repl, work)
 
     # 6. Normalize Arabic trailing `ه` (U+0647) in common Sorani country names (`سعودیه` -> `سعودیە`)
     for pat, repl in _KU_COUNTRY_TRAILING_HEH_RULES:

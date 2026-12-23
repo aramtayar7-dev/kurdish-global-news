@@ -1635,6 +1635,42 @@ def article_selection_sort_key(article: Article) -> tuple:
     return (me_rank, tier_order, breaking_rank, prio_video_rank, regional_rank, src_prio, score, pub)
 
 
+def get_required_relevance_score(
+    article: Article,
+    *,
+    region: Optional[str] = None,
+) -> float:
+    """
+    Return the tiered minimum score required to publish `article`:
+      - Tier 1 (Kurdistan / Iraq / Middle East): `MIN_TIER1_RELEVANCE_SCORE` (default 7.5)
+      - Tier 2 (Global / Rest of World): `MIN_TIER2_RELEVANCE_SCORE` (default 8.5)
+    """
+    eff_region = (region or "").strip().lower()
+    if eff_region not in (REGION_KURDISTAN_BASHUR, REGION_MIDDLE_EAST, REGION_GLOBAL):
+        eff_region = classify_geographic_region(article)
+    if eff_region in (REGION_KURDISTAN_BASHUR, REGION_MIDDLE_EAST) or is_middle_east_priority(article):
+        return float(getattr(config, "MIN_TIER1_RELEVANCE_SCORE", 7.5))
+    return float(getattr(config, "MIN_TIER2_RELEVANCE_SCORE", 8.5))
+
+
+def passes_tiered_relevance_score(
+    score: float,
+    article: Article,
+    *,
+    region: Optional[str] = None,
+) -> tuple[bool, float]:
+    """
+    Check whether `score` meets the geographic tier threshold (`>= 7.5` Tier-1,
+    `>= 8.5` Tier-2). Returns `(passed, required_threshold)`.
+    """
+    required = get_required_relevance_score(article, region=region)
+    try:
+        numeric = float(score)
+    except (TypeError, ValueError):
+        return False, required
+    return numeric >= required, required
+
+
 class ImportanceRanker:
     """Scores and classifies article importance using Gemini AI + rule-based scoring."""
 
@@ -1738,7 +1774,8 @@ class ImportanceRanker:
         if "score" not in data:
             raise GeminiAPIError("Missing 'score' field in Gemini classifier response.")
 
-        score = max(1, min(10, int(round(float(data["score"])))))
+        score_raw = max(1.0, min(10.0, float(data["score"])))
+        score: float | int = int(score_raw) if score_raw.is_integer() else round(score_raw, 1)
         raw_is_breaking = bool(data.get("is_breaking", False))
         raw_category = str(data.get("category", "")).strip()
         clean_hint = clean_article_event_text(article)
@@ -1754,8 +1791,8 @@ class ImportanceRanker:
         if category == "kurdistan" and is_genuine_kurdistan_event(article) and threshold <= score < 8:
             score = 8
 
-        # Strict breaking gate: only True if Gemini returned True AND score >= 9
-        is_breaking = bool(raw_is_breaking and score >= 9)
+        # Strict breaking gate: only True if Gemini returned True AND score >= 9.0
+        is_breaking = bool(raw_is_breaking and float(score) >= 9.0)
         reason = str(data.get("reason", "")).strip() or "Classified by Gemini relevance gatekeeper"
         ev_key = normalize_event_key(data.get("event_key", ""))
         ev_entities = normalize_event_entities(data.get("event_entities"))
@@ -1767,12 +1804,22 @@ class ImportanceRanker:
         else:
             region = classify_geographic_region(article)
 
+        tier_passed, required_tier_score = passes_tiered_relevance_score(
+            float(score), article, region=region
+        )
+        effective_passed = bool(float(score) >= threshold and tier_passed)
+        if not tier_passed and float(score) >= threshold:
+            reason = (
+                f"{reason} [filtered: score {score} < {required_tier_score:.1f} "
+                f"for region={region}]"
+            )
+
         return RelevanceEvaluation(
             score=score,
             is_breaking=is_breaking,
             category=category,
             reason=reason,
-            passed=(score >= threshold),
+            passed=effective_passed,
             used_fallback=False,
             event_key=ev_key,
             event_entities=ev_entities,

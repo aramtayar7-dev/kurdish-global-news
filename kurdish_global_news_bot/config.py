@@ -120,6 +120,20 @@ SOURCE_FETCH_TIMEOUT_SECONDS: float = max(
 MIN_IMPORTANCE_SCORE: float = _float(os.getenv("MIN_IMPORTANCE_SCORE"), 0.4)
 MIN_SOURCE_CREDIBILITY: float = _float(os.getenv("MIN_SOURCE_CREDIBILITY"), 0.3)
 MIN_GLOBAL_RELEVANCE_SCORE: int = _int(os.getenv("MIN_GLOBAL_RELEVANCE_SCORE"), 7)
+# Tiered publication selectivity thresholds (~80-100 high-impact stories/24h)
+MIN_TIER1_RELEVANCE_SCORE: float = max(
+    1.0, min(10.0, _float(os.getenv("MIN_TIER1_RELEVANCE_SCORE"), 7.5))
+)
+MIN_TIER2_RELEVANCE_SCORE: float = max(
+    1.0, min(10.0, _float(os.getenv("MIN_TIER2_RELEVANCE_SCORE"), 8.5))
+)
+# Hard & soft volume caps to prevent channel flooding & daily quota burn
+MAX_POSTS_PER_24H: int = max(1, _int(os.getenv("MAX_POSTS_PER_24H"), 100))
+MAX_POSTS_PER_HOUR: int = max(1, _int(os.getenv("MAX_POSTS_PER_HOUR"), 6))
+MAX_POSTS_PER_CYCLE: int = max(1, _int(os.getenv("MAX_POSTS_PER_CYCLE"), 3))
+# Night silent mode (Erbil/Baghdad UTC+3): non-breaking posts stay silent between 00:00 and 07:00
+NIGHT_SILENT_START_HOUR: int = max(0, min(23, _int(os.getenv("NIGHT_SILENT_START_HOUR"), 0)))
+NIGHT_SILENT_END_HOUR: int = max(0, min(23, _int(os.getenv("NIGHT_SILENT_END_HOUR"), 7)))
 
 # ═══════════════════════════════════════════════════
 # Feature Toggles
@@ -264,7 +278,7 @@ GEMINI_MODEL: str = resolve_default_gemini_model(
     os.getenv("LLM_BASE_URL"),
     DEFAULT_GEMINI_MODEL,
 )
-MAX_GEMINI_CANDIDATES_PER_CYCLE: int = _int(os.getenv("MAX_GEMINI_CANDIDATES_PER_CYCLE"), 25)
+MAX_GEMINI_CANDIDATES_PER_CYCLE: int = _int(os.getenv("MAX_GEMINI_CANDIDATES_PER_CYCLE"), 12)
 GEMINI_RANK_BATCH_SIZE: int = max(1, min(15, _int(os.getenv("GEMINI_RANK_BATCH_SIZE"), 12)))
 GEMINI_KEY_COOLDOWN_SECONDS: float = _float(os.getenv("GEMINI_KEY_COOLDOWN_SECONDS"), 60.0)
 GEMINI_QUOTA_COOLDOWN_SECONDS: float = _float(os.getenv("GEMINI_QUOTA_COOLDOWN_SECONDS"), 300.0)

@@ -28,6 +28,7 @@ from storage.utils import (
 )
 from core.balancer import (
     can_admit_global_post,
+    check_volume_caps,
     get_article_source_key,
     get_source_bucket,
     interleave_round_robin_by_source,
@@ -1321,10 +1322,28 @@ class NewsEngine:
             candidates = sort_batch_with_breaking_fast_lane(list(plan.selected)) + tier1_subs + tier2_subs
             substitute_pool = []
             tried_ids: set[int] = set()
+            from storage.utils import parse_utc_timestamp as _parse_utc_ts
+
             _prefetch: dict[int, asyncio.Task] = {}
+            _hour_cutoff = self._utc_now() - timedelta(hours=1)
+            posts_last_hour = 0
+            for _rp in (recent_published or []):
+                _rp_dt = _parse_utc_ts(getattr(_rp, "published_at", None) or getattr(_rp, "discovered_at", None))
+                if _rp_dt is not None and _rp_dt >= _hour_cutoff:
+                    posts_last_hour += 1
 
             for _ci, art in enumerate(candidates):
                 if counts["published"] >= target_posts:
+                    substitute_pool.append(art)
+                    continue
+                cap_ok, cap_reason = check_volume_caps(
+                    posts_last_hour=posts_last_hour + counts["published"],
+                    posts_last_24h=total_posts_last_24h + counts["published"],
+                    score=float(getattr(art, "importance_score", 0.0) or 0.0),
+                    is_breaking=bool(getattr(art, "is_breaking", False)),
+                )
+                if not cap_ok:
+                    logger.info("[VOLUME CAP] Deferring article %s (%s)", art.id, cap_reason)
                     substitute_pool.append(art)
                     continue
                 if art.id is not None:

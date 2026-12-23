@@ -9,6 +9,7 @@ IPv4-hardened HTTPXRequest, and temporary card file cleanup.
 from __future__ import annotations
 
 import asyncio
+from datetime import datetime, timedelta, timezone
 import io
 import logging
 import os
@@ -99,6 +100,51 @@ _TELEGRAM_CDN_DOMAINS: tuple[str, ...] = (
     "telegram.org",
 )
 _MAX_TELEGRAM_CDN_REDIRECTS = 5
+
+
+def is_erbil_night_silent_window(now: Optional[datetime] = None) -> bool:
+    """
+    Return True when local Erbil/Baghdad time (`Asia/Baghdad`, UTC+3 fallback) falls
+    inside the configured quiet hours (`NIGHT_SILENT_START_HOUR`..`NIGHT_SILENT_END_HOUR`,
+    default `00:00`–`07:00`).
+    """
+    ref = now or datetime.now(timezone.utc)
+    if ref.tzinfo is None:
+        ref = ref.replace(tzinfo=timezone.utc)
+    try:
+        from zoneinfo import ZoneInfo
+
+        local_dt = ref.astimezone(ZoneInfo("Asia/Baghdad"))
+    except Exception:
+        local_dt = ref.astimezone(timezone(timedelta(hours=3)))
+    start_h = int(getattr(config, "NIGHT_SILENT_START_HOUR", 0))
+    end_h = int(getattr(config, "NIGHT_SILENT_END_HOUR", 7))
+    hour = local_dt.hour
+    if start_h == end_h:
+        return False
+    if start_h < end_h:
+        return start_h <= hour < end_h
+    return hour >= start_h or hour < end_h
+
+
+def should_disable_notification(
+    article: Optional[Article],
+    *,
+    is_breaking: bool = False,
+    now: Optional[datetime] = None,
+) -> bool:
+    """
+    Determine Telegram `disable_notification`:
+      - Genuine breaking emergencies (`is_breaking=True` and `score >= 9.0`) stay audible 24/7.
+      - Non-breaking posts between `00:00–07:00` Erbil time (UTC+3) are always silent.
+      - Outside quiet hours, preserve normal behavior (`not is_breaking`).
+    """
+    score = float(getattr(article, "importance_score", 0.0) or 0.0) if article is not None else 0.0
+    if is_breaking and score >= 9.0:
+        return False
+    if is_erbil_night_silent_window(now=now):
+        return True
+    return not is_breaking
 
 
 def is_telegram_cdn_url(url: str) -> bool:
@@ -472,7 +518,7 @@ class TelegramPublisher:
         article._album_fallback_reason = ""  # type: ignore[attr-defined]
         breaking = is_strict_breaking(article)
         article.is_breaking = breaking
-        disable_notification = not breaking
+        disable_notification = should_disable_notification(article, is_breaking=breaking)
         reply_root_id = getattr(article, "thread_root_message_id", None)
         brand_enabled = bool(getattr(config, "BRAND_VIDEO_WATERMARK", True))
         photo_brand_enabled = bool(getattr(config, "BRAND_ALBUM_PHOTO_WATERMARK", True))
@@ -744,7 +790,7 @@ class TelegramPublisher:
         article._video_fallback_reason = ""  # type: ignore[attr-defined]
         breaking = is_strict_breaking(article)
         article.is_breaking = breaking
-        disable_notification = not breaking
+        disable_notification = should_disable_notification(article, is_breaking=breaking)
         reply_root_id = getattr(article, "thread_root_message_id", None)
 
         pre_branded = getattr(article, "_prepared_branded_video_path", None)
@@ -1063,7 +1109,7 @@ class TelegramPublisher:
 
         breaking = is_strict_breaking(article)
         article.is_breaking = breaking
-        disable_notification = not breaking
+        disable_notification = should_disable_notification(article, is_breaking=breaking)
         reply_root_id = getattr(article, "thread_root_message_id", None)
 
         image_bytes: Optional[bytes] = None
@@ -1225,7 +1271,7 @@ class TelegramPublisher:
 
         breaking = is_strict_breaking(article)
         article.is_breaking = breaking
-        disable_notification = not breaking
+        disable_notification = should_disable_notification(article, is_breaking=breaking)
         reply_root_id = getattr(article, "thread_root_message_id", None)
         reply_markup = None
         text = self._formatter.format_telegram_message(
