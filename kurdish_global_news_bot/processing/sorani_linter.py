@@ -509,18 +509,26 @@ def run_number_guard(
 
 
 def lint_sorani_text(text: str) -> tuple[str, list[str]]:
-    """Apply deterministic character normalization, literal AI-slip repairs, and neutrality safety net."""
+    """Apply deterministic character normalization, CTA stripping, literal AI-slip repairs, and neutrality safety net."""
     if not text:
         return "", []
-    from processing.neutrality_sanitizer import apply_universal_sorani_neutralizer
+    from processing.neutrality_sanitizer import (
+        apply_universal_sorani_neutralizer,
+        strip_channel_cta_lines,
+    )
 
-    step1, fixes1 = normalize_stray_arabic_chars(text)
+    step0 = strip_channel_cta_lines(text)
+    fixes: list[str] = ["channel_cta_stripped"] if step0 != text.strip() else []
+    step1, fixes1 = normalize_stray_arabic_chars(step0)
     step2, fixes2 = fix_literal_ai_slips(step1)
     step3 = apply_universal_sorani_neutralizer(step2)
-    fixes = fixes1 + fixes2
+    step4 = strip_channel_cta_lines(step3)
+    fixes.extend(fixes1 + fixes2)
     if step3 != step2:
         fixes.append("neutrality_epithet_sanitized")
-    return step3, fixes
+    if step4 != step3 and "channel_cta_stripped" not in fixes:
+        fixes.append("channel_cta_stripped")
+    return step4, fixes
 
 
 def lint_sorani_article(

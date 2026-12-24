@@ -116,13 +116,16 @@ def strip_rss_boilerplate(text: str) -> str:
     if not text:
         return ""
 
-    cleaned = text.strip()
+    from processing.neutrality_sanitizer import strip_channel_cta_lines
+
+    cleaned = strip_channel_cta_lines(text.strip())
     for _ in range(3):
         prev = cleaned
         for pat in _RSS_BOILERPLATE_PATTERNS:
             cleaned = pat.sub(" ", cleaned).strip()
         # Strip lingering bracketed ellipses or bare trailing '...' left by truncated RSS descriptions
         cleaned = re.sub(r"(?:\.{3}|…)\s*$", "", cleaned).strip()
+        cleaned = strip_channel_cta_lines(cleaned)
         if cleaned == prev:
             break
     return re.sub(r"[ \t]{2,}", " ", cleaned).strip()

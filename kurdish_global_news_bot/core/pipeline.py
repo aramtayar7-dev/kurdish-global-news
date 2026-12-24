@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 from contextlib import suppress
 import logging
+import re
 import time
 from typing import Optional
 import uuid
@@ -127,6 +128,29 @@ def _is_transient_quota_or_sorani_error(err_msg: str) -> bool:
         tok in lower
         for tok in ("429", "quota", "cooldown", "exhausted", "rate limit", "timed out", "timeout")
     )
+
+
+_URGENT_DROUGHT_RESCUE_RE = re.compile(
+    r"(?i)(?:\b(?:airstrikes?|missiles?|drones?|explosions?|blast|ceasefire|assassination|"
+    r"killed|attack(?:s|ed|ing)?|strikes?|urgent|breaking)\b|"
+    r"هێرش|مووشەک|درۆن|تەقینەوە|ئاگربەست|کوژراو|تیرۆر|بەپەلە|"
+    r"قصف|غار[ةه]|صاروخ|مسير[ةه]|انفجار|وقف\s+إطلاق\s+النار|مقتل|اغتيال|عاجل)"
+)
+
+
+def is_high_priority_or_keyword_urgent(article: Article) -> bool:
+    """
+    Return True when an article should seamlessly fall back to OpenRouter / Google Translate
+    during Gemini 429 exhaustion rather than stalling into a multi-hour PUBLISH_DROUGHT.
+    """
+    try:
+        score = float(getattr(article, "importance_score", 0.0) or 0.0)
+    except (TypeError, ValueError):
+        score = 0.0
+    if score >= 8.0 or bool(getattr(article, "is_breaking", False)):
+        return True
+    text = f"{getattr(article, 'original_title', '') or ''} {getattr(article, 'original_summary', '') or ''}"
+    return bool(_URGENT_DROUGHT_RESCUE_RE.search(text))
 
 
 class ArticlePipeline:
@@ -912,29 +936,73 @@ class ArticlePipeline:
 
         except TranslationError as e:
             err_str = str(e)
-            if _is_transient_quota_or_sorani_error(err_str):
-                self._diag_inc("requeued_count")
-                # Preserve RETRY_PENDING cleanly so rate-limited stories retry next cycle (never skipped/published)
-                await self._db.update_article_status(
-                    article_id,
-                    ArticleStatus.RETRY_PENDING,
-                    error_message=f"Retry pending (quota/translation hold): {err_str[:400]}",
-                    translated_title="",
-                    translated_summary="",
-                )
-            else:
-                retry_count = await self._db.increment_retry(article_id, err_str)
-                if retry_count >= MAX_RETRIES:
+            rescued = False
+            if (
+                _is_transient_quota_or_sorani_error(err_str)
+                and getattr(config, "ENABLE_TRANSLATION_FALLBACK", True)
+                and is_high_priority_or_keyword_urgent(article)
+            ):
+                google_fb = getattr(self._translator, "_google_fallback", None)
+                if google_fb is not None and hasattr(google_fb, "translate"):
+                    try:
+                        from processing.neutrality_sanitizer import sanitize_arabic_source_text
+
+                        pre_t = sanitize_arabic_source_text(article.original_title or "")
+                        pre_s = sanitize_arabic_source_text(
+                            trim_at_sentence_boundary(
+                                strip_news_dateline(article.original_summary or ""),
+                                max_len=1400,
+                            )
+                        )
+                        fb_title = await google_fb.translate(pre_t, target_lang="ckb")
+                        fb_summary = await google_fb.translate(pre_s, target_lang="ckb") if pre_s else ""
+                        fb_lint = lint_sorani_article(
+                            sanitize_neutral_sorani_text(fb_title or ""),
+                            sanitize_neutral_sorani_text(fb_summary or ""),
+                            source_title=article.original_title or "",
+                            source_summary=article.original_summary or "",
+                        )
+                        if is_valid_kurdish_sorani(fb_lint.title) and (
+                            not fb_lint.summary or is_valid_kurdish_sorani(fb_lint.summary)
+                        ):
+                            article.translated_title = fb_lint.title
+                            article.translated_summary = fb_lint.summary
+                            rescued = True
+                            logger.warning(
+                                "[DROUGHT RESCUE] Gemini exhausted; translated high-priority article %s "
+                                "via fallback provider with neutrality sanitizer + Sorani linter.",
+                                article_id,
+                            )
+                    except Exception as fb_exc:
+                        logger.warning(
+                            "[DROUGHT RESCUE] Fallback translation failed for article %s: %s",
+                            article_id,
+                            str(fb_exc)[:160],
+                        )
+            if not rescued:
+                if _is_transient_quota_or_sorani_error(err_str):
+                    self._diag_inc("requeued_count")
+                    # Preserve RETRY_PENDING cleanly so rate-limited stories retry next cycle (never skipped/published)
                     await self._db.update_article_status(
-                        article_id, ArticleStatus.FAILED,
-                        error_message=f"Translation failed after {MAX_RETRIES} retries: {e}",
+                        article_id,
+                        ArticleStatus.RETRY_PENDING,
+                        error_message=f"Retry pending (quota/translation hold): {err_str[:400]}",
                         translated_title="",
                         translated_summary="",
                     )
-            self._health.record_failure("translation", err_str)
-            self._metrics.increment("translation_failures")
-            logger.warning("Translation aborted/deferred for article %s: %s", article_id, err_str[:200])
-            return False
+                else:
+                    retry_count = await self._db.increment_retry(article_id, err_str)
+                    if retry_count >= MAX_RETRIES:
+                        await self._db.update_article_status(
+                            article_id, ArticleStatus.FAILED,
+                            error_message=f"Translation failed after {MAX_RETRIES} retries: {e}",
+                            translated_title="",
+                            translated_summary="",
+                        )
+                self._health.record_failure("translation", err_str)
+                self._metrics.increment("translation_failures")
+                logger.warning("Translation aborted/deferred for article %s: %s", article_id, err_str[:200])
+                return False
 
         # ── Step 5c: Post-Translation Sorani Kurdish Deduplication & Threading Safety Gate ──
         recent_history = await self._get_published_history()

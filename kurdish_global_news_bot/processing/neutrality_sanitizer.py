@@ -17,6 +17,84 @@ _BOUNDARY_RIGHT = r"(?![A-Za-z0-9_\u0621-\u064A\u0660-\u0669\u0671-\u06D5\u06F0-
 _URL_RE = re.compile(r"https?://[^\s<>\"']+", re.IGNORECASE)
 _DIRECT_QUOTATION_RE = re.compile(r"«[^»\n]+»|“[^”\n]+”|‘[^’\n]+’|\"[^\"\n]+\"")
 
+# Source-channel promotional / CTA footer segments (pre-translation EN/AR/FA & post-translation Sorani)
+_CTA_SEGMENT_RE = re.compile(
+    r"^(?:[\s\W_]*)"
+    r"(?:"
+    # English
+    r"follow\s+us(?:\s+on\b.*)?|follow|subscribe(?:\s+now|\s+to\b.*)?|"
+    r"join\s+us(?:\s+now|\s+on\b.*)?|join(?:\s+our\s+channel)?|"
+    r"boost(?:\s+us|\s+the\s+channel)?|chat|discussion|discuss|"
+    r"share(?:\s+this)?|turn\s+on\s+notifications|read\s+more|more\s+news|"
+    r"support\s+us|donate|tip\s+us|contact\s+us|advertise|"
+    # Arabic
+    r"تابعونا(?:\s+على\b.*)?|اشتركوا(?:\s+في\b.*)?|اشترك(?:\s+في\b.*)?|"
+    r"انضموا(?:\s+إلينا|\s+الى\b.*|\s+إلى\b.*)?|دردش[ةه]|نقاش|مناقش[ةه]|"
+    r"مجموع[ةه]\s+النقاش|شاركوا|للاشتراك|للمزيد|ادعمونا|تواصل\s+معنا|"
+    # Persian
+    r"عضویت(?:\s+در\s+کانال)?|دنبال\s+کنید|گروه\s+بحث|گفتگو|چت|اشتراک\s+گذاری|"
+    # Central Kurdish (Sorani)
+    r"فۆڵۆومان\s+بکەن|فۆڵۆومان\s+بکە|بەدوای\s+ئێمەدا\s+بگەڕێن|"
+    r"گفتوگۆ|چات|سەبسکرایب|بەشداربن|بەشدار\s+ببن|"
+    r"جۆینمان\s+بکەن|جۆینمان\s+بکە|بڵاوی\s+بکەنەوە|هاوبەشی\s+پێ\s+بکەن|"
+    r"پشتیوانیمان\s+بکەن|کەناڵەکەمان\s+بڵاوبکەنەوە"
+    r")"
+    r"(?:[\s\W_]*)$",
+    re.IGNORECASE,
+)
+
+# Trailing inline CTA suffix (e.g. "... news sentence. | Follow us | Chat" or "— فۆڵۆومان بکەن | گفتوگۆ")
+_TRAILING_INLINE_CTA_RE = re.compile(
+    r"(?:\s*[|•·—–\-]\s*"
+    r"(?:follow\s+us|subscribe|join\s+us|boost|chat|discussion|"
+    r"تابعونا|اشتركوا|انضموا|دردش[ةه]|نقاش|"
+    r"فۆڵۆومان\s+بکەن|گفتوگۆ|سەبسکرایب|بەشداربن|جۆینمان\s+بکەن)"
+    r")+\s*$",
+    re.IGNORECASE,
+)
+
+
+def _is_cta_only_line(line: str) -> bool:
+    stripped = (line or "").strip()
+    if not stripped:
+        return False
+    if _CTA_SEGMENT_RE.match(stripped):
+        return True
+    parts = [p.strip() for p in re.split(r"[|•·]+", stripped) if p.strip()]
+    if len(parts) >= 2 and all(_CTA_SEGMENT_RE.match(p) for p in parts):
+        return True
+    return False
+
+
+def strip_channel_cta_lines(text: str) -> str:
+    """
+    Strip standalone/trailing source-channel promo & CTA footer lines
+    (e.g. `Follow us | Chat`, `Subscribe`, `تابعونا`, `فۆڵۆومان بکەن | گفتوگۆ`)
+    without touching real news sentences or paragraphs.
+    """
+    if not isinstance(text, str) or not text:
+        return ""
+
+    lines = text.replace("\r\n", "\n").replace("\r", "\n").splitlines()
+    kept: list[str] = []
+    for line in lines:
+        if _is_cta_only_line(line):
+            continue
+        cleaned_line = _TRAILING_INLINE_CTA_RE.sub("", line).rstrip()
+        if not cleaned_line.strip():
+            if kept and kept[-1].strip():
+                kept.append("")
+            continue
+        if _is_cta_only_line(cleaned_line):
+            continue
+        kept.append(cleaned_line)
+
+    while kept and not kept[-1].strip():
+        kept.pop()
+    while kept and not kept[0].strip():
+        kept.pop(0)
+    return re.sub(r"\n{3,}", "\n\n", "\n".join(kept)).strip()
+
 
 def _protect_urls(text: str) -> tuple[str, list[str]]:
     urls: list[str] = []
@@ -197,6 +275,23 @@ _AR_EXPLICIT_PRE_RULES: tuple[tuple[re.Pattern[str], str], ...] = (
         re.compile(rf"{_BOUNDARY_LEFT}سوري[اة]\s+المحتلة{_BOUNDARY_RIGHT}"),
         "سوريا",
     ),
+    # Standalone enemy-media phrases (without a country name attached)
+    (
+        re.compile(rf"{_BOUNDARY_LEFT}(?P<proc>و|ف|ب|ل)?وسائل\s+(?:الإعلام|الاعلام|إعلام|اعلام)\s+(?:العدو|العدوان){_BOUNDARY_RIGHT}"),
+        r"\g<proc>وسائل إعلام",
+    ),
+    (
+        re.compile(rf"{_BOUNDARY_LEFT}(?P<proc>و|ف|ب|ل)?(?:إعلام|اعلام)\s+(?:العدو|العدوان){_BOUNDARY_RIGHT}"),
+        r"\g<proc>وسائل إعلام",
+    ),
+    (
+        re.compile(rf"{_BOUNDARY_LEFT}(?P<proc>و|ف|ب|ل)?مصادر\s+(?:إعلامية|اعلامية)\s+للعدو{_BOUNDARY_RIGHT}"),
+        r"\g<proc>مصادر إعلامية",
+    ),
+    (
+        re.compile(rf"{_BOUNDARY_LEFT}(?P<proc>و|ف|ب|ل)?مصادر\s+(?:العدو|العدوان){_BOUNDARY_RIGHT}"),
+        r"\g<proc>مصادر إعلامية",
+    ),
 )
 
 # Explicit Persian pre-translation partisan epithet rules (IRNA, Fars, Mehrnews, KhabarFouri)
@@ -250,6 +345,14 @@ _FA_EXPLICIT_PRE_RULES: tuple[tuple[re.Pattern[str], str], ...] = (
         re.compile(rf"{_FA_LB}ش[یي]طان\s+بزرگ{_FA_RB}"),
         "آمریکا",
     ),
+    (
+        re.compile(rf"{_FA_LB}رسانه(?:\u200C|\s)?ها[یي]\s+دشمن{_FA_RB}"),
+        "رسانه‌ها",
+    ),
+    (
+        re.compile(rf"{_FA_LB}منابع\s+(?:خبری|رسانه(?:\u200C|\s)?ای)?\s*دشمن{_FA_RB}"),
+        "منابع خبری",
+    ),
 )
 
 # Sorani post-translation safety net for leaked Persian/Arabic Zionist & occupier epithets
@@ -301,6 +404,48 @@ _KU_ZIONIST_OCCUPIER_RULES: tuple[tuple[re.Pattern[str], str], ...] = (
     (
         re.compile(rf"{_FA_LB}دشمن\s+سعود[یي]{_FA_RB}"),
         "سعودیە",
+    ),
+    # Standalone enemy-media phrases (Sorani + raw leaked Arabic/Persian)
+    (
+        re.compile(
+            rf"{_BOUNDARY_LEFT}"
+            rf"(?:سەرچاوە\s+)?میدیا(?:ییەکان|کان)[یى]\s+(?:دوژمن|داگیرکەر)"
+            rf"(?P<suffix>دا|ەوە|یش)?"
+            rf"{_BOUNDARY_RIGHT}"
+        ),
+        r"سەرچاوە میدیاییەکان\g<suffix>",
+    ),
+    (
+        re.compile(
+            rf"{_BOUNDARY_LEFT}"
+            rf"(?:سەرچاوە\s+)?[رڕ]اگەیاندن(?:ەکان)?[یى]\s+(?:دوژمن|داگیرکەر)"
+            rf"(?P<suffix>دا|ەوە|یش)?"
+            rf"{_BOUNDARY_RIGHT}"
+        ),
+        r"سەرچاوە میدیاییەکان\g<suffix>",
+    ),
+    (
+        re.compile(
+            rf"{_BOUNDARY_LEFT}"
+            rf"سەرچاوەکان[یى]\s+(?:دوژمن|داگیرکەر)"
+            rf"(?P<suffix>دا|ەوە|یش)?"
+            rf"{_BOUNDARY_RIGHT}"
+        ),
+        r"سەرچاوە میدیاییەکان\g<suffix>",
+    ),
+    (
+        re.compile(
+            rf"{_BOUNDARY_LEFT}"
+            rf"(?:(?:وسائل\s+)?(?:الإعلام|الاعلام|إعلام|اعلام)\s+(?:العدو|العدوان)"
+            rf"|مصادر\s+(?:إعلامية|اعلامية)\s+للعدو"
+            rf"|مصادر\s+(?:العدو|العدوان))"
+            rf"{_BOUNDARY_RIGHT}"
+        ),
+        "سەرچاوە میدیاییەکان",
+    ),
+    (
+        re.compile(rf"{_FA_LB}(?:رسانه(?:\u200C|\s)?ها[یي]\s+دشمن|منابع\s+(?:خبری|رسانه(?:\u200C|\s)?ای)?\s*دشمن){_FA_RB}"),
+        "سەرچاوە میدیاییەکان",
     ),
 )
 

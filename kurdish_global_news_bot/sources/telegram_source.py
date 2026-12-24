@@ -187,7 +187,10 @@ def clean_telegram_message_text(raw_text: str) -> str:
         cleaned_lines.pop()
 
     result = "\n".join(cleaned_lines).strip()
-    return re.sub(r"\n{3,}", "\n\n", result)
+    result = re.sub(r"\n{3,}", "\n\n", result)
+    from processing.neutrality_sanitizer import strip_channel_cta_lines
+
+    return strip_channel_cta_lines(result)
 
 
 def is_rejected_telegram_content(cleaned_text: str) -> tuple[bool, str]:

@@ -98,7 +98,8 @@ def check_volume_caps(
     """
     cap_24h = int(getattr(config, "MAX_POSTS_PER_24H", 100) or 100)
     cap_hour = int(getattr(config, "MAX_POSTS_PER_HOUR", 6) or 6)
-    is_urgent_crisis = float(score or 0.0) >= 9.5 and bool(is_breaking or float(score or 0.0) >= 9.5)
+    numeric_score = float(score or 0.0)
+    is_urgent_crisis = (numeric_score >= 9.5) or (bool(is_breaking) and numeric_score >= 9.0)
 
     if posts_last_24h >= cap_24h and not is_urgent_crisis:
         return False, f"max_posts_per_24h_reached({posts_last_24h}>={cap_24h})"
