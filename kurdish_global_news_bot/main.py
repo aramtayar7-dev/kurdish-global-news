@@ -11,6 +11,8 @@ Usage:
     python main.py --daily-digest     # Generate and publish tonight's 24h Kurdish digest, then exit
     python main.py --morning-briefing # Generate and publish the 8:30 AM Erbil morning briefing + markets
     python main.py --weekly-report    # Fetch 7d Telethon analytics and DM Sorani report to ADMIN_CHAT_ID
+    python main.py --realtime         # Listen to Telethon NewMessage events in real time (forever)
+    python main.py --realtime --duration 270 # Bounded real-time push run (for 5-min GitHub Actions cron)
 """
 
 from __future__ import annotations
@@ -50,6 +52,17 @@ def parse_args(args: list[str] | None = None) -> argparse.Namespace:
         "--weekly-report",
         action="store_true",
         help="Fetch 7-day Telethon channel analytics and DM a Sorani report to ADMIN_CHAT_ID.",
+    )
+    parser.add_argument(
+        "--realtime",
+        action="store_true",
+        help="Listen to Telethon NewMessage events in real time (10-20s breaking latency).",
+    )
+    parser.add_argument(
+        "--duration",
+        type=float,
+        default=0.0,
+        help="Optional bounded runtime in seconds for --realtime (0 = run forever).",
     )
     parser.add_argument(
         "--force",
@@ -149,6 +162,14 @@ async def run_weekly_report(days: int = 7) -> bool:
         await db.close()
 
 
+async def run_realtime(duration: float = 0.0) -> int:
+    """Run Telethon real-time push listener (bounded when duration > 0)."""
+    from core.realtime_listener import RealtimeListener
+
+    listener = RealtimeListener()
+    return await listener.run(duration=duration)
+
+
 def main(argv: list[str] | None = None) -> int:
     """Application entry point."""
     args = parse_args(argv)
@@ -156,7 +177,10 @@ def main(argv: list[str] | None = None) -> int:
     from monitoring.logger import setup_logging
     logger = setup_logging()
 
-    if args.weekly_report:
+    if args.realtime:
+        dur_label = f"{args.duration:.0f}s" if args.duration and args.duration > 0 else "forever"
+        mode_label = f"Real-Time Push Mode (--realtime, duration={dur_label})"
+    elif args.weekly_report:
         mode_label = "Weekly Analytics Report Mode (--weekly-report)"
     elif args.morning_briefing:
         mode_label = "Morning Briefing Mode (--morning-briefing)"
@@ -185,6 +209,11 @@ def main(argv: list[str] | None = None) -> int:
         asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
 
     try:
+        if args.realtime:
+            logger.info("Running Telethon real-time push mode (duration=%.1fs)...", float(args.duration or 0.0))
+            exit_code = asyncio.run(run_realtime(duration=float(args.duration or 0.0)))
+            logger.info("Real-time run finished cleanly. Exiting with code %d.", exit_code)
+            return exit_code
         if args.weekly_report:
             logger.info("Running weekly Telethon analytics report...")
             asyncio.run(run_weekly_report(days=7))
