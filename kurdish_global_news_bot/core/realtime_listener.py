@@ -17,6 +17,7 @@ from __future__ import annotations
 import asyncio
 from contextlib import suppress
 import logging
+import time
 from typing import Any, Callable, Optional
 
 import config
@@ -30,8 +31,10 @@ from sources.telethon_client import (
 
 logger = logging.getLogger("core.realtime")
 
-DEFAULT_CATCHUP_TIMEOUT_SECONDS = 45.0
+DEFAULT_CATCHUP_TIMEOUT_SECONDS = 65.0
 DEFAULT_FLUSH_TIMEOUT_SECONDS = 20.0
+DEFAULT_FAST_POLL_INTERVAL_SECONDS = 25.0
+DEFAULT_FAST_POLL_LIMIT = 2
 
 
 def _build_channel_lookup(channels: list[dict[str, str]]) -> dict[str, dict[str, str]]:
@@ -64,12 +67,25 @@ def _extract_event_channel_username(event: Any) -> str:
     return ""
 
 
-def _build_new_message_event_filter(channel_usernames: list[str]) -> Any:
-    """Return `telethon.events.NewMessage(chats=...)` if Telethon is installed, else None."""
+def _extract_event_chat_id(event: Any) -> Optional[int]:
+    """Safely extract integer chat_id from a Telethon NewMessage event."""
+    for candidate in (
+        getattr(event, "chat_id", None),
+        getattr(getattr(event, "message", None), "chat_id", None),
+        getattr(getattr(event, "chat", None), "id", None),
+        getattr(getattr(getattr(event, "message", None), "chat", None), "id", None),
+    ):
+        if isinstance(candidate, int) and not isinstance(candidate, bool):
+            return candidate
+    return None
+
+
+def _build_new_message_event_filter() -> Any:
+    """Return unfiltered `telethon.events.NewMessage()` so handler matches by chat_id or username."""
     try:
         from telethon import events
 
-        return events.NewMessage(chats=channel_usernames) if channel_usernames else events.NewMessage()
+        return events.NewMessage()
     except Exception:
         return None
 
@@ -90,6 +106,8 @@ class RealtimeListener:
         client_factory: Optional[Callable[[str, int, str], Any]] = None,
         catchup_timeout: float = DEFAULT_CATCHUP_TIMEOUT_SECONDS,
         flush_timeout: float = DEFAULT_FLUSH_TIMEOUT_SECONDS,
+        fast_poll_interval: float = DEFAULT_FAST_POLL_INTERVAL_SECONDS,
+        fast_poll_limit: int = DEFAULT_FAST_POLL_LIMIT,
     ) -> None:
         self._db = db
         self._publisher = publisher
@@ -98,9 +116,14 @@ class RealtimeListener:
             channels if channels is not None else getattr(config, "TELEGRAM_SOURCE_CHANNELS", [])
         )
         self._channel_map = _build_channel_lookup(self._channels)
+        self._chat_id_map: dict[int, dict[str, str]] = {}
+        self._joined_usernames: set[str] = set()
+        self._seen_keys: set[tuple[str, int]] = set()
         self._client_factory = client_factory or _build_telethon_client
         self._catchup_timeout = max(1.0, float(catchup_timeout))
         self._flush_timeout = max(1.0, float(flush_timeout))
+        self._fast_poll_interval = max(0.05, float(fast_poll_interval))
+        self._fast_poll_limit = max(1, int(fast_poll_limit))
         self._stop_event = asyncio.Event()
         self._in_flight: set[asyncio.Task[Any]] = set()
         self._client: Optional[Any] = None
@@ -228,20 +251,74 @@ class RealtimeListener:
                 logger.warning("Realtime startup catch-up failed: %s", str(exc)[:180])
         return stats
 
-    async def handle_new_message(self, event: Any) -> bool:
-        """Process a single incoming Telethon `NewMessage` event immediately."""
-        msg = getattr(event, "message", None)
-        if msg is None:
-            return False
+    async def _populate_dialog_cache(self, client: Any) -> None:
+        """
+        Call `client.get_dialogs(limit=200)` to populate Telethon's entity/PTS cache
+        and record numeric `chat_id`s for all joined monitored channels.
+        """
+        self._chat_id_map.clear()
+        self._joined_usernames.clear()
+        if not hasattr(client, "get_dialogs"):
+            logger.info(
+                "[REALTIME] Joined 0/%d monitored channels for instant push.",
+                len(self._channel_map),
+            )
+            return
 
+        try:
+            dialogs = await client.get_dialogs(limit=200)
+        except Exception as exc:
+            logger.warning(
+                "[REALTIME] Failed to populate dialog cache via get_dialogs(): %s",
+                str(exc)[:180],
+            )
+            logger.info(
+                "[REALTIME] Joined 0/%d monitored channels for instant push.",
+                len(self._channel_map),
+            )
+            return
+
+        for dialog in dialogs or []:
+            entity = getattr(dialog, "entity", None)
+            uname = str(getattr(entity, "username", "") or "").strip().lstrip("@").lower()
+            if not uname or uname not in self._channel_map:
+                continue
+            ch_cfg = self._channel_map[uname]
+            self._joined_usernames.add(uname)
+            dialog_id = getattr(dialog, "id", None)
+            entity_id = getattr(entity, "id", None)
+            if isinstance(dialog_id, int) and not isinstance(dialog_id, bool):
+                self._chat_id_map[dialog_id] = ch_cfg
+            if isinstance(entity_id, int) and not isinstance(entity_id, bool):
+                self._chat_id_map[entity_id] = ch_cfg
+
+        logger.info(
+            "[REALTIME] Joined %d/%d monitored channels for instant push.",
+            len(self._joined_usernames),
+            len(self._channel_map),
+        )
+
+    def _resolve_channel_for_event(self, event: Any) -> Optional[dict[str, str]]:
+        """Match an incoming NewMessage event by numeric `chat_id` first, then normalized username."""
+        chat_id = _extract_event_chat_id(event)
+        if chat_id is not None and chat_id in self._chat_id_map:
+            return self._chat_id_map[chat_id]
         uname = _extract_event_channel_username(event)
-        channel_cfg = self._channel_map.get(uname)
-        if channel_cfg is None:
-            return False
+        if uname and uname in self._channel_map:
+            return self._channel_map[uname]
+        return None
 
+    async def _process_channel_messages(
+        self,
+        messages: list[Any],
+        channel_cfg: dict[str, str],
+    ) -> bool:
+        """Convert Telethon messages to RawArticles and dispatch through the realtime engine."""
+        if not messages:
+            return False
         max_age_hours = max(0.25, float(getattr(config, "MAX_ARTICLE_AGE_MINUTES", 60) or 60) / 60.0)
         raw_articles = parse_telethon_channel_messages(
-            [msg],
+            messages,
             channel_cfg,
             max_age_hours=max_age_hours,
         )
@@ -253,7 +330,6 @@ class RealtimeListener:
             await engine.process_realtime_raw_articles(raw_articles)
             return True
 
-        # Reuse NewsEngine's standard extraction + pipeline path
         pipeline = getattr(engine, "_pipeline", None)
         if pipeline is not None and hasattr(engine, "_extract_and_insert"):
             inserted = await engine._extract_and_insert(raw_articles)
@@ -261,6 +337,124 @@ class RealtimeListener:
                 await pipeline.process_article(art)
             return bool(inserted)
         return False
+
+    async def handle_new_message(self, event: Any) -> bool:
+        """Process a single incoming Telethon `NewMessage` event immediately."""
+        msg = getattr(event, "message", None)
+        if msg is None:
+            return False
+
+        channel_cfg = self._resolve_channel_for_event(event)
+        if channel_cfg is None:
+            return False
+
+        uname = str(channel_cfg.get("username") or "").strip().lstrip("@")
+        uname_key = uname.lower()
+        msg_id = int(getattr(msg, "id", 0) or 0)
+        if msg_id > 0:
+            dedup_key = (uname_key, msg_id)
+            if dedup_key in self._seen_keys:
+                return False
+            self._seen_keys.add(dedup_key)
+
+        logger.info("[REALTIME] Push event received from @%s/%s", uname, msg_id or "?")
+        return await self._process_channel_messages([msg], channel_cfg)
+
+    def _get_fast_poll_channels(self) -> list[dict[str, str]]:
+        """Return unjoined monitored channels, or ALL monitored channels when 0 are joined."""
+        if not self._joined_usernames:
+            return list(self._channel_map.values())
+        return [
+            cfg
+            for uname, cfg in self._channel_map.items()
+            if uname not in self._joined_usernames
+        ]
+
+    async def _fast_poll_once(self, client: Any, deadline: Optional[float] = None) -> tuple[int, Optional[int]]:
+        """
+        Lightweight safety-net poll fetching latest `limit=2` messages per unjoined channel
+        (or all channels if 0 joined) on the same already-connected Telethon client.
+        Returns `(discovered_count, flood_wait_seconds_or_none)`.
+        """
+        if not hasattr(client, "get_messages"):
+            return 0, None
+
+        discovered = 0
+        for ch_cfg in self._get_fast_poll_channels():
+            if self._stop_event.is_set():
+                break
+            if deadline is not None and time.monotonic() >= deadline:
+                break
+            uname = str(ch_cfg.get("username") or "").strip().lstrip("@")
+            uname_key = uname.lower()
+            if not uname:
+                continue
+            try:
+                messages = await client.get_messages(uname, limit=self._fast_poll_limit)
+            except Exception as exc:
+                flood_s = _is_flood_wait_error(exc)
+                if flood_s is not None:
+                    logger.warning(
+                        "[REALTIME] Fast-poll hit FloodWait (%ds) on @%s; backing off cleanly.",
+                        flood_s,
+                        uname,
+                    )
+                    return discovered, flood_s
+                logger.debug("[REALTIME] Fast-poll skipped @%s: %s", uname, str(exc)[:140])
+                continue
+
+            fresh_msgs: list[Any] = []
+            for msg in messages or []:
+                msg_id = int(getattr(msg, "id", 0) or 0)
+                if msg_id <= 0:
+                    continue
+                dedup_key = (uname_key, msg_id)
+                if dedup_key in self._seen_keys:
+                    continue
+                self._seen_keys.add(dedup_key)
+                fresh_msgs.append(msg)
+                discovered += 1
+                logger.info("[REALTIME] Fast-poll discovered @%s/%d", uname, msg_id)
+
+            if fresh_msgs:
+                with suppress(Exception):
+                    await self._process_channel_messages(fresh_msgs, ch_cfg)
+
+        return discovered, None
+
+    async def _fast_poll_loop(self, client: Any, deadline: Optional[float]) -> None:
+        """Background loop running `_fast_poll_once` every `fast_poll_interval` seconds (default 25s)."""
+        while not self._stop_event.is_set():
+            wait_s = self._fast_poll_interval
+            if deadline is not None:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    break
+                wait_s = min(wait_s, remaining)
+            try:
+                await asyncio.wait_for(self._stop_event.wait(), timeout=wait_s)
+                break  # stop_event signaled
+            except asyncio.TimeoutError:
+                pass
+
+            if self._stop_event.is_set():
+                break
+            if deadline is not None and time.monotonic() >= deadline:
+                break
+
+            _, flood_s = await self._fast_poll_once(client, deadline=deadline)
+            if flood_s is not None:
+                backoff = float(max(1, flood_s))
+                if deadline is not None:
+                    rem = deadline - time.monotonic()
+                    if rem <= 0:
+                        break
+                    backoff = min(backoff, rem)
+                try:
+                    await asyncio.wait_for(self._stop_event.wait(), timeout=backoff)
+                    break
+                except asyncio.TimeoutError:
+                    pass
 
     def _schedule_event(self, event: Any) -> None:
         task = asyncio.create_task(self.handle_new_message(event))
@@ -320,17 +514,16 @@ class RealtimeListener:
         assert api_id is not None
 
         client = None
+        fast_poll_task: Optional[asyncio.Task[Any]] = None
         try:
             client = self._client_factory(session_string, api_id, api_hash)
             self._client = client
             await client.connect()
 
-            monitored_usernames = [
-                str(ch.get("username") or "").strip().lstrip("@")
-                for ch in self._channels
-                if str(ch.get("username") or "").strip()
-            ]
-            event_filter = _build_new_message_event_filter(monitored_usernames)
+            # Populate Telethon entity/PTS cache so StringSession receives updates for joined channels
+            await self._populate_dialog_cache(client)
+
+            event_filter = _build_new_message_event_filter()
             self._event_filter = event_filter
 
             async def _on_new_message(event: Any) -> None:
@@ -342,6 +535,10 @@ class RealtimeListener:
                     client.add_event_handler(_on_new_message, event_filter)
                 else:
                     client.add_event_handler(_on_new_message)
+
+            deadline = (time.monotonic() + bounded_duration) if bounded_duration > 0 else None
+            if hasattr(client, "get_messages") and self._get_fast_poll_channels():
+                fast_poll_task = asyncio.create_task(self._fast_poll_loop(client, deadline))
 
             logger.info("Telethon real-time push listener connected and active.")
 
@@ -374,6 +571,12 @@ class RealtimeListener:
             logger.warning("RealtimeListener error: %s", str(exc)[:180])
             return 0
         finally:
+            self._stop_event.set()
+            if fast_poll_task is not None and not fast_poll_task.done():
+                fast_poll_task.cancel()
+            if fast_poll_task is not None:
+                with suppress(asyncio.CancelledError, Exception):
+                    await fast_poll_task
             if client is not None and self._event_handler is not None and hasattr(client, "remove_event_handler"):
                 with suppress(Exception):
                     if self._event_filter is not None:
