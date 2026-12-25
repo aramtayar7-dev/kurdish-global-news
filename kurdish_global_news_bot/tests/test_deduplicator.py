@@ -493,6 +493,107 @@ class TestPostTranslationSoraniGateAndHistory:
         assert res_recent.is_duplicate is False
         assert res_recent.classification == OUTCOME_NEW_STORY
 
+    @pytest.mark.asyncio
+    async def test_iraqi_pm_distinct_statements_not_blocked_by_stale_sovereignty_story(self, temp_db):
+        """Regression: fresh @AjaNews statements on assassination / corruption must NOT be
+        blocked as stale repeats against older Iraqi PM sovereignty story #100045, while a
+        true repeat of the same statement IS still blocked."""
+        from processing.deduplicator import OUTCOME_NEW_STORY
+
+        dedup = SemanticDeduplicator(temp_db)
+        old_ts = (datetime.now(timezone.utc) - timedelta(hours=36)).isoformat()
+        recent_ts = (datetime.now(timezone.utc) - timedelta(hours=2)).isoformat()
+
+        history_100045 = [
+            {
+                "id": 100045,
+                "source_name": "Al Jazeera",
+                "original_title": "عاجل | رئيس مجلس الوزراء العراقي يؤكد رفض أي اعتداء على سيادة العراق",
+                "original_summary": (
+                    "أكد رئيس مجلس الوزراء العراقي في بيان رسمي رفض حكومته لأي اعتداء يمس سيادة العراق "
+                    "وأمن أراضيه، مشددا على أهمية الحفاظ على الاستقرار."
+                ),
+                "translated_title": "سەرۆک وەزیران جەخت لە ڕەتکردنەوەی هەر هێرشێک بۆ سەر سەروەری عێراق دەکاتەوە",
+                "translated_summary": (
+                    "سەرۆک وەزیرانی عێراق جەختی لە ڕەتکردنەوەی هەر هێرشێک بۆ سەر سەروەریی عێراق "
+                    "کردەوە و داوای پاراستنی سەقامگیریی وڵاتی کرد."
+                ),
+                "published_at": old_ts,
+                "discovered_at": old_ts,
+                "telegram_message_id": 100045,
+            }
+        ]
+
+        stmt_assassination = _make_article(
+            title="عاجل | رئيس مجلس الوزراء العراقي: هناك من بدأ يفكر في اغتيالي وهذا يقوي عزيمتي ولا يضعفني",
+            url="https://t.me/AjaNews/200001",
+            source_name="Al Jazeera",
+            summary="عاجل | رئيس مجلس الوزراء العراقي: هناك من بدأ يفكر في اغتيالي وهذا يقوي عزيمتي ولا يضعفني",
+            hours_ago=0.05,
+        )
+        stmt_corruption = _make_article(
+            title="عاجل | رئيس مجلس الوزراء العراقي: معركتنا الأولى هي مع الفساد وردود الأفعال لن تضعفني",
+            url="https://t.me/AjaNews/200002",
+            source_name="Al Jazeera",
+            summary="عاجل | رئيس مجلس الوزراء العراقي: معركتنا الأولى هي مع الفساد وردود الأفعال لن تضعفني",
+            hours_ago=0.05,
+        )
+
+        # Neither fresh statement may be blocked against >24h-old #100045
+        for art in (stmt_assassination, stmt_corruption):
+            res_stale = await dedup.check_duplicate(art, recent_history=history_100045)
+            assert res_stale.is_duplicate is False, f"Falsely blocked stale: {res_stale.reason}"
+            assert res_stale.classification == OUTCOME_NEW_STORY
+
+        # Nor against a <24h copy sharing only generic `loc:baghdad_iraq` with low jaccard
+        history_recent_100045 = [
+            {**history_100045[0], "published_at": recent_ts, "discovered_at": recent_ts}
+        ]
+        for art in (stmt_assassination, stmt_corruption):
+            res_recent = await dedup.check_duplicate(art, recent_history=history_recent_100045)
+            assert res_recent.is_duplicate is False, f"Falsely blocked recent: {res_recent.reason}"
+            assert res_recent.classification == OUTCOME_NEW_STORY
+
+        # Defense-in-depth: _classify_matched_event ignores weak stale local cross-source match
+        weak_classify = dedup._classify_matched_event(
+            stmt_assassination,
+            history_100045[0],
+            history_100045,
+            match_stage="local_semantic_match",
+            match_reason=(
+                "Local cross-source match (score=0.53, jaccard=0.06, anchors=loc:baghdad_iraq); "
+                "matched 'سەرۆک وەزیران جەخت لە ڕەتکردنەوەی هەر هێرشێک بۆ سەر سەروەری عێراق دەکاتەوە'"
+            ),
+        )
+        assert weak_classify.is_duplicate is False
+        assert weak_classify.classification == OUTCOME_NEW_STORY
+
+        # True repeat of the exact assassination statement MUST still be blocked (both <24h and >24h!)
+        published_assassination = [
+            {
+                "id": 200001,
+                "source_name": "Al Jazeera",
+                "original_title": stmt_assassination.original_title,
+                "original_summary": stmt_assassination.original_summary,
+                "translated_title": "سەرۆک وەزیرانی عێراق: هەندێک بیر لە تیرۆرکردنم دەکەنەوە و ئەمە ئیرادەم بەهێزتر دەکات",
+                "translated_summary": "سەرۆک وەزیرانی عێراق ڕایگەیاند کە هەندێک لایەن بیر لە تیرۆرکردنی دەکەنەوە.",
+                "published_at": old_ts,
+                "discovered_at": old_ts,
+                "telegram_message_id": 200001,
+            }
+        ]
+        repeat_assassination = _make_article(
+            title="عاجل | رئيس مجلس الوزراء العراقي: هناك من بدأ يفكر في اغتيالي وهذا يقوي عزيمتي ولا يضعفني",
+            url="https://t.me/AlHadath/300001",
+            source_name="Al Hadath",
+            summary="رئيس مجلس الوزراء العراقي يقول إن هناك من بدأ يفكر في اغتياله وهذا يقوي عزيمته ولا يضعفه",
+            hours_ago=0.05,
+        )
+        res_true_repeat = await dedup.check_duplicate(
+            repeat_assassination, recent_history=published_assassination
+        )
+        assert res_true_repeat.is_duplicate is True
+
 
 class TestSupabaseSchemaBackwardCompatibility:
     """Ensure Supabase missing optional `event_key`/`event_entities` columns degrade cleanly without crashing."""

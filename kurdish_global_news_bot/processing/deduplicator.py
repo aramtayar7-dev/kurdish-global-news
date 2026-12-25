@@ -1228,6 +1228,8 @@ class SemanticDeduplicator:
 
         best_score = 0.0
         best_item: Optional[dict[str, Any]] = None
+        now_utc = datetime.now(timezone.utc)
+        thread_window_hours = float(getattr(config, "EVENT_THREAD_WINDOW_HOURS", 24.0))
 
         for item in recent_headlines:
             if article.id is not None and item.get("id") == article.id:
@@ -1235,6 +1237,17 @@ class SemanticDeduplicator:
             guard_ok, _ = check_threading_country_and_entity_guard(article, item)
             if not guard_ok:
                 continue
+            ref_dt = parse_utc_timestamp(item.get("published_at") or item.get("discovered_at"))
+            ref_age_hours = (
+                max(0.0, (now_utc - ref_dt).total_seconds() / 3600.0)
+                if ref_dt is not None
+                else None
+            )
+            item_threshold = (
+                max(self._fast_threshold, 0.75)
+                if ref_age_hours is not None and ref_age_hours > thread_window_hours
+                else self._fast_threshold
+            )
             ref_titles = [
                 t for t in (item.get("original_title", ""), item.get("translated_title", ""))
                 if t and t.strip()
@@ -1242,6 +1255,27 @@ class SemanticDeduplicator:
             for cand in candidate_titles:
                 for ref in ref_titles:
                     sim = self._compute_title_similarity(cand, ref)
+                    if sim < item_threshold:
+                        continue
+                    # Two distinct statements by the same official often share a long
+                    # breaking/speaker prefix (e.g. "عاجل | رئيس مجلس الوزراء العراقي:");
+                    # require substantive overlap on the remainder when overall sim < 0.78.
+                    if sim < 0.78:
+                        cand_toks = _normalize_for_match(cand).split()
+                        ref_toks = _normalize_for_match(ref).split()
+                        common_len = 0
+                        for ct, rt in zip(cand_toks, ref_toks):
+                            if ct == rt:
+                                common_len += 1
+                            else:
+                                break
+                        if common_len >= 3:
+                            cand_tail = " ".join(cand_toks[common_len:])
+                            ref_tail = " ".join(ref_toks[common_len:])
+                            if cand_tail and ref_tail:
+                                tail_sim = self._compute_title_similarity(cand_tail, ref_tail)
+                                if tail_sim < 0.45:
+                                    continue
                     if sim > best_score:
                         best_score = sim
                         best_item = item
@@ -1369,6 +1403,8 @@ class SemanticDeduplicator:
         best_score = 0.0
         best_item: Optional[dict[str, Any]] = None
         best_detail = ""
+        now_utc = datetime.now(timezone.utc)
+        thread_window_hours = float(getattr(config, "EVENT_THREAD_WINDOW_HOURS", 24.0))
 
         for item in recent_headlines:
             if article.id is not None and item.get("id") == article.id:
@@ -1499,10 +1535,29 @@ class SemanticDeduplicator:
 
             if paraphrase_hit or lexical_entity_hit or combined_hit:
                 effective = max(combined, 0.72 if paraphrase_hit else combined)
+                matched_anchor_set = shared_places | shared_actions | shared_entities
+                # Guard 1: Never trigger a local cross-source duplicate match when there is only
+                # <= 1 generic location/leader anchor (e.g., loc:baghdad_iraq alone) without
+                # substantial lexical overlap (jaccard >= 0.25), so distinct statements sharing
+                # only an official's title prefix are never collapsed together.
+                if len(matched_anchor_set) <= 1 and has_only_generic_anchors and token_jaccard < 0.25:
+                    continue
+                # Guard 2: For references older than the 24h thread window, require much stronger
+                # overlap (jaccard >= 0.25 OR score >= 0.75 with >= 2 distinct anchors) so distinct
+                # statements by the same official are never blocked as stale repeats.
+                ref_dt = parse_utc_timestamp(item.get("published_at") or item.get("discovered_at"))
+                if ref_dt is not None:
+                    ref_age_hours = max(0.0, (now_utc - ref_dt).total_seconds() / 3600.0)
+                    if ref_age_hours > thread_window_hours:
+                        if not (
+                            token_jaccard >= 0.25
+                            or (effective >= 0.75 and len(matched_anchor_set) >= 2)
+                        ):
+                            continue
                 if effective > best_score:
                     best_score = effective
                     best_item = item
-                    matched_anchors = sorted(shared_places | shared_actions | shared_entities)[:4]
+                    matched_anchors = sorted(matched_anchor_set)[:4]
                     best_detail = (
                         f"Local cross-source match (score={effective:.2f}, jaccard={token_jaccard:.2f}, "
                         f"anchors={','.join(matched_anchors) or 'tokens'})"
@@ -1745,6 +1800,30 @@ class SemanticDeduplicator:
                         thread_root_message_id=None,
                         delta_reason=delta_reason,
                     )
+                if "Local cross-source match (" in (match_reason or ""):
+                    m_score = re.search(r"score=([0-9.]+)", match_reason)
+                    m_jacc = re.search(r"jaccard=([0-9.]+)", match_reason)
+                    m_anchors = re.search(r"anchors=([^;)\s]+)", match_reason)
+                    parsed_score = float(m_score.group(1)) if m_score else 0.0
+                    parsed_jacc = float(m_jacc.group(1)) if m_jacc else 0.0
+                    raw_anchors = m_anchors.group(1) if m_anchors else ""
+                    anchor_list = [
+                        a.strip() for a in raw_anchors.split(",")
+                        if a.strip() and a.strip() != "tokens"
+                    ]
+                    if not (parsed_jacc >= 0.25 or (parsed_score >= 0.75 and len(anchor_list) >= 2)):
+                        return DedupResult(
+                            is_duplicate=False,
+                            matched_id=None,
+                            reason=(
+                                f"Weak stale local cross-source match ignored outside "
+                                f"{config.EVENT_THREAD_WINDOW_HOURS}h window ({match_reason})"
+                            ),
+                            stage="stale_weak_local_match",
+                            matched_title=root_title,
+                            classification=OUTCOME_NEW_STORY,
+                            thread_root_message_id=None,
+                        )
                 return DedupResult(
                     is_duplicate=True,
                     matched_id=matched_id,
