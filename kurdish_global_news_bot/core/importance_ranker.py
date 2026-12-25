@@ -13,6 +13,7 @@ from dataclasses import dataclass, field
 import json
 import logging
 import re
+import time
 from datetime import datetime, timezone
 from typing import Optional
 
@@ -228,11 +229,74 @@ SPORTS_PATTERN = re.compile(
     r"\bnational\s+(?:football|soccer|basketball)?\s*team\b|"
     r"\b(?:semifinal|quarterfinal|cup\s+final|sports?\s+tournament|sports?\s+championship)\b|"
     r"\b(?:win|wins|won|beat|beats|defeat|defeats|scores?|scored)\b.{0,40}\b(?:match|cup|goal|coach|fc|stadium|morocco|senegal)\b|"
+    r"\bfc\b|\bf\.c\.\b|\bdynamo\b|official\s+letter\s+of\s+interest|\bsardar\s+azmoun\b|\bpersepolis\s+fc\b|"
+    r"پرسپولیس|پێرسپۆلیس|پێرسپۆڵیس|ئیستقلال|"
+    r"(?<![\u0621-\u064A\u0671-\u06D5])(?<!روز\s)(?<!جشن\s)(?<!سالروز\s)(?<!جنگ\s)(?<!اعلام\s)استقلال"
+    r"(?![\u0621-\u064A\u0671-\u06D5])(?!\s+(?:ایران|عراق|کردستان|کوردستان|سوریه|لبنان|فلسطین|اوکراین|تایوان|سودان|لیبی|یمن|قضایی|بانک|سیاسی|ملی|کشور))|"
+    r"فوتبال|فووتباڵ|سردار\s+آزمون|سەردار\s+ئازموون|"
+    r"(?<![\u0621-\u064A\u0671-\u06D5])باشگاه(?![\u0621-\u064A\u0671-\u06D5])|نقل\s*و\s*انتقالات|لیگ\s+برتر|تراکتورسازی|"
     r"تۆپی\s+پێ|تۆپی\s+سەبەتە|جامی\s+نەتەوەکانی\s+ئەفریقا|مۆندیال|ئۆڵۆمپیاد|"
     r"خولی\s+(?:پاڵەوانەکان|نایاب|ئەستێرەکان|ئینگلیزی|ئیسپانی)|پاڵەوانێتی\s+وەرزشی|"
     r"هەڵبژاردەی\s+تۆپی\s+پێ|یانەی\s+(?:تۆپی\s+پێ|وەرزشی)|یاریزان(?:ان|ی)|گۆڵپارێز|یاریگا|گۆڵکار|وەرزش|"
     r"كرة\s+القدم|دوري\s+الأبطال|كأس\s+العالم|المنتخب\s+الوطني|رياضة|مباراة\s+كرة)",
     re.IGNORECASE,
+)
+
+# Hard Non-News Filters: Religious/Holiday Essays, Christmas Tributes, Routine School Closures,
+# Historical Iranian Solar Hijri Archive Dates (1390-1403), and Anniversary/Commemoration Tributes.
+RELIGIOUS_HOLIDAY_ESSAY_PATTERN = re.compile(
+    r"(?:"
+    r"\bdeus\s+pai\b|"
+    r"لەدایکبوونی\s+مەسیح|"
+    r"میلاد\s+(?:حضرت\s+)?مسیح|"
+    r"\bmerry\s+christmas\b|"
+    r"کریسمس\s+مبارک|"
+    r"پیرۆزبایی\s+(?:جەژنی\s+)?کریسمە?س"
+    r")",
+    re.IGNORECASE,
+)
+_PHYSICAL_CASUALTY_ATTACK_GUARD_RE = re.compile(
+    r"(?i)(?:\b(?:explosion|bombing|airstrike|terror\s+attack|mass\s+shooting|killed|dead)\b|"
+    r"تەقینەوە|بۆردومان|کوژرا|انفجار|مقتل|قصف)"
+)
+
+ROUTINE_SCHOOL_CLOSURE_PATTERN = re.compile(
+    r"(?:"
+    r"قوتابخانە\s+سەرەتایی?ەکان|"
+    r"مدارس\s+ابتدایی|"
+    r"تعطیلی\s+مدارس|"
+    r"غیرحضوری\s+شدن\s+مدارس|"
+    r"مدارس\s+(?:نوبت\s+صبح|نوبت\s+عصر)"
+    r")",
+    re.IGNORECASE,
+)
+
+_ALL_NON_ASCII_DIGITS = str.maketrans("٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹", "01234567890123456789")
+ARCHIVE_SOLAR_HIJRI_DATE_PATTERN = re.compile(
+    r"(?:"
+    r"(?<!\d)(?:\d{1,2}[/\-\.](?:0?[1-9]|1[0-2])[/\-\.](?:139\d|140[0-3])"
+    r"|(?:139\d|140[0-3])[/\-\.](?:0?[1-9]|1[0-2])[/\-\.]\d{1,2})(?!\d)|"
+    r"(?:سال|ساڵی|فروردین|اردیبهشت|خرداد|تیر|مرداد|شهریور|مهر|آبان|آذر|دی|بهمن|اسفند)\s+(?:139\d|140[0-3])(?!\d)"
+    r")",
+    re.IGNORECASE,
+)
+
+ARCHIVE_COMMEMORATION_TRIBUTE_PATTERN = re.compile(
+    r"(?:"
+    r"به\s+مناسبت|"
+    r"سالروز|"
+    r"ساڵڕۆژی|"
+    r"بە\s*بۆنەی\s+ساڵیادی|"
+    r"پەنجەرەیەکی\s+جیاواز|"
+    r"روایتی\s+متفاوت|"
+    r"سالگرد\s+(?:شهادت|درگذشت|حماسه|عملیات)"
+    r")",
+    re.IGNORECASE,
+)
+
+EXPLICIT_BREAKING_MARKER_PATTERN = re.compile(
+    r"(?i)(?:\bbreaking(?:\s+news)?\b|"
+    r"(?<![\u0621-\u064A\u0671-\u06D5])(?:عاجل|فوری|بەپەلە)(?![\u0621-\u064A\u0671-\u06D5]))"
 )
 
 CULTURE_LIFESTYLE_PATTERN = re.compile(
@@ -630,11 +694,32 @@ def check_blocked_topic(article: Article) -> Optional[str]:
         return "Blocked topic: multi-story news roundup or podcast briefing excluded"
 
     clean_text = clean_article_event_text(article)
-    if not clean_text:
+    combined_check_text = f"{raw_title_summary} {clean_text}".strip()
+    if not combined_check_text:
         return None
 
-    if SPORTS_PATTERN.search(clean_text):
-        return "Blocked topic: sports/tournament news excluded from channel"
+    # 1. Hard Sports Shield (runs strictly BEFORE any military `حمله` / `هێرش` keyword override)
+    if SPORTS_PATTERN.search(combined_check_text):
+        return "Blocked topic: sports/football club news excluded from channel"
+
+    # 2. Hard Archive Solar Hijri Date (1390-1403) & Commemoration/Tribute Video Rejection (All Modes)
+    ascii_digit_blob = combined_check_text.translate(_ALL_NON_ASCII_DIGITS)
+    if ARCHIVE_SOLAR_HIJRI_DATE_PATTERN.search(ascii_digit_blob):
+        return "Blocked topic: historical/archive Solar Hijri date (1390-1403) excluded"
+    if ARCHIVE_COMMEMORATION_TRIBUTE_PATTERN.search(combined_check_text):
+        return "Blocked topic: anniversary/commemoration/tribute post excluded"
+
+    # 3. Hard Routine Provincial School Closure Rejection
+    if ROUTINE_SCHOOL_CLOSURE_PATTERN.search(combined_check_text):
+        return "Blocked topic: routine provincial elementary school closure excluded"
+
+    # 4. Hard Religious/Holiday Essay & Christmas Tribute/Personal Rant Rejection
+    if RELIGIOUS_HOLIDAY_ESSAY_PATTERN.search(combined_check_text):
+        if re.search(r"\bdeus\s+pai\b", combined_check_text, re.IGNORECASE) or not _PHYSICAL_CASUALTY_ATTACK_GUARD_RE.search(combined_check_text):
+            return "Blocked topic: religious/holiday essay or Christmas tribute excluded"
+
+    if not clean_text:
+        return None
 
     if DOMESTIC_CRIME_COURT_PATTERN.search(clean_text) and not INTERNATIONAL_COURT_OR_STATE_CRISIS_PATTERN.search(clean_text):
         return "Blocked topic: foreign/domestic crime or individual court sentencing"
@@ -1671,6 +1756,47 @@ def passes_tiered_relevance_score(
     return numeric >= required, required
 
 
+def has_explicit_breaking_marker(article: Article) -> bool:
+    """Return True ONLY when raw source text carries an explicit breaking marker (`عاجل`, `فوری`, `BREAKING`, `بەپەلە`)."""
+    raw_blob = " ".join(
+        p
+        for p in (
+            getattr(article, "original_title", "") or "",
+            getattr(article, "original_summary", "") or "",
+        )
+        if p
+    )
+    return bool(raw_blob and EXPLICIT_BREAKING_MARKER_PATTERN.search(raw_blob))
+
+
+_PERSIAN_HARD_SECURITY_DIPLOMATIC_RE = re.compile(
+    r"(?:انفجار|پدافند|پایگاه\s+نظامی|عملیات\s+نظامی|آتش[\s\u200c]?بس|"
+    r"وزارت\s+(?:دفاع|خارجه|کشور)|دیپلماتیک|رئیس[\s\u200c]?جمهور|نخست[\s\u200c]?وزیر|شورای\s+امنیت)",
+    re.IGNORECASE,
+)
+
+
+def has_hard_security_military_diplomatic_kurdistan_keyword(article: Article) -> bool:
+    """Return True when article passes blocked/editorial gates and matches hard military/security/diplomatic/Kurdistan keywords."""
+    if check_blocked_topic(article) is not None:
+        return False
+    strict_ok, _ = is_strictly_military_or_political(article)
+    if not strict_ok:
+        return False
+    clean_text = clean_article_event_text(article)
+    raw_blob = f"{getattr(article, 'original_title', '') or ''} {getattr(article, 'original_summary', '') or ''} {clean_text}".strip()
+    if not raw_blob:
+        return False
+    return bool(
+        SUBSTANTIVE_MILITARY_PATTERN.search(raw_blob)
+        or HIGH_LEVEL_POLITICS_PATTERN.search(raw_blob)
+        or POLITICS_WAR_PATTERN.search(raw_blob)
+        or KURDISTAN_PATTERN.search(raw_blob)
+        or MILITARY_INTEL_TECH_OVERRIDE_PATTERN.search(raw_blob)
+        or _PERSIAN_HARD_SECURITY_DIPLOMATIC_RE.search(raw_blob)
+    )
+
+
 class ImportanceRanker:
     """Scores and classifies article importance using Gemini AI + rule-based scoring."""
 
@@ -1695,6 +1821,7 @@ class ImportanceRanker:
             base_backoff=base_backoff,
             cooldown_store=cooldown_store,
         )
+        self._exhausted_fallback_timestamps: list[float] = []
 
     async def cleanup(self) -> None:
         """Close the underlying Gemini HTTP session."""
@@ -1704,10 +1831,34 @@ class ImportanceRanker:
         """Return and reset Gemini HTTP 429 & exhaustion counters from the ranker client."""
         return self._gemini.consume_cycle_stats()
 
+    def is_llm_quota_exhausted(self, err_reason: str = "") -> bool:
+        """Return True when Gemini is exhausted/cooling down and no OpenRouter LLM rescued evaluation."""
+        lower_err = (err_reason or "").lower()
+        err_indicates_exhaustion = any(
+            tok in lower_err
+            for tok in ("exhausted", "cooldown", "429", "quota", "rate limit", "gemini_exhausted")
+        )
+        gemini_cooling = bool(self._gemini.has_keys and self._gemini.all_keys_in_cooldown())
+        openrouter_unavailable = (
+            not getattr(self._gemini, "has_fallback", False)
+            or bool(getattr(self._gemini, "_last_call_openrouter_failed", False))
+            or err_indicates_exhaustion
+        )
+        return bool((gemini_cooling or err_indicates_exhaustion) and openrouter_unavailable)
+
     def _rule_based_fallback(
         self, article: Article, err_reason: str
     ) -> RelevanceEvaluation:
-        """Fail-open safely using rule-based importance scoring when Gemini classifier errors out."""
+        """
+        Local heuristic fallback when no LLM is available:
+          - Always blocks sports, religious/holiday essays, school closures, archive dates,
+            commemorations/tributes, and non-military/political general posts.
+          - When `GEMINI_EXHAUSTED` (and no OpenRouter LLM can evaluate), switches to
+            STRICT BREAKING-ONLY mode: requires an explicit breaking marker (`عاجل`, `فوری`,
+            `BREAKING`, `بەپەلە`) AND a hard security/military/diplomatic/Kurdistan keyword,
+            capped at max 2 posts/hour until an LLM recovers.
+        """
+        reg = classify_geographic_region(article)
         blocked_reason = check_blocked_topic(article)
         if blocked_reason:
             return RelevanceEvaluation(
@@ -1717,7 +1868,61 @@ class ImportanceRanker:
                 reason=blocked_reason,
                 passed=False,
                 used_fallback=True,
+                region=reg,
             )
+
+        if self.is_llm_quota_exhausted(err_reason):
+            strict_ok, strict_reason = is_strictly_military_or_political(article)
+            if not strict_ok:
+                return RelevanceEvaluation(
+                    score=2,
+                    is_breaking=False,
+                    category="politics_world",
+                    reason=f"LLM exhausted strict gate rejected non-news/general post ({strict_reason})",
+                    passed=False,
+                    used_fallback=True,
+                    region=reg,
+                )
+            if not (
+                has_explicit_breaking_marker(article)
+                and has_hard_security_military_diplomatic_kurdistan_keyword(article)
+            ):
+                logger.info(
+                    "[STRICT BREAKING-ONLY] Skipping non-breaking routine post during LLM exhaustion: '%s'",
+                    (article.original_title or "")[:80],
+                )
+                return RelevanceEvaluation(
+                    score=3,
+                    is_breaking=False,
+                    category="politics_world",
+                    reason=f"LLM exhausted strict breaking-only gate: skipped routine post ({err_reason})",
+                    passed=False,
+                    used_fallback=True,
+                    region=reg,
+                )
+
+            now_mono = time.monotonic()
+            self._exhausted_fallback_timestamps = [
+                ts for ts in self._exhausted_fallback_timestamps if (now_mono - ts) < 3600.0
+            ]
+            hourly_cap = int(getattr(config, "MAX_EXHAUSTED_FALLBACK_POSTS_PER_HOUR", 2))
+            if len(self._exhausted_fallback_timestamps) >= hourly_cap:
+                logger.warning(
+                    "[STRICT BREAKING-ONLY] Hourly fallback cap (%d/h) reached during LLM exhaustion; skipping '%s'",
+                    hourly_cap,
+                    (article.original_title or "")[:80],
+                )
+                return RelevanceEvaluation(
+                    score=4,
+                    is_breaking=False,
+                    category="politics_world",
+                    reason=f"LLM exhausted strict breaking-only cap (max {hourly_cap} posts/hour) reached",
+                    passed=False,
+                    used_fallback=True,
+                    region=reg,
+                )
+            self._exhausted_fallback_timestamps.append(now_mono)
+            article._evaluated_under_llm_exhaustion = True  # type: ignore[attr-defined]
 
         rule_score, _ = self.score_article(article)
         credibility = ArticleExtractor.get_source_credibility(article.source_name)
@@ -1773,6 +1978,8 @@ class ImportanceRanker:
         """Convert parsed Gemini classifier JSON into a gated RelevanceEvaluation."""
         if "score" not in data:
             raise GeminiAPIError("Missing 'score' field in Gemini classifier response.")
+        # LLM recovered and responded with valid JSON -> reset exhausted fallback counter
+        self._exhausted_fallback_timestamps.clear()
 
         score_raw = max(1.0, min(10.0, float(data["score"])))
         score: float | int = int(score_raw) if score_raw.is_integer() else round(score_raw, 1)

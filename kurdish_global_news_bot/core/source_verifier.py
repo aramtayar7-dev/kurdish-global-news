@@ -441,19 +441,42 @@ def compute_corroboration(
             best_tier = min(best_tier, rec_tier)
 
     corroboration_count = len(seen_groups)
-    # Tier-3 single-source always flagged. Tier-2 (OSINT/regional) single-source
-    # flagged when breaking/sensitive, since weak posts came from tier-2 sources
-    # and never carried the unconfirmed warning.
-    _sensitive = bool(getattr(article, "is_breaking", False)) or bool(
-        re.search(
-            r"(?i)killed|dead|deaths?|airstrike|explosion|missile|drone|attack|"
-            r"کوژر|تەقینەوە|هێرش|مووشەک|درۆن|بۆردومان|"
-            r"مقتل|انفجار|غارة|صاروخ|مسيرة|هجوم",
-            f"{article.original_title or ''} {getattr(article, 'original_summary', '') or ''}",
+    # Only flag unverified breaking security/military claims for preliminary rumor attribution —
+    # NEVER official statements or routine non-breaking media/press releases.
+    raw_blob = " ".join(
+        part
+        for part in (
+            article.original_title or "",
+            getattr(article, "original_summary", "") or "",
+            getattr(article, "translated_title", "") or "",
+            getattr(article, "translated_summary", "") or "",
+        )
+        if part
+    )
+    has_breaking_or_unconfirmed_cue = bool(
+        getattr(article, "is_breaking", False)
+        or getattr(article, "_was_breaking_claim", False)
+        or re.search(
+            r"(?i)(?:\b(?:breaking|urgent|unconfirmed|unverified)\b|عاجل|فوری|بەپەلە|پشتڕاست\s+نەکراوەتەوە|غير\s+مؤكد)",
+            raw_blob,
         )
     )
-    is_uncorroborated_tier3 = corroboration_count <= 1 and (
-        best_tier == TIER_3 or (best_tier == TIER_2 and _sensitive)
+    _sensitive_kinetic = bool(
+        re.search(
+            r"(?i)killed|dead|deaths?|airstrike|explosion|blast|missile|drone|rocket|shelling|assassination|attack|"
+            r"کوژر|تەقینەوە|هێرش|مووشەک|درۆن|بۆردومان|تۆپباران|تیرۆر|"
+            r"مقتل|انفجار|غارة|صاروخ|مسيرة|هجوم|قصف|اغتيال",
+            raw_blob,
+        )
+    )
+    is_official_stmt = is_official_statement_or_routine_press_release(article)
+    is_uncorroborated_tier3 = (
+        corroboration_count <= 1
+        and not is_official_stmt
+        and _sensitive_kinetic
+        and has_breaking_or_unconfirmed_cue
+        and best_tier in (TIER_2, TIER_3)
+        and not is_official_media_source(article.source_name, getattr(article, "original_url", "") or "")
     )
 
     return CorroborationResult(
@@ -477,6 +500,9 @@ def apply_verification_guard(
     article._verification_checked = True  # type: ignore[attr-defined]
     article._corroboration_result = corroboration  # type: ignore[attr-defined]
     article._is_uncorroborated_tier3 = bool(corroboration.is_uncorroborated_tier3)  # type: ignore[attr-defined]
+
+    if getattr(article, "is_breaking", False):
+        article._was_breaking_claim = True  # type: ignore[attr-defined]
 
     if corroboration.is_uncorroborated_tier3 and getattr(article, "is_breaking", False):
         logger.info(
@@ -557,6 +583,45 @@ _CONFIRMED_SOURCES_LINE_RE = re.compile(
 )
 
 
+_OFFICIAL_STATEMENT_OR_PRESS_RELEASE_RE = re.compile(
+    r"(?i)(?:"
+    r"\b(?:official\s+statement|in\s+a\s+statement|press\s+release|ministry\s+statement|"
+    r"spokesperson|spokesman|spokeswoman|foreign\s+ministry\s+(?:said|announced|stated)|"
+    r"defense\s+ministry\s+(?:said|announced|stated)|presidency\s+(?:said|announced|statement)|"
+    r"cabinet\s+(?:statement|decision|announced)|press\s+conference|joint\s+communique)\b|"
+    r"بەیاننامە(?:یەکی|ی)?(?:\s+فەرمی)?|لە\s+بەیاننامەیەکدا|ڕاگەیەندراو(?:ێکی|ێک|ی)(?:\s+فەرمی)?|"
+    r"ڕاگەیێندراو(?:ێکی|ێک|ی)(?:\s+فەرمی)?|کۆنگرەی(?:ەکی)?\s+ڕۆژنامەوانی|وتەبێژ(?:ی)?|گوتەبێژ(?:ی)?|"
+    r"نووسینگەی\s+ڕاگەیاندن|"
+    r"بيان\s+رسمي|في\s+بيان(?:\s+رسمي|\s+صحفي)?|بيان\s+صحفي|المتحدث\s+(?:الرسمي|باسم)|"
+    r"مؤتمر\s+صحفي|أعلنت\s+وزارة|قالت\s+وزارة|"
+    r"بیانیه(?:\s+رسمی)?|اطلاعیه(?:\s+رسمی)?|سخنگوی|روابط\s+عمومی"
+    r")"
+)
+_UNCONFIRMED_CLAIM_OVERRIDE_RE = re.compile(
+    r"(?i)(?:\b(?:unconfirmed|unverified|rumor|allegedly)\b|پشتڕاست\s+نەکراوەتەوە|غير\s+مؤكد)"
+)
+
+
+def is_official_statement_or_routine_press_release(article: Article) -> bool:
+    """
+    Return True when an article reports an official government/ministry/spokesperson statement
+    or routine media press release (rather than an unconfirmed breaking field claim).
+    """
+    text = " ".join(
+        part
+        for part in (
+            getattr(article, "original_title", "") or "",
+            getattr(article, "original_summary", "") or "",
+            getattr(article, "translated_title", "") or "",
+            getattr(article, "translated_summary", "") or "",
+        )
+        if part
+    )
+    if not text or _UNCONFIRMED_CLAIM_OVERRIDE_RE.search(text):
+        return False
+    return bool(_OFFICIAL_STATEMENT_OR_PRESS_RELEASE_RE.search(text))
+
+
 def is_high_sensitivity_breaking_claim(article: Article) -> bool:
     """
     Return True for high-sensitivity breaking claims such as strikes/explosions
@@ -576,8 +641,8 @@ def is_high_sensitivity_breaking_claim(article: Article) -> bool:
 
 def needs_rumor_shield(article: Article, corroboration_count: int = 1) -> bool:
     """
-    Return True when a high-sensitivity breaking claim comes from a single fast/unverified
-    OSINT or Telegram channel (not a Tier-1 wire or official media outlet).
+    Return True ONLY when an unverified breaking security/military claim comes from a single
+    fast/unverified OSINT or Telegram channel — NEVER for official statements or routine media/press releases.
     """
     if corroboration_count >= 2:
         return False
@@ -587,7 +652,20 @@ def needs_rumor_shield(article: Article, corroboration_count: int = 1) -> bool:
         return False
     if is_official_media_source(source_name, source_url):
         return False
+    if is_official_statement_or_routine_press_release(article):
+        return False
     if not is_high_sensitivity_breaking_claim(article):
+        return False
+    raw_text = f"{getattr(article, 'original_title', '') or ''} {getattr(article, 'original_summary', '') or ''}"
+    is_breaking_claim = bool(
+        getattr(article, "is_breaking", False)
+        or getattr(article, "_was_breaking_claim", False)
+        or re.search(
+            r"(?i)(?:\b(?:breaking|urgent|unconfirmed|unverified)\b|عاجل|فوری|بەپەلە)",
+            raw_text,
+        )
+    )
+    if not is_breaking_claim:
         return False
     is_osint_or_tg = (
         "t.me/" in source_url.lower()
@@ -595,6 +673,7 @@ def needs_rumor_shield(article: Article, corroboration_count: int = 1) -> bool:
         or is_x_source_url(source_url)
         or get_source_tier(source_name) == TIER_3
         or bool(getattr(article, "is_breaking", False))
+        or bool(getattr(article, "_was_breaking_claim", False))
     )
     return is_osint_or_tg
 

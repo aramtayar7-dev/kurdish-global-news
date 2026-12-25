@@ -113,6 +113,32 @@ _TRAILING_HA_SORANI_WORDS: tuple[str, ...] = (
 
 # Known literal AI / machine-translation slips -> natural journalistic Sorani
 _LITERAL_AI_SLIPS: tuple[tuple[str, re.Pattern[str], str], ...] = (
+    # Known bilingual Persian/Arabic + Sorani glosses (`مسیر یان ڕێڕەوی` -> `ڕێڕەوی`) & raw `مسیر`
+    (
+        "bilingual_masir_yan_reraw",
+        re.compile(rf"{_BOUNDARY_LEFT}مس[یي]ر[یي]?\s+یان\s+(ڕێڕەو[\u0621-\u064A\u0671-\u06D5]*){_BOUNDARY_RIGHT}"),
+        r"\1",
+    ),
+    (
+        "bilingual_reraw_yan_masir",
+        re.compile(rf"{_BOUNDARY_LEFT}(ڕێڕەو[\u0621-\u064A\u0671-\u06D5]*)\s+یان\s+مس[یي]ر[\u0621-\u064A\u0671-\u06D5]*{_BOUNDARY_RIGHT}"),
+        r"\1",
+    ),
+    (
+        "persian_masiri_to_rerawi",
+        re.compile(rf"{_BOUNDARY_LEFT}مس[یي]ر([یێ]|ەکان|ەکانی|ێک|ێکی|دا|ەوە){_BOUNDARY_RIGHT}"),
+        r"ڕێڕەو\1",
+    ),
+    (
+        "persian_masir_to_reraw",
+        re.compile(rf"{_BOUNDARY_LEFT}مس[یي]ر{_BOUNDARY_RIGHT}"),
+        "ڕێڕەو",
+    ),
+    (
+        "literal_breaking_shkandin_prefix",
+        re.compile(r"^\s*شکاندن\s*(?:\||:|[-–—•»/])+\s*"),
+        "",
+    ),
     (
         "saroksharay_to_paytexti",
         re.compile(rf"{_BOUNDARY_LEFT}سەرۆکشارەی{_BOUNDARY_RIGHT}"),
@@ -206,6 +232,344 @@ class SoraniLintResult:
     fixes_applied: list[str] = field(default_factory=list)
     number_warnings: list[str] = field(default_factory=list)
     number_corrections: list[str] = field(default_factory=list)
+    has_untranslated_leakage: bool = False
+    untranslated_markers: list[str] = field(default_factory=list)
+
+
+# Raw source domain watermarks/lines (Iranian, Arabic, & regional wire domains)
+_KNOWN_NEWS_WATERMARK_DOMAINS_ALT = (
+    r"mehrnews\.com|farsnews\.(?:ir|com)|irna\.ir|tasnimnews\.com|isna\.ir|"
+    r"yjc\.(?:ir|news)|mashreghnews\.ir|tabnak\.ir|entekhab\.ir|khabaronline\.ir|"
+    r"khabarfouri\.(?:com|ir)|hamshahri(?:online)?\.ir|alalam\.ir|presstv\.(?:ir|com)|"
+    r"nournews\.ir|defapress\.ir|borna\.news|ilna\.ir|rokna\.net|jamaran\.news|"
+    r"almayadeen\.net|almanar\.com\.lb|baghdadtoday\.news|shafaq\.com|rudaw\.net|"
+    r"kurdistan24\.net|basnews\.com"
+)
+_RAW_NEWS_DOMAIN_WATERMARK_RE = re.compile(
+    rf"(?:(?:🌐|🔗|📡)?\s*(?:سەرچاوە|منبع|المصدر|source|via)?\s*[:：\-–—]?\s*)?"
+    rf"(?:https?://)?(?:www\.)?(?:{_KNOWN_NEWS_WATERMARK_DOMAINS_ALT})(?:/[^\s<>\"')]*)?",
+    re.IGNORECASE,
+)
+_STANDALONE_BARE_DOMAIN_LINE_RE = re.compile(
+    r"(?m)^\s*(?:[🌐🔗📡@•▪▫🔘\-–—|]+\s*)*"
+    r"(?:www\.)?[a-z0-9][a-z0-9\-]{1,40}\.(?:com|ir|net|org|news|tv|info|co\.uk)(?:/[^\s]*)?"
+    r"\s*$",
+    re.IGNORECASE,
+)
+
+# Stray leading source bullets / symbols stripped from headlines before flags/prefixes
+_STRAY_LEADING_SYMBOLS_RE = re.compile(
+    r"^(?:[\s\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]*"
+    r"(?:🔘|▪️|▫️|▶️|◀️|◾|◽|◼️|◻️|🔺|🔻|🔹|🔸|📌|📍|📢|📣|"
+    r"[•·‣⁃▪▫▶►●○■□◆◇»«*]|[-–—−]+(?=\s)))+\s*"
+)
+
+# Legitimate Sorani adverbial reduplications preserved when cleaning duplicate consecutive words
+_ALLOWED_SORANI_REDUPLICATIONS: frozenset[str] = frozenset({
+    "وردە", "کەم", "پلە", "جار", "هێواش", "تکە", "پۆل", "پارچە", "دڵۆپ",
+})
+_CONSECUTIVE_DUPLICATE_WORD_RE = re.compile(
+    rf"{_BOUNDARY_LEFT}([\u0621-\u064A\u0671-\u06D5]{{2,}})\s+\1{_BOUNDARY_RIGHT}"
+)
+
+# Dangling preposition / clause-opener at the end of a truncated headline
+_DANGLING_HEADLINE_PREPOSITION_RE = re.compile(
+    rf"(?:^|\s)(?:جگە\s+لە|بەپێی|بەهۆی|لەگەڵ|لەسەر|لەبارەی|سەبارەت\s+بە|دژی|لە|بۆ|کە|بە|و|یان)"
+    r"\s*[.…:؛،,\-–—]*\s*$"
+)
+
+# Strictly non-Sorani Persian & Arabic markers for the hard untranslated-language publish gate
+_UNTRANSLATED_PERSIAN_PHRASE_RE = re.compile(
+    rf"{_BOUNDARY_LEFT}(?:سفر\s+ب[هە]|بر\s*باد|می[\u200c\s]+(?:شود|شوند|کند|کنند|گوید|گویند|باشد|دهد|دهند)|"
+    rf"نمی[\u200c\s]+(?:شود|کند|تواند)|اعلام\s+کرد|خاطر\s*نشان){_BOUNDARY_RIGHT}"
+)
+_UNTRANSLATED_PERSIAN_WORD_RE = re.compile(
+    rf"{_BOUNDARY_LEFT}(?:"
+    r"که|را|از|در|است|هست|نیست|بود|شد|شود|شده|شدند|شوند|دادند|کردند|داشتند|گفتند|"
+    r"خواهد|خواهند|قهرمانان|قهرمانانی|دشمن|دشمنان|موشکی|موشک|رویای|رؤیای|"
+    r"این|آن|آنها|آن‌ها|برای|درباره|امروز|دیروز|گذشته|آینده|کشور|کشورهای|"
+    r"ارتش|نیروهای|مسلح|گزارش|افزود|گفت|تاکید|سفر"
+    rf"){_BOUNDARY_RIGHT}"
+)
+_UNTRANSLATED_ARABIC_WORD_RE = re.compile(
+    rf"{_BOUNDARY_LEFT}(?:"
+    r"في|على|إلى|الى|عن|منذ|خلال|عبر|حيث|بينما|الذي|التي|الذين|هذا|هذه|ذلك|تلك|"
+    r"أعلنت|اعلنت|أفادت|افادت|قالت|أكدت|اكدت|أشارت|اشارت|بحسب|وفقاً|وفقا"
+    rf"){_BOUNDARY_RIGHT}"
+)
+_ARABIC_KURDISH_WORD_TOKEN_RE = re.compile(r"[\u0621-\u064A\u0671-\u06D5\u200C]{2,}")
+
+# Major countries for post-translation headline entity consistency grounding check
+# Tuple: (canonical_key, sorani_headline_forms, grounding_pattern_in_source_or_summary)
+_MAJOR_COUNTRY_GROUNDING_SPECS: tuple[tuple[str, tuple[str, ...], re.Pattern[str]], ...] = (
+    (
+        "iraq",
+        ("عێراق", "ئێراق"),
+        re.compile(
+            r"(?i)(?:\b(?:iraq|iraqi|iraqis|baghdad|basra|mosul|anbar|najaf|karbala|kirkuk|nineveh|pmf|hashd|sudani)\b|"
+            r"عێراق|ئێراق|العراق|عراق|بەغدا|بغداد|بەسرە|البصرة|بصره|مووسڵ|موسڵ|الموصل|ئەنبار|الأنبار|"
+            r"نەجەف|النجف|کەربەلا|كربلاء|حەشد|الحشد|سوودانی|السوداني)"
+        ),
+    ),
+    (
+        "iran",
+        ("ئێران",),
+        re.compile(
+            r"(?i)(?:\b(?:iran|iranian|iranians|tehran|isfahan|shiraz|tabriz|mashhad|urmia|irgc|khamenei|pezeshkian|araghchi|natanz|bushehr|hormuz)\b|"
+            r"ئێران|إيران|ايران|ایران|تاران|تەهران|طهران|تهران|ئەسفەهان|أصفهان|اصفهان|مەشهەد|مشهد|تەورێز|تبریز|"
+            r"ورمێ|ارومیه|سپای\s+پاسداران|سوپای\s+پاسداران|الحرس\s+الثوري|سپاه|خامنەیی|خامنئي|خامنه|"
+            r"پزیشکیان|پزشکیان|بزشكيان|عەراقچی|عراقجي|عراقچی|ئازەربایجانی\s+(?:ڕۆژئاوا|ڕۆژهەڵات)|آذربایجان\s+(?:غربی|شرقی))"
+        ),
+    ),
+    (
+        "turkey",
+        ("تورکیا",),
+        re.compile(
+            r"(?i)(?:\b(?:turkey|türkiye|turkiye|turkish|ankara|istanbul|erdogan|erdoğan|incirlik|mit)\b|"
+            r"تورکیا|تورکی|تركيا|ترکیه|تركي|ئەنقەرە|ئەنکەرە|أنقرة|آنکارا|ئیستەنبوڵ|ئەستەنبوڵ|إسطنبول|استانبول|"
+            r"ئەردۆغان|ئەردۆگان|أردوغان|اردوغان)"
+        ),
+    ),
+    (
+        "syria",
+        ("سووریا", "سوریا"),
+        re.compile(
+            r"(?i)(?:\b(?:syria|syrian|syrians|damascus|aleppo|idlib|homs|hama|latakia|tartous|tartus|deir\s+ez-zor|raqqa)\b|"
+            r"سووریا|سوریا|سوريا|سورية|سوریه|دیمەشق|دمشق|حەلەب|حلب|ئیدلیب|إدلب|ادلب|حومس|حمص|حەما|حماة|"
+            r"لازقیە|اللاذقية|تەرتووس|تەرتوس|طرطوس)"
+        ),
+    ),
+    (
+        "lebanon",
+        ("لوبنان",),
+        re.compile(
+            r"(?i)(?:\b(?:lebanon|lebanese|beirut|hezbollah|hizbollah|dahiyeh|baalbek|litani|unifil)\b|"
+            r"لوبنان|لبنان|بەیروت|بەیرووت|بيروت|بیروت|حیزبوڵڵا|حزبوڵڵا|حزب\s*الله|بەعلەبەک|بعلبك|لیتانی|الليطاني)"
+        ),
+    ),
+    (
+        "yemen",
+        ("یەمەن",),
+        re.compile(
+            r"(?i)(?:\b(?:yemen|yemeni|yemenis|sanaa|sana'a|aden|taiz|hodeidah|hudaydah|marib|houthi|houthis|ansarallah|ansar\s+allah)\b|"
+            r"یەمەن|اليمن|یمن|سەنعا|صنعاء|صنعا|عەدەن|عدن|تەعز|تعز|حودەیدە|الحديدة|مەئریب|مأرب|"
+            r"حووسی|حوسی|الحوثي|الحوثيون|حوثی|ئەنساروڵڵا|أنصار\s*الله|انصارالله)"
+        ),
+    ),
+    (
+        "usa",
+        ("ئەمریکا", "ئەمەریکا"),
+        re.compile(
+            r"(?i)(?:\b(?:united\s+states|u\.s\.a\.?|u\.s\.|usa|us|america|american|americans|washington|white\s+house|pentagon|centcom|trump|biden|state\s+department|cia)\b|"
+            r"ئەمریکا|ئەمەریکا|أمريكا|امريكا|أميركا|آمریکا|الولايات\s+المتحدة|ویلایەتە\s+یەکگرتووەکان|"
+            r"واشنتۆن|واشنتن|واشنطن|کۆشکی\s+سپی|البيت\s+الأبيض|کاخ\s+سفید|پنتاگۆن|پێنتاگۆن|البنتاغون|پنتاگون|"
+            r"سێنتکۆم|سنتكوم|ترەمپ|ترامپ|ترامب|ترمب|بایدن|بايدن)"
+        ),
+    ),
+    (
+        "russia",
+        ("ڕووسیا", "روسیا", "رووسیا"),
+        re.compile(
+            r"(?i)(?:\b(?:russia|russian|russians|moscow|kremlin|putin|lavrov|ryazan)\b|"
+            r"ڕووسیا|روسیا|رووسیا|روسيا|روسیه|مۆسکۆ|موسكو|مسکو|کرێملین|الكرملين|کرملین|پوتین|پووتین|بوتين|لاڤرۆڤ|لافروف)"
+        ),
+    ),
+)
+
+
+def strip_raw_source_domains(text: str) -> tuple[str, bool]:
+    """Strip raw source domain watermarks/lines (`mehrnews.com`, `farsnews.ir`, `irna.ir`, `tasnimnews.com`, etc.)."""
+    if not text:
+        return "", False
+    work = _STANDALONE_BARE_DOMAIN_LINE_RE.sub("", text)
+    work = _RAW_NEWS_DOMAIN_WATERMARK_RE.sub("", work)
+    lines = [re.sub(r"[ \t]{2,}", " ", ln).strip() for ln in work.splitlines()]
+    while lines and not lines[0]:
+        lines.pop(0)
+    while lines and not lines[-1]:
+        lines.pop()
+    cleaned = re.sub(r"\n{3,}", "\n\n", "\n".join(lines)).strip()
+    return cleaned, (cleaned != text.strip())
+
+
+def strip_stray_leading_symbols(text: str) -> tuple[str, bool]:
+    """Strip stray leading source bullets/symbols (`🔘`, `▪️`, `▫️`, `▶️`, `•`, `- `, `— `) from a headline or line."""
+    if not text:
+        return "", False
+    work = text.strip()
+    for _ in range(4):
+        updated = _STRAY_LEADING_SYMBOLS_RE.sub("", work).strip()
+        if updated == work:
+            break
+        work = updated
+    return work, (work != text.strip())
+
+
+def clean_duplicate_consecutive_words(text: str) -> tuple[str, bool]:
+    """Clean duplicate consecutive Sorani/Arabic words (`جەژنی جەژنی` -> `جەژنی`) while keeping valid reduplications."""
+    if not text:
+        return "", False
+    changed = False
+
+    def _sub(match: re.Match[str]) -> str:
+        nonlocal changed
+        word = match.group(1)
+        if word in _ALLOWED_SORANI_REDUPLICATIONS:
+            return match.group(0)
+        changed = True
+        return word
+
+    work = text
+    for _ in range(3):
+        prev = work
+        work = _CONSECUTIVE_DUPLICATE_WORD_RE.sub(_sub, work)
+        if work == prev:
+            break
+    return work, changed
+
+
+def has_dangling_headline_preposition(headline: str) -> bool:
+    """Return True if `headline` is truncated on a dangling preposition/conjunction (`جگە لە`, `لە`, `بۆ`, `کە`)."""
+    clean = (headline or "").strip()
+    if not clean:
+        return False
+    return bool(_DANGLING_HEADLINE_PREPOSITION_RE.search(clean))
+
+
+def repair_dangling_headline(headline: str, summary: str = "") -> tuple[str, bool]:
+    """
+    Attempt to repair a headline truncated on a dangling preposition (`جگە لە`, `لە`, `بۆ`, `کە`)
+    using the first complete sentence of `summary` when available.
+    """
+    clean_h = (headline or "").strip()
+    if not clean_h or not has_dangling_headline_preposition(clean_h):
+        return clean_h, False
+
+    clean_s = (summary or "").strip()
+    if clean_s:
+        first_para = re.split(r"\n\s*\n", clean_s)[0].strip()
+        sent_match = re.split(r"(?<![0-9٠-٩۰-۹])[.!؟]+(?![0-9٠-٩۰-۹])\s+", first_para, maxsplit=1)
+        first_sent = (sent_match[0] if sent_match else first_para).strip().rstrip(".!؟")
+        stem = _DANGLING_HEADLINE_PREPOSITION_RE.sub("", clean_h).strip(" .…:؛،,-–—")
+        if (
+            first_sent
+            and len(first_sent) <= 240
+            and not has_dangling_headline_preposition(first_sent)
+            and (not stem or stem[: min(18, len(stem))] in first_sent)
+        ):
+            return first_sent, True
+
+    return clean_h, False
+
+
+def detect_untranslated_persian_arabic(text: str) -> tuple[bool, list[str]]:
+    """
+    Hard gate against untranslated or half-translated Persian/Arabic text:
+    Returns `(True, matched_markers)` if `text` contains >= 3 non-Sorani Persian/Arabic
+    function words/phrases or > 25% non-Sorani Persian/Arabic marker structure.
+    """
+    if not text or not text.strip():
+        return False, []
+
+    plain = _HTML_TAG_RE.sub(" ", _URL_RE.sub(" ", text))
+    plain = _RAW_NEWS_DOMAIN_WATERMARK_RE.sub(" ", plain)
+    norm = plain.replace("ك", "ک").replace("ي", "ی")
+
+    markers: list[str] = []
+    for m in _UNTRANSLATED_PERSIAN_PHRASE_RE.finditer(norm):
+        markers.append(re.sub(r"\s+", " ", m.group(0)).strip())
+    for m in _UNTRANSLATED_PERSIAN_WORD_RE.finditer(norm):
+        markers.append(m.group(0).strip())
+    for m in _UNTRANSLATED_ARABIC_WORD_RE.finditer(plain):
+        markers.append(m.group(0).strip())
+
+    if not markers:
+        return False, []
+
+    # Deduplicate marker occurrences vs distinct list for clear logging while counting total marker tokens
+    total_words = len(_ARABIC_KURDISH_WORD_TOKEN_RE.findall(norm))
+    marker_token_count = len(markers)
+    distinct_markers = _dedupe_preserve_order(markers)
+
+    if marker_token_count >= 3 or len(distinct_markers) >= 3:
+        return True, distinct_markers
+    if total_words >= 4 and marker_token_count >= 2 and (marker_token_count / total_words) > 0.25:
+        return True, distinct_markers
+    return False, distinct_markers
+
+
+def strip_hallucinated_headline_countries(
+    translated_title: str,
+    *,
+    source_text: str = "",
+    translated_summary: str = "",
+) -> tuple[str, list[str]]:
+    """
+    Post-translation entity consistency check:
+    If a major country name (`عێراق`, `ئێران`, `تورکیا`, `سوریا`, `لوبنان`, `یەمەن`, `ئەمریکا`, `ڕووسیا`)
+    appears in `translated_title` but is absent from BOTH `source_text` and `translated_summary`,
+    strip that hallucinated country (e.g., `هێزەکانی عێراق و یەمەن` -> `هێزەکانی یەمەن`).
+    """
+    if not translated_title or not translated_title.strip():
+        return translated_title or "", []
+    # Require grounding context so standalone headline-only calls without source/summary are untouched
+    if not (source_text or "").strip() and not (translated_summary or "").strip():
+        return translated_title, []
+    if not (source_text or "").strip():
+        return translated_title, []
+
+    grounding_blob = f"{source_text} {translated_summary}"
+    work = translated_title
+    stripped_countries: list[str] = []
+
+    for country_key, ku_forms, grounding_re in _MAJOR_COUNTRY_GROUNDING_SPECS:
+        forms_alt = "|".join(re.escape(f) for f in sorted(ku_forms, key=len, reverse=True))
+        title_country_re = re.compile(
+            rf"{_BOUNDARY_LEFT}(?:{forms_alt})(?:یی?|ەکان|دا|ەوە|یش)?{_BOUNDARY_RIGHT}"
+        )
+        if not title_country_re.search(work):
+            continue
+        if grounding_re.search(grounding_blob):
+            continue
+
+        before = work
+        # 1. Coordinated `<country> و <other>` -> `<other>` (e.g. `هێزەکانی عێراق و یەمەن` -> `هێزەکانی یەمەن`)
+        work = re.sub(
+            rf"{_BOUNDARY_LEFT}(?:{forms_alt})(?:یی?)?\s+و\s+",
+            "",
+            work,
+        )
+        # 2. Coordinated `<other> و <country>` -> `<other>` (e.g. `هێزەکانی یەمەن و عێراق` -> `هێزەکانی یەمەن`)
+        work = re.sub(
+            rf"\s+و\s+(?:{forms_alt})(?:یی?|دا|ەوە|یش)?{_BOUNDARY_RIGHT}",
+            "",
+            work,
+        )
+        # 3. Comma-separated `<country>، ` or `، <country>`
+        work = re.sub(
+            rf"{_BOUNDARY_LEFT}(?:{forms_alt})(?:یی?)?\s*[،,]\s*",
+            "",
+            work,
+        )
+        work = re.sub(
+            rf"\s*[،,]\s*(?:{forms_alt})(?:یی?|دا|ەوە|یش)?{_BOUNDARY_RIGHT}",
+            "",
+            work,
+        )
+        # 4. Prepositional `لە/بۆ/دژی <country>` when still lingering
+        if title_country_re.search(work):
+            work = re.sub(
+                rf"{_BOUNDARY_LEFT}(?:لە|بۆ|دژی)\s+(?:{forms_alt})(?:دا|ەوە)?{_BOUNDARY_RIGHT}",
+                "",
+                work,
+            )
+        # 5. Strip leading flag emojis if any were pre-attached so flags recompute cleanly
+        if work != before:
+            work = re.sub(r"^(?:[\U0001F1E6-\U0001F1FF]{2}\s*)+", "", work)
+            work = re.sub(r"[ \t]{2,}", " ", work).strip(" ،,-–—|")
+            stripped_countries.append(country_key)
+
+    return (work if work.strip() else translated_title), stripped_countries
 
 
 def _protect_urls(text: str) -> tuple[str, list[str]]:
@@ -283,6 +647,18 @@ def normalize_stray_arabic_chars(text: str) -> tuple[str, list[str]]:
     if "ة" in out:
         out = out.replace("ة", "ە")
         fixes.append("arabic_taa_marbuta_to_sorani_ae")
+
+    # Normalize standalone Arabic/Persian `که` -> `کە`, `به` -> `بە`, `له` -> `لە`
+    standalone_heh_fixed = False
+    for bad_particle, good_particle in (("که", "کە"), ("به", "بە"), ("له", "لە")):
+        if bad_particle in out:
+            pat_particle = re.compile(rf"{_BOUNDARY_LEFT}{re.escape(bad_particle)}{_BOUNDARY_RIGHT}")
+            new_out = pat_particle.sub(good_particle, out)
+            if new_out != out:
+                out = new_out
+                standalone_heh_fixed = True
+    if standalone_heh_fixed:
+        fixes.append("standalone_persian_heh_particle_to_sorani_ae")
 
     # Normalize trailing U+0647 on known Sorani words/countries/suffixes
     trailing_fixed = False
@@ -508,8 +884,8 @@ def run_number_guard(
     return NumberGuardResult(text=out_text, warnings=warnings, corrections=corrections)
 
 
-def lint_sorani_text(text: str) -> tuple[str, list[str]]:
-    """Apply deterministic character normalization, CTA stripping, literal AI-slip repairs, and neutrality safety net."""
+def lint_sorani_text(text: str, *, is_headline: bool = False) -> tuple[str, list[str]]:
+    """Apply deterministic character normalization, domain/CTA stripping, literal AI-slip repairs, and neutrality safety net."""
     if not text:
         return "", []
     from processing.neutrality_sanitizer import (
@@ -519,12 +895,26 @@ def lint_sorani_text(text: str) -> tuple[str, list[str]]:
 
     step0 = strip_channel_cta_lines(text)
     fixes: list[str] = ["channel_cta_stripped"] if step0 != text.strip() else []
-    step1, fixes1 = normalize_stray_arabic_chars(step0)
+    step_dom, dom_stripped = strip_raw_source_domains(step0)
+    if dom_stripped:
+        fixes.append("raw_source_domain_stripped")
+    if is_headline:
+        step_dom, sym_stripped = strip_stray_leading_symbols(step_dom)
+        if sym_stripped:
+            fixes.append("stray_leading_symbol_stripped")
+    step1, fixes1 = normalize_stray_arabic_chars(step_dom)
     step2, fixes2 = fix_literal_ai_slips(step1)
-    step3 = apply_universal_sorani_neutralizer(step2)
+    step2b, dup_fixed = clean_duplicate_consecutive_words(step2)
+    if dup_fixed:
+        fixes.append("duplicate_consecutive_word_cleaned")
+    step3 = apply_universal_sorani_neutralizer(step2b)
     step4 = strip_channel_cta_lines(step3)
+    if is_headline:
+        step4, sym2 = strip_stray_leading_symbols(step4)
+        if sym2 and "stray_leading_symbol_stripped" not in fixes:
+            fixes.append("stray_leading_symbol_stripped")
     fixes.extend(fixes1 + fixes2)
-    if step3 != step2:
+    if step3 != step2b:
         fixes.append("neutrality_epithet_sanitized")
     if step4 != step3 and "channel_cta_stripped" not in fixes:
         fixes.append("channel_cta_stripped")
@@ -540,18 +930,47 @@ def lint_sorani_article(
     enable_number_guard: bool = True,
 ) -> SoraniLintResult:
     """
-    Run the complete deterministic Sorani Editorial Linter + Number Guard on an article's
-    translated title and summary prior to publishing.
+    Run the complete deterministic Sorani Editorial Linter + Entity Grounding +
+    Untranslated Persian/Arabic Gate + Number Guard on an article's translated title and summary.
     """
-    clean_title, title_fixes = lint_sorani_text(translated_title or "")
-    clean_summary, summary_fixes = lint_sorani_text(translated_summary or "")
+    raw_t_leak, raw_t_markers = detect_untranslated_persian_arabic(translated_title or "")
+    raw_s_leak, raw_s_markers = detect_untranslated_persian_arabic(translated_summary or "")
+
+    clean_title, title_fixes = lint_sorani_text(translated_title or "", is_headline=True)
+    clean_summary, summary_fixes = lint_sorani_text(translated_summary or "", is_headline=False)
     all_fixes = _dedupe_preserve_order(title_fixes + summary_fixes)
+
+    # Repair headline truncated on a dangling preposition from first complete summary sentence when possible
+    clean_title, healed_dangling = repair_dangling_headline(clean_title, clean_summary)
+    if healed_dangling:
+        all_fixes.append("dangling_headline_repaired_from_summary")
+
+    combined_src = " ".join(p for p in (source_title, source_summary) if p).strip()
+    if combined_src and clean_title:
+        clean_title, stripped_countries = strip_hallucinated_headline_countries(
+            clean_title,
+            source_text=combined_src,
+            translated_summary=clean_summary,
+        )
+        for c_key in stripped_countries:
+            all_fixes.append(f"hallucinated_country_stripped:{c_key}")
+            logger.warning(
+                "[ENTITY GUARD] Stripped hallucinated country '%s' from headline (absent from source & summary): '%s'",
+                c_key,
+                clean_title[:80],
+            )
+
+    post_t_leak, post_t_markers = detect_untranslated_persian_arabic(clean_title)
+    post_s_leak, post_s_markers = detect_untranslated_persian_arabic(clean_summary)
+    has_leakage = bool(raw_t_leak or raw_s_leak or post_t_leak or post_s_leak)
+    leak_markers = _dedupe_preserve_order(
+        raw_t_markers + raw_s_markers + post_t_markers + post_s_markers
+    )
 
     warnings: list[str] = []
     corrections: list[str] = []
 
-    if enable_number_guard and (source_title or source_summary):
-        combined_src = " ".join(p for p in (source_title, source_summary) if p)
+    if enable_number_guard and combined_src:
         context_lbl = (source_title or clean_title)[:60]
         # Run on summary first (where most casualty/count figures appear), checking full combined translation
         if clean_title and source_title:
@@ -582,7 +1001,9 @@ def lint_sorani_article(
     return SoraniLintResult(
         title=clean_title,
         summary=clean_summary,
-        fixes_applied=all_fixes,
+        fixes_applied=_dedupe_preserve_order(all_fixes),
         number_warnings=_dedupe_preserve_order(warnings),
         number_corrections=_dedupe_preserve_order(corrections),
+        has_untranslated_leakage=has_leakage,
+        untranslated_markers=leak_markers,
     )

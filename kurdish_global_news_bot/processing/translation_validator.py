@@ -84,6 +84,10 @@ def validate_sorani_translation(
     Validate a translated Sorani Kurdish headline, summary, or text snippet.
     Returns `TranslationValidationResult(is_valid, reasons)`.
     """
+    from processing.sorani_linter import (
+        detect_untranslated_persian_arabic,
+        has_dangling_headline_preposition,
+    )
     from processing.translator import is_valid_kurdish_sorani
 
     reasons: list[str] = []
@@ -98,6 +102,12 @@ def validate_sorani_translation(
 
     if is_headline and "\n" in text:
         reasons.append("multiline_headline")
+
+    if is_headline and re.match(r"^\s*شکاندن\s*(?:\||:|[-–—])", text):
+        reasons.append("literal_breaking_calque")
+
+    if is_headline and has_dangling_headline_preposition(text):
+        reasons.append("dangling_preposition_headline")
 
     # 1. Placeholders, template leaks, raw JSON, markdown fences
     for reason_code, pattern in _PLACEHOLDER_PATTERNS:
@@ -146,7 +156,10 @@ def validate_sorani_translation(
         if _UNTRANSLATED_LATIN_PHRASE_RE.search(stripped):
             reasons.append("untranslated_latin_phrase")
 
-    # 6. Strict Central Kurdish (Sorani) gate (blocks Arabic/Persian leakage)
+    # 6. Strict Central Kurdish (Sorani) gate & Untranslated Persian/Arabic leakage gate
+    has_fa_ar_leak, _ = detect_untranslated_persian_arabic(text)
+    if has_fa_ar_leak:
+        reasons.append("untranslated_persian_or_arabic_leakage")
     if "insufficient_kurdish_script" not in reasons and not is_valid_kurdish_sorani(text):
         reasons.append("failed_sorani_script_or_language_gate")
 

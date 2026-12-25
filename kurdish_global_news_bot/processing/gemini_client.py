@@ -153,6 +153,8 @@ class GeminiClient:
         self._openrouter_client: Optional[OpenRouterClient] = None
         self._openrouter_rescued_cycle: int = 0
         self._calls_cycle: int = 0
+        self._last_call_openrouter_used: bool = False
+        self._last_call_openrouter_failed: bool = False
 
     def _daily_counter_path(self) -> str:
         base = os.path.dirname(os.getenv("DATABASE_PATH", "data/news_bot.db")) or "."
@@ -211,6 +213,8 @@ class GeminiClient:
 
         if not getattr(config, "ENABLE_OPENROUTER_FALLBACK", True):
             return False
+        if hasattr(config, "resolve_openrouter_api_key"):
+            return bool(config.resolve_openrouter_api_key())
         return bool(
             getattr(config, "OPENROUTER_API_KEY", "")
             or getattr(config, "OPENROUTER_API_KEYS", [])
@@ -316,14 +320,21 @@ class GeminiClient:
 
         if not getattr(config, "ENABLE_OPENROUTER_FALLBACK", True):
             return None
-        or_keys = getattr(config, "OPENROUTER_API_KEY", "")
-        if not or_keys and not getattr(config, "OPENROUTER_API_KEYS", []):
+        or_keys = (
+            config.resolve_openrouter_api_key()
+            if hasattr(config, "resolve_openrouter_api_key")
+            else (getattr(config, "OPENROUTER_API_KEY", "") or getattr(config, "OPENROUTER_API_KEYS", []))
+        )
+        if not or_keys:
             return None
-        if self._openrouter_client is None:
+        if self._openrouter_client is None or getattr(self._openrouter_client, "_raw_key_sig", None) != str(or_keys):
+            or_models = getattr(config, "OPENROUTER_TRANSLATOR_FREE_MODELS", None)
             self._openrouter_client = OpenRouterClient(
-                api_key=or_keys or getattr(config, "OPENROUTER_API_KEYS", []),
+                api_key=or_keys,
+                models=list(or_models) if or_models else None,
                 session=self._session,
             )
+            self._openrouter_client._raw_key_sig = str(or_keys)  # type: ignore[attr-defined]
         return self._openrouter_client
 
     async def cleanup(self) -> None:
@@ -359,6 +370,8 @@ class GeminiClient:
         when every key is already in cooldown.
         Fails over cleanly to OpenRouter free models if all Gemini keys are unavailable.
         """
+        self._last_call_openrouter_used = False
+        self._last_call_openrouter_failed = False
         resolved_system_prompt = resolve_gemini_system_instruction(system_prompt)
         if not self._api_keys:
             if openrouter := self._get_openrouter_client():
@@ -368,8 +381,10 @@ class GeminiClient:
                         resolved_system_prompt, user_content, temperature, max_tokens
                     )
                     self._openrouter_rescued_cycle += 1
+                    self._last_call_openrouter_used = True
                     return res
                 except Exception as exc:
+                    self._last_call_openrouter_failed = True
                     logger.warning("OpenRouter fallback failed: %s", _redact_error(str(exc))[:180])
             raise GeminiAPIError("GEMINI_API_KEY is not configured.")
 
@@ -393,8 +408,10 @@ class GeminiClient:
                         resolved_system_prompt, user_content, temperature, max_tokens
                     )
                     self._openrouter_rescued_cycle += 1
+                    self._last_call_openrouter_used = True
                     return res
                 except Exception as exc:
+                    self._last_call_openrouter_failed = True
                     logger.warning("OpenRouter fallback failed after Gemini 429 cooldown: %s", _redact_error(str(exc))[:180])
             raise GeminiQuotaExhaustedError("All Gemini API keys are cooling down after HTTP 429.")
 
@@ -466,8 +483,10 @@ class GeminiClient:
                         resolved_system_prompt, user_content, temperature, max_tokens
                     )
                     self._openrouter_rescued_cycle += 1
+                    self._last_call_openrouter_used = True
                     return res
                 except Exception as fallback_err:
+                    self._last_call_openrouter_failed = True
                     logger.warning(
                         "OpenRouter fallback failed after Gemini error: %s",
                         _redact_error(str(fallback_err))[:180],

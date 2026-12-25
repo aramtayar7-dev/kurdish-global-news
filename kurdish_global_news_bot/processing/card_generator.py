@@ -610,9 +610,19 @@ class NewsCardGenerator:
              neither headline mentions any country (stripping outlet datelines and blocking
              Kurdistan false positives on foreign articles).
         """
-        # 1. Strict headline-first priority
+        # 1. Strict headline-first priority (after stripping any hallucinated country absent from source & summary)
+        verified_tr_title = article.translated_title or ""
+        orig_blob = f"{article.original_title or ''} {article.original_summary or ''}".strip()
+        if verified_tr_title and orig_blob:
+            from processing.sorani_linter import strip_hallucinated_headline_countries
+
+            verified_tr_title, _ = strip_hallucinated_headline_countries(
+                verified_tr_title,
+                source_text=orig_blob,
+                translated_summary=article.translated_summary or "",
+            )
         for headline_cand in (
-            article.translated_title or "",
+            verified_tr_title,
             article.original_title or "",
         ):
             emoji = detect_country_flag_emoji(headline_cand)

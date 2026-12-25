@@ -1,0 +1,497 @@
+"""
+Unit tests (100% mocked, zero network) for live @KurdishGlobalNews editorial,
+translation, Sorani linter, flag, sports/archive filter, OpenRouter wiring, and
+strict GEMINI_EXHAUSTED breaking-only fallback fixes.
+"""
+
+from __future__ import annotations
+
+from datetime import datetime, timezone
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock, patch
+
+import pytest
+
+import config
+from config import ArticleStatus
+from core.importance_ranker import (
+    ImportanceRanker,
+    check_blocked_topic,
+    is_strictly_military_or_political,
+)
+from core.pipeline import ArticlePipeline
+from core.source_verifier import compute_corroboration, needs_rumor_shield
+from monitoring.health import HealthMonitor
+from monitoring.metrics import Metrics
+from processing.card_generator import NewsCardGenerator, detect_country_flag_emoji
+from processing.content_formatter import (
+    TIER3_ATTRIBUTION_PREFIX,
+    ContentFormatter,
+    extract_article_country_flags,
+    extract_country_flags,
+)
+from processing.openrouter_client import OpenRouterClient
+from processing.sorani_glossary import SoraniGlossary
+from processing.sorani_linter import (
+    detect_untranslated_persian_arabic,
+    has_dangling_headline_preposition,
+    lint_sorani_article,
+    lint_sorani_text,
+)
+from processing.translation_validator import validate_sorani_translation
+from processing.translator import (
+    GEMINI_SINGLE_PASS_EVAL_AND_TRANSLATE_PROMPT,
+    GEMINI_TRANSLATION_SYSTEM_PROMPT,
+    GoogleTranslateProvider,
+    TranslationEngine,
+    strip_pre_translation_prefixes,
+)
+from storage.database import Database
+from storage.models import Article
+from tg_bot.publisher import TelegramPublisher
+
+
+def _now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def _make_article(
+    *,
+    title: str,
+    summary: str = "",
+    url: str = "https://t.me/SabrenNewss/9911",
+    source_name: str = "Sabereen News",
+    category: str = "military_conflict",
+    score: float = 8.2,
+    is_breaking: bool = False,
+    translated_title: str = "",
+    translated_summary: str = "",
+) -> Article:
+    ts = _now_iso()
+    return Article(
+        original_url=url,
+        canonical_url=Article.canonicalize_url(url),
+        original_title=title,
+        normalized_title=Article.normalize_title(title),
+        original_summary=summary or title,
+        translated_title=translated_title,
+        translated_summary=translated_summary,
+        source_name=source_name,
+        category=category,
+        importance_score=score,
+        is_breaking=is_breaking,
+        publication_date=ts,
+        discovered_at=ts,
+    )
+
+
+# ═══════════════════════════════════════════════════════════════════════════
+# 1. Country/Entity Grounding, Bilingual Glosses & Sorani `که` Normalization
+# ═══════════════════════════════════════════════════════════════════════════
+class TestEditorialEntityGroundingAndSoraniLinter:
+    def test_prompts_explicitly_forbid_hallucinated_countries_and_bilingual_glosses(self):
+        for prompt in (GEMINI_TRANSLATION_SYSTEM_PROMPT, GEMINI_SINGLE_PASS_EVAL_AND_TRANSLATE_PROMPT):
+            assert "عێراق" in prompt and "Yemen" in prompt
+            assert "مسیر یان ڕێڕەو" in prompt
+
+    def test_yemen_only_article_strips_hallucinated_iraq_and_removes_iraq_flag(self):
+        yemen_src_title = "قوات الحكومة اليمنية تتقدم في تعز بعد اشتباكات مع الحوثيين"
+        yemen_src_summary = "أفادت مصادر عسكرية في اليمن باندلاع مواجهات عنيفة في محافظة تعز ضد مسلحي الحوثي."
+        hallucinated_ku_title = "هێزەکانی عێراق و یەمەن لە تەعز ڕووبەڕووی حووسییەکان بوونەوە"
+        yemen_ku_summary = (
+            "هێزەکانی حکوومەتی یەمەن لە پارێزگای تەعز پێشڕەوییان کرد و لەگەڵ چەکدارانی حووسی ڕووبەڕوو بوونەوە."
+        )
+
+        lint_res = lint_sorani_article(
+            hallucinated_ku_title,
+            yemen_ku_summary,
+            source_title=yemen_src_title,
+            source_summary=yemen_src_summary,
+        )
+        assert "عێراق" not in lint_res.title
+        assert "هێزەکانی یەمەن" in lint_res.title
+        assert "hallucinated_country_stripped:iraq" in lint_res.fixes_applied
+
+        art = _make_article(
+            title=yemen_src_title,
+            summary=yemen_src_summary,
+            translated_title=hallucinated_ku_title,
+            translated_summary=yemen_ku_summary,
+            source_name="Al Jazeera",
+        )
+        flags = extract_article_country_flags(
+            art,
+            clean_title=art.translated_title,
+            clean_summary=art.translated_summary,
+        )
+        assert flags == "🇾🇪"
+        assert "🇮🇶" not in flags
+
+        caption = ContentFormatter().format_caption(art)
+        assert "🇮🇶" not in caption
+        assert "عێراق" not in caption
+        assert caption.startswith("🇾🇪 <b>هێزەکانی یەمەن")
+        assert NewsCardGenerator()._resolve_article_flag_emoji(art) == "🇾🇪"
+
+    def test_cleans_bilingual_masir_gloss_and_standalone_masir(self):
+        cleaned, fixes = lint_sorani_text("هێزەکان پێنج مسیر یان ڕێڕەوی سەرەکییان لە ناوچەکە کۆنترۆڵ کرد.")
+        assert "پێنج ڕێڕەوی" in cleaned
+        assert "مسیر" not in cleaned
+        assert "bilingual_masir_yan_reraw" in fixes
+
+        cleaned_single, _ = lint_sorani_text("ئەم مسیر ستراتیژییە بۆ گواستنەوە گرنگە.")
+        assert "ئەم ڕێڕەو ستراتیژییە" in cleaned_single
+        assert "مسیر" not in cleaned_single
+
+    def test_normalizes_standalone_persian_arabic_keh_beh_leh_to_sorani(self):
+        raw = "سەرچاوەکان ڕایانگەیاند که هێزەکان له ناوچەکەدا به خێرایی جێگیر کراون."
+        cleaned, fixes = lint_sorani_text(raw)
+        assert " که " not in f" {cleaned} "
+        assert " له " not in f" {cleaned} "
+        assert " به " not in f" {cleaned} "
+        assert "ڕایانگەیاند کە هێزەکان لە ناوچەکەدا بە خێرایی" in cleaned
+        assert "standalone_persian_heh_particle_to_sorani_ae" in fixes
+
+
+# ═══════════════════════════════════════════════════════════════════════════
+# 2. Untranslated Persian/Arabic Hard Gate & Raw Domain Watermark Stripping
+# ═══════════════════════════════════════════════════════════════════════════
+class TestUntranslatedPersianGateAndDomains:
+    @pytest.mark.asyncio
+    async def test_persian_mehrnews_half_translated_leak_aborts_publishing_and_strips_domains(self, tmp_path):
+        half_persian_title = "سفر به قلب شەڕ موشکی و قهرمانانی که رویای دشمن را بر باد دادند"
+        half_persian_body = (
+            "گزارش ویژه از نیروهای موشکی که در میدان نبرد حضور داشتند.\n"
+            "mehrnews.com\n"
+            "https://www.tasnimnews.com/fa/news/1403/123"
+        )
+
+        leaked, markers = detect_untranslated_persian_arabic(half_persian_title)
+        assert leaked is True
+        assert len(markers) >= 3
+
+        lint_res = lint_sorani_article(half_persian_title, half_persian_body)
+        assert lint_res.has_untranslated_leakage is True
+        assert "mehrnews.com" not in lint_res.summary
+        assert "tasnimnews.com" not in lint_res.summary
+        assert validate_sorani_translation(half_persian_title, is_headline=True).is_valid is False
+
+        # Verify ArticlePipeline hard-aborts publishing before Telegram
+        db = Database(str(tmp_path / "persian_gate.db"))
+        await db.connect()
+        try:
+            mock_bot = AsyncMock()
+            publisher = TelegramPublisher()
+            publisher._channel_id = "@KurdishGlobalNews"
+            publisher._bot = mock_bot
+
+            pipeline = ArticlePipeline(db, publisher, HealthMonitor(), Metrics())
+            art = _make_article(
+                title="سفر به قلب جنگ موشکی",
+                summary=half_persian_body,
+                translated_title=half_persian_title,
+                translated_summary="هێزەکانی مووشەکی لە ناوچەکەدا جێگیر کران.\nfarsnews.ir\nirna.ir",
+                url="https://t.me/Mehrnews/5511",
+                source_name="Mehrnews",
+            )
+            art.id = await db.insert_article(art)
+
+            ok = await pipeline._publish_immediately(art)
+            assert ok is False
+            mock_bot.send_message.assert_not_called()
+            mock_bot.send_photo.assert_not_called()
+            saved = await db.get_article_by_canonical_url(art.canonical_url)
+            assert saved is not None and saved.status == ArticleStatus.RETRY_PENDING
+        finally:
+            await db.close()
+
+
+# ═══════════════════════════════════════════════════════════════════════════
+# 3. Pre-Translation BREAKING Strip, Truth Social, Duplicate Words & Dangling Tail
+# ═══════════════════════════════════════════════════════════════════════════
+class TestPreTranslationAndFallbackGlitches:
+    @pytest.mark.asyncio
+    async def test_breaking_prefix_stripped_before_google_translate_never_produces_shkandin(self):
+        assert strip_pre_translation_prefixes("BREAKING | Explosion rocks military port") == "Explosion rocks military port"
+        assert strip_pre_translation_prefixes("URGENT: Missile intercepted over Red Sea") == "Missile intercepted over Red Sea"
+        assert strip_pre_translation_prefixes("JUST IN: Emergency UN meeting called") == "Emergency UN meeting called"
+        assert strip_pre_translation_prefixes("عاجل | قصف مدفعي في المنطقة") == "قصف مدفعي في المنطقة"
+        assert strip_pre_translation_prefixes("فوری: صدای انفجار در بندر") == "صدای انفجار در بندر"
+
+        gt = GoogleTranslateProvider(delay=0.0)
+        sent_chunks: list[str] = []
+
+        async def _fake_chunk(chunk: str, source_lang: str = "auto", target_lang: str = "ckb") -> str:
+            sent_chunks.append(chunk)
+            assert "BREAKING" not in chunk
+            assert "ترووس سۆشیاڵ" in chunk
+            return "شکاندن | دۆناڵد ترەمپ لە ترووس سۆشیاڵ پەیامێکی بڵاوکردەوە"
+
+        with patch.object(gt, "_translate_chunk", side_effect=_fake_chunk):
+            out = await gt.translate("BREAKING | Donald Trump posted a message on Truth Social")
+
+        assert len(sent_chunks) == 1
+        assert "شکاندن" not in out
+        assert "ترووس سۆشیاڵ" in out
+
+    def test_truth_social_glossary_duplicate_words_and_dangling_preposition_headline(self):
+        glossary = SoraniGlossary(load_env_overrides=False)
+        enforced = glossary.enforce("ترەمپ لەسەر Truth Social و ڕاستیی کۆمەڵایەتی لێدوانی دا.")
+        assert enforced.count("ترووس سۆشیاڵ") == 2
+
+        cleaned_dup, fixes = lint_sorani_text("پیرۆزبایی جەژنی جەژنی لە هاووڵاتییان کرا و وردە وردە ئاسایی بووەوە.")
+        assert "جەژنی جەژنی" not in cleaned_dup
+        assert "پیرۆزبایی جەژنی لە" in cleaned_dup
+        assert "وردە وردە" in cleaned_dup
+        assert "duplicate_consecutive_word_cleaned" in fixes
+
+        # Dangling preposition headline rejected when unhealed, repaired when summary has full sentence
+        dangling_h = "سەرۆکی ئەمریکا پەیامێکی نوێی ئاراستەی وڵاتان کرد جگە لە"
+        assert has_dangling_headline_preposition(dangling_h) is True
+        val_bad = validate_sorani_translation(dangling_h, is_headline=True)
+        assert val_bad.is_valid is False
+        assert "dangling_preposition_headline" in val_bad.reasons
+
+        repaired = lint_sorani_article(
+            dangling_h,
+            "سەرۆکی ئەمریکا پەیامێکی نوێی ئاراستەی وڵاتان کرد جگە لە کۆریای باکوور. بەرپرسان کاردانەوەیان نیشان دا.",
+            source_title="US President sent a new message to countries except North Korea",
+        )
+        assert has_dangling_headline_preposition(repaired.title) is False
+        assert "جگە لە کۆریای باکوور" in repaired.title
+
+
+# ═══════════════════════════════════════════════════════════════════════════
+# 4. Sports Shield (Above Military Override), Non-News & Archive/Tribute Filters
+# ═══════════════════════════════════════════════════════════════════════════
+class TestSportsReligiousSchoolAndArchiveFilters:
+    @pytest.mark.parametrize(
+        "sports_title,sports_summary",
+        [
+            (
+                "حمله پرسپولیس برای جذب ستاره جدید در نقل و انتقالات",
+                "باشگاه پرسپولیس تهران نامه رسمی برای جذب بازیکن فوتبال ارسال کرد.",
+            ),
+            (
+                "پێرسپۆلیس و ئیستقلال هێرشی نوێ دەستپێدەکەن لە خولی تۆپی پێ",
+                "یانەکە هەوڵی گواستنەوەی سەردار ئازموون دەدات.",
+            ),
+            (
+                "FC Dynamo sends Official Letter of Interest to sign Sardar Azmoun",
+                "The football club launched an aggressive bid before the transfer deadline.",
+            ),
+        ],
+    )
+    def test_persepolis_and_club_sports_blocked_even_with_metaphorical_attack(
+        self, sports_title: str, sports_summary: str
+    ):
+        art = _make_article(title=sports_title, summary=sports_summary)
+        blocked = check_blocked_topic(art)
+        assert blocked is not None and "sports" in blocked.lower()
+        ok, _ = is_strictly_military_or_political(art)
+        assert ok is False
+
+    @pytest.mark.parametrize(
+        "non_news_title,non_news_summary",
+        [
+            ("DEUS PAI — mensagem especial de fé e oração para todos", "Reflexão espiritual de Natal."),
+            ("پەیامێک بەبۆنەی لەدایکبوونی مەسیح و جەژنەوە", "وتارێکی ئایینی لەسەر لەدایکبوونی مەسیح."),
+            ("پیام تبریک به مناسبت میلاد مسیح", "جشن میلاد حضرت مسیح در کلیسا برگزار شد."),
+            ("Merry Christmas to all, including the radical politicians!", "Personal holiday rant on social media."),
+            ("تعطیلی مدارس ابتدایی استان به دلیل برودت هوا", "مدارس ابتدایی فردا غیرحضوری شد."),
+            ("پشووی قوتابخانە سەرەتاییەکان لە چەند شارێک ڕاگەیەندرا", "بەهۆی سەرماوە قوتابخانە سەرەتاییەکان داخران."),
+            ("گزارش ویژه از عملیات موشکی 13/10/1396", "بازخوانی آرشیو تاریخی سال ۱۳۹۶."),
+            ("پەنجەرەیەکی جیاواز بە بۆنەی ساڵیادی فەرماندەی سەربازی", "گرتە ڤیدیۆی یادکردنەوە بڵاوکرایەوە."),
+            ("روایتی متفاوت به مناسبت سالروز عملیات", "مستند ویژه سالروز."),
+        ],
+    )
+    def test_blocks_religious_christmas_school_closures_and_archive_tributes(
+        self, non_news_title: str, non_news_summary: str
+    ):
+        art = _make_article(title=non_news_title, summary=non_news_summary)
+        assert check_blocked_topic(art) is not None
+        ok, _ = is_strictly_military_or_political(art)
+        assert ok is False
+
+
+# ═══════════════════════════════════════════════════════════════════════════
+# 5. Iranian Azerbaijan Flag Fix, Stray Bullets & Tightened Rumor Shield
+# ═══════════════════════════════════════════════════════════════════════════
+class TestFlagsBulletsAndRumorShield:
+    @pytest.mark.parametrize(
+        "province_text",
+        [
+            "بەفربارین و ڕێوشوێنی ئەمنی لە ئازەربایجانی ڕۆژئاوا و شاری ورمێ",
+            "کۆبوونەوەی بەرپرسانی ئازەربایجانی ڕۆژهەڵات لە تەورێز",
+            "گزارش امنیتی از استان آذربایجان غربی و ارومیه",
+            "آذربایجان شرقی میزبان نشست مرزی بود",
+            "Border security forces deployed in West Azerbaijan province near Urmia",
+        ],
+    )
+    def test_iranian_azerbaijan_provinces_map_to_iran_never_azerbaijan_republic(self, province_text: str):
+        flags = extract_country_flags(province_text)
+        assert "🇦🇿" not in flags
+        assert "🇮🇷" in flags
+        assert detect_country_flag_emoji(province_text) == "🇮🇷"
+
+    def test_stray_leading_bullets_stripped_before_flags_and_prefixes(self):
+        formatter = ContentFormatter()
+        for sym in ("🔘 ", "▪️ ", "▫️ ", "▶️ ", "• ", "- ", "— "):
+            art = _make_article(
+                title="Iraq security forces launch border patrol in Anbar",
+                summary="Iraqi military units reinforced checkpoints across western Anbar province.",
+                translated_title=f"{sym}هێزە ئەمنییەکانی عێراق ئۆپەراسیۆنێکیان لە ئەنبار دەستپێکرد",
+                translated_summary="یەکە سەربازییەکانی عێراق بازگەکانیان لە ڕۆژئاوای ئەنبار توندوتۆڵ کرد.",
+                is_breaking=False,
+            )
+            msg = formatter.format_telegram_message(art)
+            assert sym.strip() not in msg.splitlines()[0]
+            assert msg.startswith("🇮🇶 <b>هێزە ئەمنییەکانی عێراق")
+
+    def test_rumor_shield_only_on_unverified_breaking_claims_not_official_statements(self):
+        official_stmt = _make_article(
+            title="Foreign Ministry issued an official statement condemning the border attack",
+            summary="In a press release, the ministry spokesperson called for diplomatic restraint.",
+            translated_title="وەزارەتی دەرەوە لە بەیاننامەیەکی فەرمیدا سەرکۆنەی هێرشەکەی کرد",
+            translated_summary="وتەبێژی وەزارەت لە ڕاگەیەندراوێکدا داوای دانبەخۆداگرتنی کرد.",
+            source_name="Mehrnews",
+            url="https://t.me/Mehrnews/701",
+            is_breaking=False,
+        )
+        corrob_stmt = compute_corroboration(official_stmt, batch_articles=[official_stmt], recent_history=[])
+        assert corrob_stmt.is_uncorroborated_tier3 is False
+        assert needs_rumor_shield(official_stmt, corroboration_count=1) is False
+
+        unverified_breaking = _make_article(
+            title="BREAKING: Massive explosion reported near military depot in western Iraq",
+            summary="Local OSINT channel claims a drone strike hit a military site minutes ago.",
+            translated_title="تەقینەوەیەکی گەورە لە نزیک کۆگایەکی سەربازی لە ڕۆژئاوای عێراق ڕوویدا",
+            translated_summary="دەنگی تەقینەوەیەک لە نزیک بنکەیەکی سەربازی بیسترا.",
+            source_name="Sabereen News",
+            url="https://t.me/SabrenNewss/702",
+            is_breaking=True,
+        )
+        corrob_brk = compute_corroboration(unverified_breaking, batch_articles=[unverified_breaking], recent_history=[])
+        assert corrob_brk.is_uncorroborated_tier3 is True
+        assert needs_rumor_shield(unverified_breaking, corroboration_count=1) is True
+        assert TIER3_ATTRIBUTION_PREFIX.endswith("بەپێی ڕاپۆرتە سەرەتاییەکان، ")
+
+
+# ═══════════════════════════════════════════════════════════════════════════
+# 6. OpenRouter Translator Wiring & Strict Breaking-Only GEMINI_EXHAUSTED Gate
+# ═══════════════════════════════════════════════════════════════════════════
+class TestOpenRouterWiringAndStrictExhaustedGate:
+    @pytest.mark.asyncio
+    async def test_openrouter_active_between_gemini_and_google_translate_with_gemma4_models(self, monkeypatch):
+        monkeypatch.setattr(config, "ENABLE_OPENROUTER_FALLBACK", True)
+        monkeypatch.setenv("OPENROUTER_API_KEY", "sk-or-v1-live-wiring-key")
+
+        engine = TranslationEngine(gemini_api_key="gem-key-1", delay=0.0, base_backoff=0.0)
+        assert [p.name for p in engine.providers] == ["Gemini", "OpenRouter", "GoogleTranslate"]
+        assert engine.openrouter_provider is not None
+        assert "google/gemma-4-31b-it:free" in engine.openrouter_provider.models
+        assert "google/gemma-4-26b-a4b-it:free" in engine.openrouter_provider.models
+        assert "openrouter/free" in engine.openrouter_provider.models
+
+        # Put Gemini in 429 cooldown -> OpenRouter handles translation; GoogleTranslate NEVER called!
+        engine._gemini_provider._client._cooldowns["gem-key-1"] = 9999999999.0
+        or_json = {
+            "title": "کۆشکی سپی سزای نوێی بەسەر تۆڕێکی سەربازیدا سەپاند",
+            "summary": (
+                "وەزارەتی دەرەوەی ئەمریکا ڕایگەیاند سزای نوێ بەسەر چەند دامەزراوەیەکدا سەپێندراوە. "
+                "بەپێی ڕاگەیێندراوەکە ئەم بڕیارە دوای کۆبوونەوەی ئەمنیی واشنتۆن دراوە."
+            ),
+        }
+        with patch.object(OpenRouterClient, "generate_json", new=AsyncMock(return_value=or_json)) as mock_or, patch.object(
+            engine._google_fallback, "translate", new=AsyncMock()
+        ) as mock_gt:
+            t, s = await engine.translate_article(
+                "White House imposes new sanctions on military network",
+                "US State Department said new sanctions were imposed following a security meeting in Washington.",
+            )
+
+        assert "کۆشکی سپی" in t
+        assert "وەزارەتی دەرەوەی ئەمریکا" in s
+        assert engine.last_provider_used == "OpenRouter"
+        mock_or.assert_awaited_once()
+        mock_gt.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_gemini_exhausted_without_openrouter_skips_routine_posts_and_caps_breaking_at_2_per_hour(
+        self, monkeypatch, tmp_path
+    ):
+        monkeypatch.setattr(config, "ENABLE_OPENROUTER_FALLBACK", False)
+        monkeypatch.setattr(config, "OPENROUTER_API_KEY", "")
+        monkeypatch.setattr(config, "OPENROUTER_API_KEYS", [])
+
+        cooldowns = {"gem-exhausted-key": 9999999999.0}
+        ranker = ImportanceRanker(api_key="gem-exhausted-key", base_backoff=0.0, cooldown_store=cooldowns)
+
+        # 1. Routine non-breaking geopolitical post (NO عاجل/فوری/BREAKING/بەپەلە) -> SKIPPED!
+        routine_post = _make_article(
+            title="Foreign ministers hold diplomatic talks on regional security in Ankara",
+            summary="Delegations discussed bilateral diplomatic mechanisms and border cooperation in Ankara.",
+            source_name="Reuters",
+            url="https://reuters.com/world/ankara-talks-1",
+        )
+        ev_routine = await ranker.evaluate_global_relevance(routine_post)
+        assert ev_routine.used_fallback is True
+        assert ev_routine.passed is False
+        assert "breaking-only" in ev_routine.reason.lower()
+
+        # Verify pipeline skips routine post without ever calling Google Translate
+        db = Database(str(tmp_path / "exhausted_strict.db"))
+        await db.connect()
+        try:
+            mock_bot = AsyncMock()
+            publisher = TelegramPublisher()
+            publisher._channel_id = "@KurdishGlobalNews"
+            publisher._bot = mock_bot
+
+            pipeline = ArticlePipeline(db, publisher, HealthMonitor(), Metrics())
+            pipeline._ranker = ranker
+            pipeline._translator = TranslationEngine(
+                gemini_api_key="gem-exhausted-key",
+                openrouter_api_key="",
+                cooldown_store=cooldowns,
+                delay=0.0,
+                base_backoff=0.0,
+            )
+            mock_gt = AsyncMock(return_value="سەردێڕی وەرگێڕدراو")
+            pipeline._translator._google_fallback.translate = mock_gt
+
+            routine_post.id = await db.insert_article(routine_post)
+            published = await pipeline.process_article(routine_post)
+            assert published is False
+            mock_gt.assert_not_awaited()
+            mock_bot.send_message.assert_not_called()
+        finally:
+            await db.close()
+
+        # 2. Explicit breaking + hard military keyword posts pass up to max 2/hour; 3rd is blocked!
+        brk1 = _make_article(
+            title="عاجل | قصف صاروخي يستهدف قاعدة عسكرية قرب أربيل",
+            summary="عاجل: سماع دوي انفجارات وتفعيل الدفاع الجوي قرب مطار أربيل.",
+            url="https://t.me/AjaNews/8001",
+            source_name="Al Jazeera",
+        )
+        brk2 = _make_article(
+            title="BREAKING | Airstrike hits naval military base in Red Sea",
+            summary="BREAKING: Warplanes conducted airstrikes targeting missile launchers overnight.",
+            url="https://reuters.com/world/red-sea-brk-2",
+            source_name="Reuters",
+        )
+        brk3 = _make_article(
+            title="فوری: حمله پهپادی به پایگاه نظامی در مرز",
+            summary="فوری: گزارش‌ها از انفجار و فعال شدن پدافند هوایی حکایت دارد.",
+            url="https://t.me/KhabarFouri/8003",
+            source_name="KhabarFouri",
+        )
+
+        ev1 = await ranker.evaluate_global_relevance(brk1)
+        ev2 = await ranker.evaluate_global_relevance(brk2)
+        ev3 = await ranker.evaluate_global_relevance(brk3)
+        assert ev1.passed is True
+        assert ev2.passed is True
+        assert ev3.passed is False
+        assert "max 2 posts/hour" in ev3.reason

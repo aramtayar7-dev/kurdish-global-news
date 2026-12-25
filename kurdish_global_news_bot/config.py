@@ -130,6 +130,9 @@ MIN_TIER2_RELEVANCE_SCORE: float = max(
 # Hard & soft volume caps to prevent channel flooding & daily quota burn
 MAX_POSTS_PER_24H: int = max(1, _int(os.getenv("MAX_POSTS_PER_24H"), 100))
 MAX_POSTS_PER_HOUR: int = max(1, _int(os.getenv("MAX_POSTS_PER_HOUR"), 6))
+MAX_EXHAUSTED_FALLBACK_POSTS_PER_HOUR: int = max(
+    1, _int(os.getenv("MAX_EXHAUSTED_FALLBACK_POSTS_PER_HOUR"), 2)
+)
 MAX_POSTS_PER_CYCLE: int = max(1, _int(os.getenv("MAX_POSTS_PER_CYCLE"), 3))
 # Night silent mode (Erbil/Baghdad UTC+3): non-breaking posts stay silent between 00:00 and 07:00
 NIGHT_SILENT_START_HOUR: int = max(0, min(23, _int(os.getenv("NIGHT_SILENT_START_HOUR"), 0)))
@@ -287,13 +290,20 @@ GEMINI_REQUEST_PACING_SECONDS: float = _float(os.getenv("GEMINI_REQUEST_PACING_S
 # ═══════════════════════════════════════════════════
 # OpenRouter Kurdish-Optimized Free Fallback Engine
 # ═══════════════════════════════════════════════════
-def _load_openrouter_keys() -> list[str]:
+_INITIAL_OPENROUTER_ENV: tuple[str, str] = (
+    os.getenv("OPENROUTER_API_KEYS", ""),
+    os.getenv("OPENROUTER_API_KEY", ""),
+)
+
+
+def _load_openrouter_keys(
+    raw_keys_env: str | None = None,
+    raw_key_env: str | None = None,
+) -> list[str]:
     """Load & deduplicate comma-separated keys from OPENROUTER_API_KEYS and OPENROUTER_API_KEY."""
-    raw_combined = ",".join(
-        part
-        for part in (os.getenv("OPENROUTER_API_KEYS", ""), os.getenv("OPENROUTER_API_KEY", ""))
-        if part
-    )
+    k_multi = os.getenv("OPENROUTER_API_KEYS", "") if raw_keys_env is None else raw_keys_env
+    k_single = os.getenv("OPENROUTER_API_KEY", "") if raw_key_env is None else raw_key_env
+    raw_combined = ",".join(part for part in (k_multi, k_single) if part)
     keys: list[str] = []
     seen: set[str] = set()
     for item in raw_combined.split(","):
@@ -306,6 +316,27 @@ def _load_openrouter_keys() -> list[str]:
 
 OPENROUTER_API_KEYS: list[str] = _load_openrouter_keys()
 OPENROUTER_API_KEY: str = ",".join(OPENROUTER_API_KEYS)
+_INITIAL_OPENROUTER_API_KEY: str = OPENROUTER_API_KEY
+
+
+def resolve_openrouter_api_key() -> str:
+    """
+    Resolve active OpenRouter API key(s) honoring both runtime `os.environ` updates
+    (e.g. `monkeypatch.setenv`) and direct `config.OPENROUTER_API_KEY` overrides.
+    """
+    current_env = (
+        os.getenv("OPENROUTER_API_KEYS", ""),
+        os.getenv("OPENROUTER_API_KEY", ""),
+    )
+    cfg_val = (OPENROUTER_API_KEY or "").strip()
+    if not cfg_val and OPENROUTER_API_KEYS:
+        cfg_val = ",".join(k.strip() for k in OPENROUTER_API_KEYS if str(k).strip())
+
+    if cfg_val != _INITIAL_OPENROUTER_API_KEY:
+        return cfg_val
+    if current_env != _INITIAL_OPENROUTER_ENV:
+        return ",".join(_load_openrouter_keys(current_env[0], current_env[1]))
+    return cfg_val
 ENABLE_OPENROUTER_FALLBACK: bool = _bool(os.getenv("ENABLE_OPENROUTER_FALLBACK"), True)
 OPENROUTER_BASE_URL: str = os.getenv(
     "OPENROUTER_BASE_URL", "https://openrouter.ai/api/v1/chat/completions"
@@ -327,6 +358,15 @@ _STALE_OPENROUTER_FREE_MODELS: frozenset[str] = frozenset({
 })
 _DEFAULT_OPENROUTER_MODELS: list[str] = [
     "google/gemma-3-27b-it:free",
+    "google/gemma-4-31b-it:free",
+    "google/gemma-4-26b-a4b-it:free",
+    "meta-llama/llama-3.3-70b-instruct:free",
+    "openrouter/free",
+]
+_DEFAULT_OPENROUTER_TRANSLATOR_MODELS: list[str] = [
+    "google/gemma-4-31b-it:free",
+    "google/gemma-4-26b-a4b-it:free",
+    "google/gemma-3-27b-it:free",
     "meta-llama/llama-3.3-70b-instruct:free",
     "openrouter/free",
 ]
@@ -341,8 +381,10 @@ if _raw_or_models.strip():
     if "openrouter/free" not in _parsed_or_models:
         _parsed_or_models.append("openrouter/free")
     OPENROUTER_KURDISH_FREE_MODELS: list[str] = _parsed_or_models or list(_DEFAULT_OPENROUTER_MODELS)
+    OPENROUTER_TRANSLATOR_FREE_MODELS: list[str] = _parsed_or_models or list(_DEFAULT_OPENROUTER_TRANSLATOR_MODELS)
 else:
     OPENROUTER_KURDISH_FREE_MODELS = list(_DEFAULT_OPENROUTER_MODELS)
+    OPENROUTER_TRANSLATOR_FREE_MODELS = list(_DEFAULT_OPENROUTER_TRANSLATOR_MODELS)
 
 # Optional Groq Support
 GROQ_API_KEY: str = os.getenv("GROQ_API_KEY", "").strip()

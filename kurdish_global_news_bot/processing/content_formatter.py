@@ -193,6 +193,13 @@ def _prepend_attribution_with_prefix(translated_summary: str, prefix_text: str) 
         return translated_summary
 
     stripped = translated_summary.strip()
+    clean_pref = (prefix_text or "").strip()
+    if (
+        (clean_pref and stripped.startswith(clean_pref))
+        or stripped.startswith("⚠️ هێشتا پشتڕاست نەکراوەتەوە")
+        or stripped.startswith("⚠️ بەپێی")
+    ):
+        return translated_summary
     for prefix in _ATTRIBUTION_PREFIXES:
         if stripped.startswith(prefix):
             return translated_summary
@@ -539,13 +546,13 @@ def sanitize_neutral_sorani_text(text: str) -> str:
 
 
 _DUPLICATE_PREFIX_RE = re.compile(
-    r"^\s*(?:(?:🔴|⚡|🚨|🔄|⚠️|🔥)\ufe0f?\s*)?(?:بەپەلە|نوێکردنەوە|عاجل|فوری|breaking\s+news|breaking|urgent|flash)\s*(?:\||:|[-–—•»/])+\s*",
+    r"^\s*(?:(?:🔴|⚡|🚨|🔄|⚠️|🔥)\ufe0f?\s*)?(?:بەپەلە|نوێکردنەوە|شکاندن|عاجل|فوری|breaking\s+news|breaking|urgent|just\s+in|flash)\s*(?:\||:|[-–—•»/])+\s*",
     re.IGNORECASE,
 )
 _DIRECTIONAL_CONTROL_PREFIX_RE = re.compile(r"^[\s\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]+")
 _EMOJI_PLUS_BREAKING_NO_SEP_RE = re.compile(
     r"^(?:(?:🔴|⚡|🚨|🔄|⚠️|🔥)\ufe0f?\s*)+"
-    r"(?:بەپەلە|نوێکردنەوە|عاجل|فوری|breaking\s+news|breaking|urgent|flash)"
+    r"(?:بەپەلە|نوێکردنەوە|شکاندن|عاجل|فوری|breaking\s+news|breaking|urgent|just\s+in|flash)"
     r"(?![A-Za-z0-9_\u0621-\u064A\u0671-\u06D5])"
     r"\s*(?:[\|:\-–—•»/]+\s*)?",
     re.IGNORECASE,
@@ -556,8 +563,12 @@ _BARE_WIRE_BREAKING_PREFIX_RE = re.compile(
     r"\s+(?:[\|:\-–—•»/]+\s*)?",
     re.IGNORECASE,
 )
-_LEADING_ALERT_EMOJI_ONLY_RE = re.compile(r"^(?:(?:🔴|⚡|🚨)\ufe0f?\s*)+")
-_LEADING_PIPE_SEP_RE = re.compile(r"^[\|•»]+\s*")
+_LEADING_ALERT_EMOJI_ONLY_RE = re.compile(
+    r"^(?:(?:🔴|⚡|🚨|🔘|▪️|▫️|▶️|◀️|◾|◽|◼️|◻️|🔺|🔻|🔹|🔸|📌|📍|📢|📣)\ufe0f?\s*)+"
+)
+_LEADING_PIPE_SEP_RE = re.compile(
+    r"^(?:[\|•·‣⁃▪▫▶►●○■□◆◇»«*]+|[-–—−]+(?=\s))\s*"
+)
 _LEADING_FLAG_EMOJI_RE = re.compile(
     r"^(?:(?:[\U0001F1E6-\U0001F1FF]{2}|🏳️‍🌈|🏴‍☠️|🏴[\U000E0061-\U000E007A]+\U000E007F|☀️|☀)\ufe0f?\s*)+"
 )
@@ -657,9 +668,11 @@ _WORLD_COUNTRY_FLAG_SPECS: tuple[tuple[str, str, tuple[str, ...], tuple[str, ...
         "🇮🇷",
         "iran.png",
         (
-            "Iran", "Iranian", "Tehran", "Isfahan",
-            "ئێران", "تاران", "تەهران", "سپای پاسداران", "ئەسفەهان", "مەشهەد",
-            "إيران", "ايران", "طهران", "الحرس الثوري", "أصفهان",
+            "Iran", "Iranian", "Tehran", "Isfahan", "Tabriz", "Urmia",
+            "ئێران", "تاران", "تەهران", "سپای پاسداران", "ئەسفەهان", "مەشهەد", "تەورێز", "ورمێ", "ئورمیە",
+            "ئازەربایجانی ڕۆژئاوا", "ئازەربایجانی رۆژئاوا", "ئازەربایجانی ڕۆژهەڵات", "ئازەربایجانی رۆژهەڵات",
+            "إيران", "ايران", "طهران", "الحرس الثوري", "أصفهان", "تبريز", "ارومیه", "أرومية", "اورمية",
+            "آذربایجان غربی", "آذربایجان شرقی",
         ),
         ("IRGC",),
     ),
@@ -2168,6 +2181,17 @@ def strip_leading_flag_emojis(text: str) -> str:
 _KATAIB_HEZBOLLAH_NORMALIZE_RE = re.compile(
     r"(?i)kataib\s+hezbollah|کتائب\s+حزبوڵڵا|کەتائیب\s+حزبوڵڵا|كتائب\s+حزب\s+الله"
 )
+# Iranian provinces West/East Azerbaijan & Urmia must map to Iran (🇮🇷), NEVER Republic of Azerbaijan (🇦🇿)
+_IRANIAN_AZERBAIJAN_PROVINCE_RE = re.compile(
+    r"(?i)(?:"
+    r"ئازەربایجانی\s+[ڕر]ۆژ(?:ئاوا|هە[ڵل]ات)|"
+    r"آذربایجان\s+(?:غربی|شرقی)|"
+    r"[أا]ذربيجان\s+(?:الغربية|الشرقية)|"
+    r"\b(?:west(?:ern)?|east(?:ern)?)\s+azerbaijan(?:\s+province)?\b|"
+    r"(?<![A-Za-z0-9_\u0621-\u064A\u0671-\u06D5])(?:ورمێ|ئورمیە|ارومی[هە]|[أا]رومية|اورمية)(?![A-Za-z0-9_\u0621-\u064A\u0671-\u06D5])|"
+    r"\burmia\b"
+    r")"
+)
 
 
 @lru_cache(maxsize=1024)
@@ -2175,6 +2199,7 @@ def _extract_flags_from_text_cached(text: str, max_flags: int = 3) -> tuple[str,
     """Cached core flag extractor returning an immutable tuple of ordered flag emojis."""
     cleaned = _FLAG_OUTLET_DATELINE_STRIP_RE.sub(" ", text)
     cleaned = _KATAIB_HEZBOLLAH_NORMALIZE_RE.sub("Iraq", cleaned)
+    cleaned = _IRANIAN_AZERBAIJAN_PROVINCE_RE.sub("ئێران", cleaned)
     if not cleaned.strip():
         return ()
 
@@ -2269,8 +2294,18 @@ def extract_article_country_flags(
                 if len(collected) >= cap:
                     break
 
-    # 1. Headline candidates strictly first (translated headline, then original headline)
-    for candidate_headline in (clean_title, getattr(article, "original_title", "") or ""):
+    # 1. Headline candidates strictly first (translated headline after entity grounding, then original headline)
+    verified_clean_title = clean_title
+    orig_blob = f"{getattr(article, 'original_title', '') or ''} {getattr(article, 'original_summary', '') or ''}".strip()
+    if verified_clean_title and orig_blob:
+        from processing.sorani_linter import strip_hallucinated_headline_countries
+
+        verified_clean_title, _ = strip_hallucinated_headline_countries(
+            verified_clean_title,
+            source_text=orig_blob,
+            translated_summary=clean_summary,
+        )
+    for candidate_headline in (verified_clean_title, getattr(article, "original_title", "") or ""):
         _append_from(candidate_headline)
 
     # 2. Top up remaining slots (or fall back if headline had none) from body
@@ -2417,13 +2452,17 @@ def resolve_channel_handle(channel_handle: str = "", channel_id: str = "") -> st
 
 def strip_external_urls(text: str) -> str:
     """
-    Remove any raw external `http://`, `https://`, `t.me/`, or `www.` URLs
+    Remove any raw external `http://`, `https://`, `t.me/`, `www.` URLs, or
+    raw source domain watermarks (`mehrnews.com`, `farsnews.ir`, `irna.ir`, `tasnimnews.com`)
     (and any immediately preceding orphan `سەرچاوە:` / `🔗` label) from news
     headlines/bodies so external source links never leak into published posts.
     """
     if not isinstance(text, str) or not text:
         return ""
-    cleaned = _EXTERNAL_URL_WITH_LABEL_RE.sub("", text)
+    from processing.sorani_linter import strip_raw_source_domains
+
+    cleaned, _ = strip_raw_source_domains(text)
+    cleaned = _EXTERNAL_URL_WITH_LABEL_RE.sub("", cleaned)
     # Remove any dangling bare `🔗` or `سەرچاوە:` left on its own line
     cleaned = re.sub(r"(?m)^\s*(?:🔗\s*)?(?:سەرچاوە|لینک)\s*[:：]?\s*$", "", cleaned)
     lines = [re.sub(r"[ \t]{2,}", " ", ln).strip() for ln in cleaned.splitlines()]
@@ -2434,17 +2473,27 @@ def strip_external_urls(text: str) -> str:
 
 def reconcile_headline_and_summary(raw_title: str, raw_summary: str) -> tuple[str, str]:
     """
-    Clean leading breaking prefixes, raw flag emojis, and any embedded external URLs
-    from `(raw_title, raw_summary)`, heal mid-word or mid-number truncated headlines
-    (e.g. `... نزیکەی ٣.` vs `... نزیکەی 3600 خێزان ...`) using the complete first
-    sentence of `raw_summary`, and strip any duplicated first sentence from the body
-    while preserving multi-paragraph breaks (`\\n\\n`) in remaining paragraphs.
+    Clean leading breaking prefixes, stray leading bullets, raw flag emojis, duplicate consecutive
+    words, and any embedded external URLs/domains from `(raw_title, raw_summary)`, heal mid-word,
+    mid-number, or dangling-preposition truncated headlines using the complete first sentence of
+    `raw_summary`, and strip any duplicated first sentence from the body while preserving
+    multi-paragraph breaks (`\\n\\n`) in remaining paragraphs.
     """
+    from processing.sorani_linter import (
+        clean_duplicate_consecutive_words,
+        repair_dangling_headline,
+        strip_stray_leading_symbols,
+    )
+
     clean_title = strip_leading_breaking_prefix(
         strip_leading_flag_emojis(
             strip_external_urls(sanitize_neutral_sorani_text((raw_title or "").strip()))
         )
     )
+    clean_title, _ = strip_stray_leading_symbols(clean_title)
+    clean_title, _ = clean_duplicate_consecutive_words(clean_title)
+    clean_title = strip_leading_breaking_prefix(clean_title)
+
     clean_summary = strip_leading_breaking_prefix(
         strip_leading_flag_emojis(
             strip_external_urls(
@@ -2452,9 +2501,12 @@ def reconcile_headline_and_summary(raw_title: str, raw_summary: str) -> tuple[st
             )
         )
     )
+    clean_summary, _ = clean_duplicate_consecutive_words(clean_summary)
 
     if not clean_summary:
         return clean_title, ""
+
+    clean_title, _ = repair_dangling_headline(clean_title, clean_summary)
 
     paragraphs = [p.strip() for p in re.split(r"\n\s*\n", clean_summary) if p.strip()]
     if not paragraphs:
@@ -2599,6 +2651,15 @@ class ContentFormatter:
             article.translated_title or "",
             article.translated_summary or "",
         )
+        orig_blob = f"{article.original_title or ''} {article.original_summary or ''}".strip()
+        if clean_title and orig_blob:
+            from processing.sorani_linter import strip_hallucinated_headline_countries
+
+            clean_title, _ = strip_hallucinated_headline_countries(
+                clean_title,
+                source_text=orig_blob,
+                translated_summary=summary,
+            )
         flags = extract_article_country_flags(
             article,
             clean_title=clean_title,
@@ -2687,6 +2748,15 @@ class ContentFormatter:
             article.translated_title or "",
             article.translated_summary or "",
         )
+        orig_blob = f"{article.original_title or ''} {article.original_summary or ''}".strip()
+        if clean_title and orig_blob:
+            from processing.sorani_linter import strip_hallucinated_headline_countries
+
+            clean_title, _ = strip_hallucinated_headline_countries(
+                clean_title,
+                source_text=orig_blob,
+                translated_summary=summary,
+            )
         flags = extract_article_country_flags(
             article,
             clean_title=clean_title,

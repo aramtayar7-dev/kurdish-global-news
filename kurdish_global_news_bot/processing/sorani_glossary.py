@@ -34,6 +34,8 @@ DEFAULT_SORANI_GLOSSARY: dict[str, str] = {
     "UN Security Council": "ئەنجوومەنی ئاسایشی نەتەوە یەکگرتووەکان",
     "United Nations": "نەتەوە یەکگرتووەکان",
     "White House": "کۆشکی سپی",
+    "Truth Social": "ترووس سۆشیاڵ",
+    "TruthSocial": "ترووس سۆشیاڵ",
     "Pentagon": "پنتاگۆن",
     "NATO": "ناتۆ",
     "European Union": "یەکێتیی ئەورووپا",
@@ -145,6 +147,7 @@ _FOREIGN_VARIANT_TO_SORANI: dict[str, str] = {
 _LITERAL_CALQUE_REPAIRS: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"(?<!\w)خانووی\s+سپی(?!\w)"), "کۆشکی سپی"),
     (re.compile(r"(?<!\w)ماڵی\s+سپی(?!\w)"), "کۆشکی سپی"),
+    (re.compile(r"(?<!\w)(?:ڕاستیی?|راستیی?|حەقیقەتی)\s+کۆمەڵایەتی(?!\w)"), "ترووس سۆشیاڵ"),
     (re.compile(r"(?<!\w)ئاگربڕ(?!\w)"), "ئاگربەست"),
     (re.compile(r"(?<!\w)پێنتاگۆن(?!\w)"), "پنتاگۆن"),
     (re.compile(r"(?<!\w)پێنتاگون(?!\w)"), "پنتاگۆن"),
