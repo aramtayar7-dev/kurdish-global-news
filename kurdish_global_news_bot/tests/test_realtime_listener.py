@@ -325,4 +325,408 @@ def test_news_bot_workflow_yaml_uses_pip_cache_concurrency_and_bounded_realtime(
     assert setup_py["with"]["cache"] == "pip"
 
     run_step = next(s for s in steps if s.get("name") == "Run News Bot Cycle")
-    assert "python main.py --realtime --duration 270" in run_step["run"]
+    assert "python main.py --realtime --duration 280" in run_step["run"]
+
+
+def test_tier1_fast_poll_channel_matching_and_intervals():
+    import config
+    from core.realtime_listener import DEFAULT_TIER1_FAST_POLL_INTERVAL_SECONDS
+
+    assert DEFAULT_TIER1_FAST_POLL_INTERVAL_SECONDS == 12.0
+    expected = {
+        "sabrennewss",
+        "ajanews",
+        "alhadath",
+        "iranintltv",
+        "middle_east_spectator",
+        "clashreport",
+        "kurdistan24news",
+        "rudawarabic",
+        "osintdefender",
+        "irna_1313",
+    }
+    configured = {c.lower() for c in config.REALTIME_TIER1_FAST_POLL_CHANNELS}
+    assert expected.issubset(configured)
+
+    channels = [
+        {"username": "SabrenNewss", "name": "Sabereen", "region_hint": "middle_east", "lang": "ar"},
+        {"username": "AlHadath", "name": "Al Hadath", "region_hint": "middle_east", "lang": "ar"},
+        {"username": "IRNA_1313", "name": "IRNA", "region_hint": "middle_east", "lang": "fa"},
+        {"username": "random_other", "name": "Other", "region_hint": "global", "lang": "en"},
+    ]
+    listener = RealtimeListener(engine=MagicMock(), channels=channels)
+    assert listener._tier1_usernames == {"sabrennewss", "alhadath", "irna_1313"}
+    assert listener._get_channel_poll_interval("sabrennewss") == 12.0
+    assert listener._get_channel_poll_interval("alhadath") == 12.0
+    assert listener._get_channel_poll_interval("irna_1313") == 12.0
+    assert listener._get_channel_poll_interval("random_other") == 25.0
+
+
+@pytest.mark.asyncio
+async def test_connect_first_runs_catchup_in_background_without_blocking_push():
+    order: list[str] = []
+    catchup_started = asyncio.Event()
+
+    async def _slow_catchup():
+        order.append("catchup_start")
+        catchup_started.set()
+        await asyncio.sleep(5.0)
+        order.append("catchup_end")
+
+    fake_engine = MagicMock()
+    fake_engine.run_catchup = AsyncMock(side_effect=_slow_catchup)
+    fake_engine.check_web_feeds = AsyncMock()
+    fake_engine.process_realtime_raw_articles = AsyncMock()
+
+    channels = [
+        {"username": "AjaNews", "name": "Al Jazeera", "region_hint": "middle_east", "lang": "ar"},
+    ]
+
+    class _OrderClient(_FakeTelethonClient):
+        async def connect(self) -> None:
+            order.append("connect")
+            await super().connect()
+
+        def add_event_handler(self, handler, event_filter=None) -> None:
+            order.append("add_handler")
+            super().add_event_handler(handler, event_filter)
+
+    created: list[_OrderClient] = []
+
+    def _factory(session_string: str, api_id: int, api_hash: str) -> _OrderClient:
+        cli = _OrderClient(session_string, api_id, api_hash, dialogs=[])
+        created.append(cli)
+        return cli
+
+    listener = RealtimeListener(
+        engine=fake_engine,
+        channels=channels,
+        client_factory=_factory,
+        fast_poll_interval=10.0,
+    )
+
+    t0 = asyncio.get_running_loop().time()
+    with patch("core.realtime_listener.is_telethon_configured", return_value=True), \
+         patch("core.realtime_listener.get_telethon_credentials", return_value=(12345, "hash", "session")):
+        exit_code = await listener.run(duration=0.15)
+    elapsed = asyncio.get_running_loop().time() - t0
+
+    assert exit_code == 0
+    assert elapsed < 2.0  # Never blocked on 5s catch-up!
+    assert order[:3] == ["connect", "add_handler", "catchup_start"]
+    assert "catchup_end" not in order
+    assert created[0].disconnected is True
+
+
+@pytest.mark.asyncio
+async def test_single_serialized_worker_never_overlaps_two_simultaneous_channels():
+    active = 0
+    max_active = 0
+    processed_sources: list[str] = []
+
+    async def _process(raw_articles):
+        nonlocal active, max_active
+        active += 1
+        max_active = max(max_active, active)
+        await asyncio.sleep(0.04)
+        processed_sources.extend(r.source_name for r in raw_articles)
+        active -= 1
+        return 1
+
+    fake_engine = MagicMock()
+    fake_engine.run_catchup = AsyncMock()
+    fake_engine.check_web_feeds = AsyncMock()
+    fake_engine.process_realtime_raw_articles = AsyncMock(side_effect=_process)
+
+    channels = [
+        {"username": "AjaNews", "name": "Al Jazeera", "region_hint": "middle_east", "lang": "ar"},
+        {"username": "clashreport", "name": "Clash Report", "region_hint": "middle_east", "lang": "en"},
+    ]
+
+    class _PushClient(_FakeTelethonClient):
+        def trigger_both(self):
+            handler, _ = self.handlers[0]
+            ev1 = SimpleNamespace(
+                message=_make_tg_msg(101, "Major missile strike reported against northern airbase.", username="AjaNews", chat_id=-1001),
+                chat=SimpleNamespace(username="AjaNews", id=-1001),
+                chat_id=-1001,
+            )
+            ev2 = SimpleNamespace(
+                message=_make_tg_msg(202, "Major missile strike reported against northern airbase now.", username="clashreport", chat_id=-1002),
+                chat=SimpleNamespace(username="clashreport", id=-1002),
+                chat_id=-1002,
+            )
+            asyncio.create_task(handler(ev1))
+            asyncio.create_task(handler(ev2))
+
+    created: list[_PushClient] = []
+
+    def _factory(session_string: str, api_id: int, api_hash: str) -> _PushClient:
+        cli = _PushClient(session_string, api_id, api_hash, dialogs=[])
+        created.append(cli)
+        return cli
+
+    listener = RealtimeListener(
+        engine=fake_engine,
+        channels=channels,
+        client_factory=_factory,
+        fast_poll_interval=10.0,
+    )
+
+    orig_add = _PushClient.add_event_handler
+
+    def _patched_add(self, handler, event_filter=None):
+        orig_add(self, handler, event_filter)
+        self.trigger_both()
+
+    with patch.object(_PushClient, "add_event_handler", _patched_add), \
+         patch("core.realtime_listener.is_telethon_configured", return_value=True), \
+         patch("core.realtime_listener.get_telethon_credentials", return_value=(12345, "hash", "session")):
+        exit_code = await listener.run(duration=0.2)
+
+    assert exit_code == 0
+    assert max_active == 1  # Strictly serialized!
+    assert len(processed_sources) == 2
+
+
+@pytest.mark.asyncio
+async def test_call_maybe_async_offloads_sync_io_to_thread():
+    import threading
+    from core.realtime_listener import _call_maybe_async
+
+    main_tid = threading.get_ident()
+    worker_tids: list[int] = []
+
+    def _sync_io(value: str) -> str:
+        worker_tids.append(threading.get_ident())
+        return f"ok:{value}"
+
+    res = await _call_maybe_async(_sync_io, "payload")
+    assert res == "ok:payload"
+    assert len(worker_tids) == 1
+    assert worker_tids[0] != main_tid
+
+
+@pytest.mark.asyncio
+async def test_single_pass_llm_fast_path_and_skip_pacing():
+    from processing.gemini_client import GeminiClient
+    from processing.translator import GeminiTranslationProvider
+
+    # 1. Verify skip_pacing=True bypasses _pace_request()
+    client = GeminiClient(api_key="fake-key-123", pacing_delay=5.0)
+    client._pace_request = AsyncMock()
+    mock_resp = MagicMock()
+    mock_resp.status = 200
+    mock_resp.json = AsyncMock(
+        return_value={
+            "candidates": [
+                {
+                    "content": {
+                        "parts": [
+                            {
+                                "text": (
+                                    '{"score": 9, "is_breaking": true, "category": "military_conflict", '
+                                    '"region": "middle_east", "event_key": "erbil_air_defense_intercept", '
+                                    '"event_entities": ["erbil", "drone", "air_defense"], '
+                                    '"update_type": "new_story", "reason": "Active drone intercept", '
+                                    '"title": "بەرگریی ئاسمانی لە هەولێر درۆنێکی خستە خوارەوە", '
+                                    '"summary": "سیستەمی بەرگریی ئاسمانی لە هەولێر درۆنێکی نەناسراوی لە ئاسمانی شارەکە خستە خوارەوە. '
+                                    'سەرچاوە ئەمنییەکان ڕایانگەیاند کە هیچ زیانێکی گیانی لە ڕووداوەکەدا نەکەوتووەتەوە و لێکۆڵینەوە بەردەوامە.", '
+                                    '"why_it_matters": "ئەم ڕووداوە ئاماژەیە بۆ زیادبوونی گرژییە ئەمنییەکان لە باشووری کوردستان."}'
+                                )
+                            }
+                        ]
+                    }
+                }
+            ]
+        }
+    )
+    mock_cm = AsyncMock()
+    mock_cm.__aenter__ = AsyncMock(return_value=mock_resp)
+    mock_cm.__aexit__ = AsyncMock(return_value=False)
+    mock_session = MagicMock()
+    mock_session.post = MagicMock(return_value=mock_cm)
+    client._get_session = AsyncMock(return_value=mock_session)
+
+    provider = GeminiTranslationProvider(api_key="fake-key-123")
+    provider._client = client
+
+    res = await provider.evaluate_and_translate_article(
+        title="Air defenses intercept drone over Erbil",
+        summary="Security officials said air defense systems shot down an unidentified drone over Erbil with no casualties reported.",
+        source_name="Kurdistan24",
+        skip_pacing=True,
+    )
+    assert client._pace_request.await_count == 0
+    assert mock_session.post.call_count == 1  # ONE single-pass LLM call!
+    assert res["score"] == 9.0
+    assert res["is_breaking"] is True
+    assert res["category"] == "military_conflict"
+    assert res["region"] == "kurdistan_bashur" or res["region"] == "middle_east"
+    assert "هەولێر" in res["translated_title"]
+    assert res["why_it_matters"]
+
+
+@pytest.mark.asyncio
+async def test_pipeline_process_realtime_article_skips_transient_writes_and_dedups_second_channel():
+    from config import ArticleStatus
+    from core.pipeline import ArticlePipeline
+    from storage.models import Article
+
+    statuses_written: list = []
+    published_ids: list[int] = []
+
+    mock_db = MagicMock()
+
+    async def _update_status(article_id, status, **kwargs):
+        statuses_written.append((article_id, status))
+
+    mock_db.update_article_status = AsyncMock(side_effect=_update_status)
+    mock_db.mark_url_skipped = AsyncMock()
+    mock_db.get_recent_published_headlines = AsyncMock(return_value=[])
+    mock_db.get_recent_published_articles = AsyncMock(return_value=[])
+    mock_db.get_bot_state = AsyncMock(return_value=None)
+    mock_db.set_bot_state = AsyncMock()
+    mock_db.get_published_event = AsyncMock(return_value=None)
+    mock_db.get_published_event_by_canonical_key = AsyncMock(return_value=None)
+    mock_db.upsert_published_event = AsyncMock()
+    mock_db.record_published_event = AsyncMock()
+    mock_db.mark_article_published = AsyncMock()
+    mock_db.increment_retry = AsyncMock(return_value=1)
+    mock_db.save_event = AsyncMock()
+    mock_db.upsert_event = AsyncMock()
+    mock_db.insert_event = AsyncMock()
+    mock_db.save_published_event = AsyncMock()
+    mock_db.record_event = AsyncMock()
+
+    mock_pub = MagicMock()
+
+    async def _pub_article(article, **kwargs):
+        published_ids.append(article.id)
+        return 700 + article.id
+
+    mock_pub.publish_article = AsyncMock(side_effect=_pub_article)
+
+    mock_health = MagicMock()
+    mock_metrics = MagicMock()
+    pipeline = ArticlePipeline(
+        db=mock_db,
+        publisher=mock_pub,
+        health=mock_health,
+        metrics=mock_metrics,
+    )
+    pipeline._translator.evaluate_and_translate_article = AsyncMock(
+        return_value={
+            "score": 9.0,
+            "is_breaking": True,
+            "category": "military_conflict",
+            "region": "middle_east",
+            "event_key": "baghdad_base_drone_intercept_dec25",
+            "event_entities": ["baghdad", "drone", "intercept", "air_defense"],
+            "update_type": "new_story",
+            "reason": "Active drone intercept",
+            "translated_title": "بەرگریی ئاسمانی لە بەغدا درۆنێکی خستە خوارەوە",
+            "translated_summary": (
+                "سیستەمی بەرگریی ئاسمانی لە بەغدا درۆنێکی لە ئاسمانی بنکەیەکی سەربازی خستە خوارەوە. "
+                "بەرپرسانی ئەمنی ڕایانگەیاند کە ڕووداوەکە هیچ زیانێکی گیانی نەبووە و هێزە ئەمنییەکان لە حاڵەتی ئامادەباشیدان."
+            ),
+            "why_it_matters": "ئەم ڕووداوە مەترسیی زیادبوونی هێرشەکان لە عێراق پیشان دەدات.",
+            "used_fallback": False,
+        }
+    )
+    pipeline._dedup.is_duplicate = AsyncMock(return_value=(False, ""))
+    pipeline._dedup.is_same_event_already_published = AsyncMock(return_value=(False, ""))
+
+    now_iso = datetime.now(timezone.utc).isoformat()
+    art1 = Article(
+        id=1,
+        original_title="Air defenses intercept drone over military base in Baghdad",
+        original_summary="Security sources confirmed air defenses downed an armed drone near a military base in Baghdad without casualties reported.",
+        original_url="https://t.me/AjaNews/9001",
+        canonical_url="https://t.me/AjaNews/9001",
+        source_name="Al Jazeera",
+        publication_date=now_iso,
+        discovered_at=now_iso,
+        region="middle_east",
+    )
+    art2 = Article(
+        id=2,
+        original_title="Air defenses intercept drone over military base in Baghdad",
+        original_summary="Security sources confirmed air defenses downed an armed drone near a military base in Baghdad without casualties reported.",
+        original_url="https://t.me/clashreport/9002",
+        canonical_url="https://t.me/clashreport/9002",
+        source_name="Clash Report",
+        publication_date=now_iso,
+        discovered_at=now_iso,
+        region="middle_east",
+    )
+
+    shared_history: list[dict] = []
+    with patch("tg_bot.admin_control.is_bot_paused", new=AsyncMock(return_value=False)), \
+         patch("core.pipeline.AUTO_PUBLISH", True):
+        ok1 = await pipeline.process_realtime_article(art1, preloaded_history=shared_history)
+        ok2 = await pipeline.process_realtime_article(art2, preloaded_history=shared_history)
+
+    assert ok1 is True
+    assert ok2 is False  # Second channel posting the exact same story 1s later blocked!
+    assert published_ids == [1]
+    # Zero transient VALIDATING / PROCESSING / TRANSLATING DB writes
+    transient = {ArticleStatus.VALIDATING, ArticleStatus.PROCESSING, ArticleStatus.TRANSLATING}
+    assert all(st not in transient for _, st in statuses_written)
+    # Zero 5.0s DB duplicate / same-event / history round-trips!
+    mock_db.get_recent_published_headlines.assert_not_awaited()
+    pipeline._dedup.is_duplicate.assert_not_awaited()
+    pipeline._dedup.is_same_event_already_published.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_pipeline_process_realtime_respects_tier2_selectivity_gate():
+    from core.pipeline import ArticlePipeline
+    from storage.models import Article
+
+    mock_db = MagicMock()
+    mock_db.update_article_status = AsyncMock()
+    mock_db.mark_url_skipped = AsyncMock()
+    mock_pub = MagicMock()
+    mock_pub.publish_article = AsyncMock()
+
+    pipeline = ArticlePipeline(
+        db=mock_db,
+        publisher=mock_pub,
+        health=MagicMock(),
+        metrics=MagicMock(),
+    )
+    # Score 7.5 global story must be REJECTED by Tier-2 >= 8.5 rule
+    pipeline._translator.evaluate_and_translate_article = AsyncMock(
+        return_value={
+            "score": 7.5,
+            "is_breaking": False,
+            "category": "politics_world",
+            "region": "global",
+            "event_key": "sahel_routine_meeting_dec25",
+            "event_entities": ["mali", "sahel", "meeting"],
+            "update_type": "new_story",
+            "reason": "Routine regional speech",
+            "translated_title": "کۆبوونەوەیەک لە مالی بەڕێوەچوو",
+            "translated_summary": "بەرپرسانی مالی کۆبوونەوەیەکی ڕۆژانەیان سەبارەت بە هاوکارییە ناوچەییەکان لەگەڵ وڵاتانی ساحل ئەنجامدا و بەیاننامەیەکی هاوبەشیان بڵاوکردەوە.",
+            "why_it_matters": "",
+            "used_fallback": False,
+        }
+    )
+
+    now_iso = datetime.now(timezone.utc).isoformat()
+    art = Article(
+        id=9,
+        original_title="Mali officials hold routine Sahel regional cooperation meeting",
+        original_summary="Officials in Mali met regional counterparts on Friday to discuss routine cooperation frameworks and signed a joint communiqué.",
+        original_url="https://t.me/liveuamap/555",
+        canonical_url="https://t.me/liveuamap/555",
+        source_name="Liveuamap",
+        publication_date=now_iso,
+        discovered_at=now_iso,
+        region="global",
+    )
+
+    ok = await pipeline.process_realtime_article(art, preloaded_history=[])
+    assert ok is False
+    mock_pub.publish_article.assert_not_awaited()

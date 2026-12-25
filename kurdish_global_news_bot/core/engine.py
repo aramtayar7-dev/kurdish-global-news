@@ -179,6 +179,10 @@ class NewsEngine:
         self._watchdog: Optional[AdminWatchdog] = None
         self._supabase_fallback_active: bool = False
         self._supabase_fallback_error: str = ""
+        # Real-time push & fast-poll serialized state (memory cache avoids 5.0s DB stalls)
+        self._realtime_history_cache: Optional[list[dict]] = None
+        self._realtime_seen_urls: set[str] = set()
+        self._realtime_lock: asyncio.Lock = asyncio.Lock()
 
     async def _connect_db_with_fallback(self) -> None:
         """Connect configured database, falling back cleanly to local SQLite if Supabase fails."""
@@ -2117,6 +2121,88 @@ class NewsEngine:
                 logger.debug("Article insert error: %s", str(e)[:200])
 
         return new_articles
+
+    @staticmethod
+    async def _invoke_maybe_sync(func, *args, **kwargs):
+        """Await async callables directly; run synchronous DB/IO helpers via asyncio.to_thread."""
+        import inspect
+
+        if inspect.iscoroutinefunction(func):
+            return await func(*args, **kwargs)
+        result = await asyncio.to_thread(func, *args, **kwargs)
+        if inspect.isawaitable(result):
+            return await result
+        return result
+
+    async def preload_realtime_history(self, hours: int = 72) -> list[dict]:
+        """Load recent published history once into memory for the active realtime window."""
+        history: list[dict] = []
+        if hasattr(self._db, "get_recent_published_headlines"):
+            try:
+                loaded = await self._invoke_maybe_sync(
+                    self._db.get_recent_published_headlines, hours=hours
+                )
+                if isinstance(loaded, list):
+                    history = list(loaded)
+            except Exception as exc:
+                logger.warning(
+                    "[REALTIME] Failed to preload published history cache (%s); starting empty.",
+                    str(exc)[:160],
+                )
+        self._realtime_history_cache = history
+        if self._pipeline is not None and hasattr(self._pipeline, "set_cycle_published_history"):
+            self._pipeline.set_cycle_published_history(history)
+        logger.info("[REALTIME] Preloaded %d published history item(s) into memory cache.", len(history))
+        return history
+
+    async def process_realtime_raw_articles(self, raw_articles: list[RawArticle]) -> int:
+        """
+        Process live Telethon push / Tier-1 fast-poll items through a single serialized lock,
+        reusing the in-memory published history cache and wrapping any sync I/O via to_thread.
+        Returns count of articles published.
+        """
+        if not raw_articles or self._pipeline is None:
+            return 0
+
+        published_count = 0
+        async with self._realtime_lock:
+            if self._realtime_history_cache is None:
+                await self.preload_realtime_history()
+
+            # Deduplicate URLs in memory before hitting DB
+            unseen_raw: list[RawArticle] = []
+            for raw in raw_articles:
+                raw_url = getattr(raw, "url", "") or getattr(raw, "original_url", "") or ""
+                canon = Article.canonicalize_url(raw_url) if raw_url else ""
+                if canon and canon in self._realtime_seen_urls:
+                    continue
+                unseen_raw.append(raw)
+
+            if not unseen_raw:
+                return 0
+
+            inserted = await self._extract_and_insert(unseen_raw)
+            for art in inserted:
+                canon = getattr(art, "canonical_url", "") or ""
+                if canon:
+                    self._realtime_seen_urls.add(canon)
+                if hasattr(self._pipeline, "process_realtime_article"):
+                    ok = await self._pipeline.process_realtime_article(
+                        art, preloaded_history=self._realtime_history_cache
+                    )
+                else:
+                    ok = await self._pipeline.process_article(art)
+                if ok:
+                    published_count += 1
+
+            # Also remember URLs that were rejected by DB precheck so we skip them next poll
+            for raw in unseen_raw:
+                raw_url = getattr(raw, "url", "") or getattr(raw, "original_url", "") or ""
+                canon = Article.canonicalize_url(raw_url) if raw_url else ""
+                if canon:
+                    self._realtime_seen_urls.add(canon)
+
+        return published_count
 
     # ───────────────────────────────────────────────
     # Recovery

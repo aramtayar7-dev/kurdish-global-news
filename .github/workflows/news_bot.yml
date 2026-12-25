@@ -96,4 +96,5 @@ jobs:
           TELEGRAM_EXTRA_CHANNELS: 'almayadeen,almanarnews,PressTV,farsna,AlHadath,BaghdadToday,QudsNen,YemenPressAgency,Mehrnews,KhabarFouri,mtvlebanonnews,IRNA_1313'
           ENABLE_SMART_BACKGROUNDS: 'false'
         run: |
-          python main.py --realtime --duration 270
+          # Triggered every 5 min via cron-job.org workflow_dispatch (preferred, zero cron jitter) or GitHub cron
+          python main.py --realtime --duration 280

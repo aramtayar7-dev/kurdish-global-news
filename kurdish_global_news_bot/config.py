@@ -993,6 +993,35 @@ def _load_telegram_source_channels() -> list[dict[str, str]]:
 
 TELEGRAM_SOURCE_CHANNELS: list[dict[str, str]] = _load_telegram_source_channels()
 
+# Real-time hybrid fast-poll tuning (unjoined monitored channels, zero auto-joining)
+_DEFAULT_REALTIME_TIER1_FAST_POLL_CHANNELS: tuple[str, ...] = (
+    "SabrenNewss",
+    "AjaNews",
+    "AlHadath",
+    "IranintlTV",
+    "Middle_East_Spectator",
+    "clashreport",
+    "Kurdistan24news",
+    "RudawArabic",
+    "OSINTdefender",
+    "IRNA_1313",
+)
+_raw_rt_tier1 = os.getenv("REALTIME_TIER1_FAST_POLL_CHANNELS", "").strip()
+REALTIME_TIER1_FAST_POLL_CHANNELS: tuple[str, ...] = (
+    tuple(s.strip().lstrip("@") for s in _raw_rt_tier1.split(",") if s.strip().lstrip("@"))
+    if _raw_rt_tier1
+    else _DEFAULT_REALTIME_TIER1_FAST_POLL_CHANNELS
+)
+REALTIME_TIER1_FAST_POLL_INTERVAL_SECONDS: float = max(
+    5.0, min(60.0, _float(os.getenv("REALTIME_TIER1_FAST_POLL_INTERVAL_SECONDS"), 12.0))
+)
+REALTIME_OTHER_FAST_POLL_INTERVAL_SECONDS: float = max(
+    10.0, min(120.0, _float(os.getenv("REALTIME_OTHER_FAST_POLL_INTERVAL_SECONDS"), 25.0))
+)
+REALTIME_FAST_POLL_CONCURRENCY: int = max(
+    1, min(8, _int(os.getenv("REALTIME_FAST_POLL_CONCURRENCY"), 4))
+)
+
 # High-speed video sources prioritized ahead of text-only candidates when a post carries a valid `video_url`
 _raw_priority_video_sources = os.getenv("PRIORITY_VIDEO_SOURCES", "").strip()
 PRIORITY_VIDEO_SOURCES: set[str] = (

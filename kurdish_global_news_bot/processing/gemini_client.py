@@ -350,6 +350,8 @@ class GeminiClient:
         user_content: str,
         temperature: float = 0.0,
         max_tokens: int = 800,
+        *,
+        skip_pacing: bool = False,
     ) -> dict[str, Any]:
         """
         Invoke Gemini generateContent and parse JSON output.
@@ -420,7 +422,9 @@ class GeminiClient:
                 endpoint = f"{GEMINI_API_BASE_URL}/{active_model}:generateContent"
                 payload = _build_payload_for_model(active_model)
                 try:
-                    result = await self._execute_with_retries(endpoint, payload)
+                    result = await self._execute_with_retries(
+                        endpoint, payload, skip_pacing=skip_pacing
+                    )
                     if idx > 0 and self._model != active_model:
                         logger.info(
                             "Gemini fast fallback model '%s' succeeded after '%s' returned HTTP 404; "
@@ -474,6 +478,8 @@ class GeminiClient:
         self,
         endpoint: str,
         payload: dict[str, Any],
+        *,
+        skip_pacing: bool = False,
     ) -> dict[str, Any]:
         session = await self._get_session()
         total_keys = len(self._api_keys)
@@ -501,7 +507,10 @@ class GeminiClient:
                     range(total_keys), key=lambda i: self._cooldowns.get(self._api_keys[i], 0.0)
                 )
 
-            await self._pace_request()
+            if skip_pacing:
+                self._last_request_ts = time.monotonic()
+            else:
+                await self._pace_request()
             key = self._api_keys[self._current_key_index]
             headers = {
                 "Content-Type": "application/json",

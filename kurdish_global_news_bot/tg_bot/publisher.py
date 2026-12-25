@@ -1061,32 +1061,45 @@ class TelegramPublisher:
                 logger.warning("Telegram media download failure category=html_error_page url=%s", clean_url[:100])
                 return None
 
-            # Verify image integrity via Pillow before writing temp file
-            try:
-                from PIL import Image
+            # Verify image integrity via Pillow & flush temp file off the event loop
+            def _verify_and_roundtrip_image(raw_bytes: bytes, safe_token: str) -> tuple[bool, str, Optional[bytes]]:
+                local_tmp: Optional[Path] = None
+                try:
+                    from PIL import Image
 
-                img = Image.open(io.BytesIO(data))
-                img.verify()
-            except Exception as img_exc:
+                    img = Image.open(io.BytesIO(raw_bytes))
+                    img.verify()
+                except Exception as img_exc:
+                    return False, f"invalid_image_bytes:{str(img_exc)[:100]}", None
+                try:
+                    fd, raw_tmp = tempfile.mkstemp(prefix=f"kgn_tg_{safe_token}_", suffix=".img")
+                    local_tmp = Path(raw_tmp)
+                    with os.fdopen(fd, "wb") as handle:
+                        handle.write(raw_bytes)
+                        handle.flush()
+                        os.fsync(handle.fileno())
+                    if not local_tmp.exists() or local_tmp.stat().st_size != len(raw_bytes):
+                        return False, "temp_write_incomplete", None
+                    return True, "", local_tmp.read_bytes()
+                finally:
+                    if local_tmp is not None:
+                        try:
+                            local_tmp.unlink(missing_ok=True)
+                        except Exception:
+                            pass
+
+            safe_job = "".join(ch if ch.isalnum() else "_" for ch in (job_id or "job"))[:24]
+            ok_img, img_err, verified_bytes = await asyncio.to_thread(
+                _verify_and_roundtrip_image, data, safe_job
+            )
+            if not ok_img:
                 logger.warning(
-                    "Telegram media download failure category=invalid_image_bytes err=%s url=%s",
-                    str(img_exc)[:100],
+                    "Telegram media download failure category=%s url=%s",
+                    img_err,
                     clean_url[:100],
                 )
                 return None
-
-            # Write atomically to a per-job isolated temporary file and verify flushed size
-            safe_job = "".join(ch if ch.isalnum() else "_" for ch in (job_id or "job"))[:24]
-            fd, raw_tmp = tempfile.mkstemp(prefix=f"kgn_tg_{safe_job}_", suffix=".img")
-            tmp_path = Path(raw_tmp)
-            with os.fdopen(fd, "wb") as handle:
-                handle.write(data)
-                handle.flush()
-                os.fsync(handle.fileno())
-            if not tmp_path.exists() or tmp_path.stat().st_size != len(data):
-                logger.warning("Telegram media download failure category=temp_write_incomplete")
-                return None
-            return tmp_path.read_bytes()
+            return verified_bytes
         except Exception as exc:
             logger.warning(
                 "Telegram media download failure category=network_error err=%s url=%s",
@@ -1143,7 +1156,9 @@ class TelegramPublisher:
                         f"{getattr(article, 'original_title', '') or ''} "
                         f"{getattr(article, 'original_url', '') or ''}"
                     )
-                    has_wm, wm_reason = has_image_corner_watermark(image_bytes, text_hint=img_hint)
+                    has_wm, wm_reason = await asyncio.to_thread(
+                        has_image_corner_watermark, image_bytes, text_hint=img_hint
+                    )
                     if has_wm:
                         if getattr(config, "ALLOW_WATERMARKED_MEDIA", True):
                             logger.debug(

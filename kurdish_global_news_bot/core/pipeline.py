@@ -204,6 +204,7 @@ class ArticlePipeline:
         self._crisis_tracker = CrisisTracker()
         self._formatter = ContentFormatter()
         self._semaphore = asyncio.Semaphore(MAX_CONCURRENT_ARTICLES)
+        self._realtime_publish_lock = asyncio.Lock()
         self._cold_start: Optional[bool] = None
         self._cycle_published_history: Optional[list[dict]] = None
         self._cycle_accepted_refs: list[dict] = []
@@ -372,6 +373,281 @@ class ArticlePipeline:
         async with self._semaphore:
             return await self._process_single(article)
 
+    async def process_realtime_article(
+        self,
+        article: Article,
+        *,
+        preloaded_history: Optional[list[dict]] = None,
+    ) -> bool:
+        """
+        Low-latency real-time path for live Telethon push & Tier-1 fast-poll items:
+          - Uses in-memory `preloaded_history` + `_cycle_accepted_refs` (avoids 5.0s DB stalls).
+          - Skips transient VALIDATING/PROCESSING/TRANSLATING DB status writes.
+          - Uses single-pass LLM (`evaluate_and_translate_article`, skip_pacing=True) for
+            foreign-language posts, cutting LLM round-trips and quota burn in half.
+          - Preserves 100% of editorial selectivity (Tier-1 7.5 / Tier-2 8.5), neutrality,
+            Sorani linter + Number Guard, Rumor Shield, post-translation dedup, Live Post Edit,
+            Crisis Tracker, and Erbil Night Silent Mode rules.
+          - Serializes final dedup/publish via `_realtime_publish_lock` so simultaneous posts
+            from two channels 1s apart never double-post.
+        """
+        start_time = time.time()
+        article_id = article.id
+        rt_history = (
+            preloaded_history
+            if preloaded_history is not None
+            else (self._cycle_published_history if self._cycle_published_history is not None else None)
+        )
+        if rt_history is None:
+            rt_history = await self._get_published_history()
+
+        try:
+            # 1. Fast zero-API local pre-screening against in-memory history (no transient DB writes)
+            local_ok = await self._local_pre_screen_candidate(
+                article,
+                use_off_topic_prefilter=False,
+                preloaded_history=rt_history,
+                skip_transient_status_writes=True,
+                skip_db_same_event=True,
+                skip_db_dup=True,
+            )
+            if not local_ok:
+                return False
+
+            article_content = strip_rss_boilerplate((article.original_summary or "").strip())[:3000]
+            native_sorani = is_native_sorani_article(article.original_title, article_content)
+            used_single_pass = False
+
+            # 2. Single-pass evaluate + translate fast-path for foreign-language Telegram posts
+            if (
+                not native_sorani
+                and hasattr(self._translator, "evaluate_and_translate_article")
+            ):
+                _age_ref = article.publication_date or getattr(article, "discovered_at", None)
+                _young, _age_reason = ArticleValidator.is_recent(_age_ref, max_age_minutes=12)
+                if not _young:
+                    self._diag_inc("age_rejected_count")
+                    logger.info("[EXPIRED] Realtime article %s skipped (age gate): %s", article_id, _age_reason)
+                    await self._db.update_article_status(
+                        article_id,
+                        ArticleStatus.EXPIRED,
+                        error_message=f"Age gate pre-translation: {_age_reason}",
+                    )
+                    article.status = ArticleStatus.EXPIRED
+                    return False
+
+                try:
+                    with Timer(self._metrics, "translation_time"):
+                        single_res = await self._translator.evaluate_and_translate_article(
+                            title=article.original_title,
+                            summary=article_content,
+                            source_name=article.source_name,
+                            skip_pacing=True,
+                        )
+                    threshold = int(getattr(config, "MIN_GLOBAL_RELEVANCE_SCORE", 7))
+                    relevance = self._ranker._build_evaluation_from_payload(
+                        single_res, article, threshold
+                    )
+                    eligible = await self._apply_relevance_evaluation(
+                        article, relevance, preloaded_history=rt_history
+                    )
+                    if not eligible:
+                        return False
+
+                    tr_title = str(single_res.get("translated_title", "") or "").strip()
+                    tr_summary = str(single_res.get("translated_summary", "") or "").strip()
+                    if not tr_title or not is_valid_kurdish_sorani(tr_title):
+                        raise TranslationError("Single-pass headline missing or invalid Sorani.")
+                    if tr_summary and not is_valid_kurdish_sorani(tr_summary):
+                        raise TranslationError("Single-pass summary failed strict Sorani gate.")
+
+                    article.translated_title = sanitize_neutral_sorani_text(
+                        normalize_neutral_terminology(tr_title)
+                    )
+                    article.translated_summary = (
+                        sanitize_neutral_sorani_text(
+                            normalize_neutral_terminology(strip_rss_boilerplate(tr_summary))
+                        )
+                        if tr_summary
+                        else ""
+                    )
+
+                    # Deterministic Sorani Editorial Linter & Number Guard
+                    lint_res = lint_sorani_article(
+                        article.translated_title or "",
+                        article.translated_summary or "",
+                        source_title=article.original_title or "",
+                        source_summary=article_content or article.original_summary or "",
+                    )
+                    article.translated_title = lint_res.title
+                    if article.translated_summary:
+                        article.translated_summary = lint_res.summary
+
+                    # Rumor Shield / Tier-3 verification attribution
+                    corrob_count_for_shield = int(getattr(article, "corroborated_source_count", 0) or 0)
+                    if getattr(config, "ENABLE_SOURCE_VERIFICATION", True):
+                        corrob_obj = getattr(article, "_corroboration_result", None)
+                        if corrob_obj is not None:
+                            corrob_count_for_shield = max(
+                                corrob_count_for_shield,
+                                int(getattr(corrob_obj, "corroboration_count", 0) or 0),
+                            )
+                        if getattr(article, "_is_uncorroborated_tier3", False):
+                            if article.translated_summary:
+                                article.translated_summary = prepend_tier3_attribution(
+                                    article.translated_summary
+                                )
+                            else:
+                                article.translated_summary = "⚠️ هێشتا پشتڕاست نەکراوەتەوە."
+                        elif needs_rumor_shield(article, corroboration_count=max(1, corrob_count_for_shield)):
+                            if article.translated_summary:
+                                article.translated_summary = apply_rumor_shield_prefix(
+                                    article.translated_summary
+                                )
+                            else:
+                                article.translated_summary = apply_rumor_shield_prefix(
+                                    article.translated_title or ""
+                                )
+
+                    if not is_valid_kurdish_sorani(article.translated_title or "") or (
+                        (article.translated_summary or "").strip()
+                        and not is_valid_kurdish_sorani(article.translated_summary)
+                    ):
+                        raise TranslationError("Post-lint single-pass text failed Sorani gate.")
+
+                    tr_why = str(single_res.get("why_it_matters", "") or "").strip()
+                    if tr_why and float(getattr(article, "importance_score", 0.0) or 0.0) >= float(
+                        getattr(config, "WHY_IT_MATTERS_MIN_SCORE", 8.5)
+                    ):
+                        article.why_it_matters = tr_why
+
+                    used_single_pass = True
+                    logger.info(
+                        "[REALTIME SINGLE-PASS] Evaluated & translated article %s (score=%s, breaking=%s, %.1fs): '%s'",
+                        article_id,
+                        article.importance_score,
+                        article.is_breaking,
+                        time.time() - start_time,
+                        article.translated_title[:60],
+                    )
+                except Exception as sp_exc:
+                    logger.info(
+                        "[REALTIME] Single-pass fallback triggered for article %s (%s); using standard path.",
+                        article_id,
+                        str(sp_exc)[:140],
+                    )
+                    used_single_pass = False
+
+            if not used_single_pass:
+                # Native Sorani bypass or single-pass fallback (preserves drought rescue!)
+                if not getattr(article, "_relevance_populated", False):
+                    relevance = await self._ranker.evaluate_global_relevance(article)
+                    eligible = await self._apply_relevance_evaluation(
+                        article, relevance, preloaded_history=rt_history
+                    )
+                    if not eligible:
+                        return False
+                prepared = await self.prepare_article_for_publishing(article)
+                if not prepared:
+                    return False
+
+            # 3. Serialized final post-translation dedup + publish so 2 channels 1s apart never double-post
+            async with self._realtime_publish_lock:
+                other_refs = [
+                    r
+                    for r in self._cycle_accepted_refs
+                    if (
+                        (article_id is not None and r.get("id") != article_id)
+                        or (article_id is None and r.get("original_title") != article.original_title)
+                    )
+                ]
+                post_dup = await self._semantic_dedup.check_post_translation_duplicate(
+                    article,
+                    extra_recent=other_refs,
+                    recent_history=rt_history,
+                )
+                if post_dup.is_duplicate:
+                    article.thread_root_message_id = None
+                    article.is_thread_update = False
+                    return await self._reject_duplicate_event(
+                        article,
+                        matched_id=post_dup.matched_id,
+                        reason=post_dup.reason,
+                        score=float(article.importance_score),
+                        matched_title=post_dup.matched_title,
+                    )
+                if post_dup.classification == OUTCOME_THREAD_UPDATE and post_dup.thread_root_message_id is not None:
+                    article.thread_root_message_id = int(post_dup.thread_root_message_id)
+                    article.is_thread_update = True
+                elif post_dup.classification == OUTCOME_NEW_STORY:
+                    article.thread_root_message_id = None
+                    article.is_thread_update = False
+
+                if used_single_pass:
+                    update_fields: dict[str, object] = {
+                        "translated_title": article.translated_title,
+                        "translated_summary": article.translated_summary,
+                        "original_summary": article.original_summary,
+                        "category": article.category,
+                        "image_url": article.image_url,
+                        "importance_score": article.importance_score,
+                        "priority": article.priority,
+                        "is_breaking": bool(getattr(article, "is_breaking", False)),
+                        "region": article.region,
+                        "named_entities": article.named_entities,
+                        "event_key": article.event_key,
+                        "event_entities": article.event_entities,
+                        "thread_root_message_id": article.thread_root_message_id,
+                    }
+                    if getattr(article, "video_url", None):
+                        update_fields["video_url"] = article.video_url
+                    await self._db.update_article_status(
+                        article_id,
+                        ArticleStatus.READY_TO_PUBLISH,
+                        **update_fields,
+                    )
+                    article.status = ArticleStatus.READY_TO_PUBLISH
+
+                self._record_cycle_published_article(article, is_published=False)
+
+                if not AUTO_PUBLISH:
+                    logger.info("Realtime article %s ready but AUTO_PUBLISH is off.", article_id)
+                    return False
+
+                publish_now, reason = await self.should_publish_now(article)
+                if not publish_now:
+                    logger.info("[REALTIME BALANCER] Holding article %s: %s", article_id, reason)
+                    return False
+
+                published = await self._publish_immediately(article)
+                if published:
+                    self._record_cycle_published_article(article, is_published=True)
+                    # Keep caller's preloaded_history list updated if distinct from _cycle_published_history
+                    if (
+                        preloaded_history is not None
+                        and preloaded_history is not self._cycle_published_history
+                        and self._cycle_accepted_refs
+                    ):
+                        latest_ref = self._cycle_accepted_refs[-1]
+                        if not any(r.get("id") == latest_ref.get("id") and latest_ref.get("id") is not None for r in preloaded_history):
+                            preloaded_history.insert(0, latest_ref)
+                return published
+        except Exception as e:
+            logger.error("Realtime pipeline error for article %s: %s", article_id, str(e)[:300])
+            try:
+                await self._db.update_article_status(
+                    article_id,
+                    ArticleStatus.FAILED,
+                    error_message=f"Realtime pipeline error: {str(e)[:500]}",
+                )
+            except Exception:
+                pass
+            self._health.record_failure("pipeline", str(e))
+            self._metrics.increment("pipeline_errors")
+            return False
+        finally:
+            self._metrics.record_timing("article_pipeline_time", time.time() - start_time)
+
     async def _reject_blocked_topic(self, article: Article, reason_text: str) -> bool:
         """Mark an article SKIPPED and record its URL hash in skipped_urls."""
         await self._db.update_article_status(
@@ -419,6 +695,8 @@ class ArticlePipeline:
         preloaded_history: Optional[list[dict]] = None,
         io_timeout: Optional[float] = None,
         skip_transient_status_writes: bool = False,
+        skip_db_same_event: bool = False,
+        skip_db_dup: bool = False,
     ) -> bool:
         """
         Zero-API local validation, topic pre-filtering, heuristic scoring, and
@@ -478,16 +756,19 @@ class ArticlePipeline:
             return False
 
         # ── Step 3: Duplicate detection (Zero-API local + cross-source, bounded timeout) ──
-        try:
-            is_dup, dup_reason = await asyncio.wait_for(
-                self._dedup.is_duplicate(article), timeout=eff_timeout
-            )
-        except asyncio.TimeoutError:
-            logger.warning(
-                "[TIMEOUT] Duplicate check timed out after %.1fs for article %s; failing open.",
-                eff_timeout, article_id,
-            )
+        if skip_db_dup:
             is_dup, dup_reason = False, ""
+        else:
+            try:
+                is_dup, dup_reason = await asyncio.wait_for(
+                    self._dedup.is_duplicate(article), timeout=eff_timeout
+                )
+            except asyncio.TimeoutError:
+                logger.warning(
+                    "[TIMEOUT] Duplicate check timed out after %.1fs for article %s; failing open.",
+                    eff_timeout, article_id,
+                )
+                is_dup, dup_reason = False, ""
 
         if is_dup:
             await self._db.update_article_status(
@@ -522,16 +803,19 @@ class ArticlePipeline:
             allow_pending_cooldown=True,
         )
 
-        try:
-            same_event, event_reason = await asyncio.wait_for(
-                self._dedup.is_same_event_already_published(article), timeout=eff_timeout
-            )
-        except asyncio.TimeoutError:
-            logger.warning(
-                "[TIMEOUT] Same-event check timed out after %.1fs for article %s; failing open.",
-                eff_timeout, article_id,
-            )
+        if skip_db_same_event:
             same_event, event_reason = False, ""
+        else:
+            try:
+                same_event, event_reason = await asyncio.wait_for(
+                    self._dedup.is_same_event_already_published(article), timeout=eff_timeout
+                )
+            except asyncio.TimeoutError:
+                logger.warning(
+                    "[TIMEOUT] Same-event check timed out after %.1fs for article %s; failing open.",
+                    eff_timeout, article_id,
+                )
+                same_event, event_reason = False, ""
 
         if same_event and dedup_res.classification != OUTCOME_THREAD_UPDATE:
             try:
@@ -620,6 +904,8 @@ class ArticlePipeline:
         relevance: RelevanceEvaluation,
         extra_recent: Optional[list[dict]] = None,
         same_batch_winners: Optional[list[Article]] = None,
+        *,
+        preloaded_history: Optional[list[dict]] = None,
     ) -> bool:
         """Apply Gemini relevance threshold, event_key metadata, verification guard, and blocked-topic check."""
         article_id = article.id
@@ -656,7 +942,11 @@ class ArticlePipeline:
 
         # Single-source verification guard (blocks uncorroborated Tier-3/X breaking alerts, ZERO API calls)
         if getattr(config, "ENABLE_SOURCE_VERIFICATION", True) and not getattr(article, "_verification_checked", False):
-            recent_hist = await self._get_published_history()
+            recent_hist = (
+                preloaded_history
+                if preloaded_history is not None
+                else await self._get_published_history()
+            )
             x_extra = list(getattr(article, "_x_context_corroborations", []) or [])
             combined_hist = list(extra_recent or []) + list(self._cycle_accepted_refs) + recent_hist + x_extra
             pool = list(self._cycle_corroboration_pool or [article])
@@ -671,7 +961,11 @@ class ArticlePipeline:
             or article.is_thread_update
             or article.thread_root_message_id is not None
         ):
-            recent_history = await self._get_published_history()
+            recent_history = (
+                preloaded_history
+                if preloaded_history is not None
+                else await self._get_published_history()
+            )
             combined_extra = list(extra_recent or []) + list(self._cycle_accepted_refs)
             ev_dup = await self._semantic_dedup.check_event_match(
                 article, extra_recent=combined_extra, recent_history=recent_history
