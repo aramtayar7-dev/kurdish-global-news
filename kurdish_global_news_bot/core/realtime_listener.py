@@ -407,6 +407,11 @@ class RealtimeListener:
         unjoined_tier1 = [
             uname for uname in self._tier1_usernames if uname not in self._joined_usernames
         ]
+        unjoined_display = sorted(
+            str(cfg.get("username") or uname).strip().lstrip("@")
+            for uname, cfg in self._channel_map.items()
+            if uname not in self._joined_usernames
+        )
         logger.info(
             "[REALTIME] Joined %d/%d monitored channels for instant push. "
             "Tier-1 fast-poll: %d channel(s) @ %.0fs, other @ %.0fs, concurrency=%d.",
@@ -417,6 +422,14 @@ class RealtimeListener:
             self._fast_poll_interval,
             self._fast_poll_concurrency,
         )
+        if unjoined_display:
+            logger.info(
+                "[REALTIME] Unjoined channels (%d): %s",
+                len(unjoined_display),
+                ", ".join(f"@{u}" for u in unjoined_display),
+            )
+        else:
+            logger.info("[REALTIME] All %d monitored channels are joined for instant push.", len(self._channel_map))
 
     def _resolve_channel_for_event(self, event: Any) -> Optional[dict[str, str]]:
         """Match an incoming NewMessage event by numeric `chat_id` first, then normalized username."""

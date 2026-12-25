@@ -151,6 +151,7 @@ async def test_dialog_cache_and_chat_id_match_without_event_username(caplog):
     assert cli.connected is True and cli.disconnected is True
     assert cli.handlers == []
     assert "[REALTIME] Joined 1/2 monitored channels for instant push." in caplog.text
+    assert "[REALTIME] Unjoined channels (1): @unjoined_ch" in caplog.text
 
     # Unfiltered NewMessage() event (no chats filter)
     assert listener._chat_id_map[-1001234567890]["username"] == "clashreport"
