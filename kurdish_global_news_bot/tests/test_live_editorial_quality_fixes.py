@@ -41,11 +41,13 @@ from processing.sorani_linter import (
 )
 from processing.translation_validator import validate_sorani_translation
 from processing.translator import (
+    GEMINI_KURDISH_REWRITE_SYSTEM_PROMPT,
     GEMINI_SINGLE_PASS_EVAL_AND_TRANSLATE_PROMPT,
     GEMINI_TRANSLATION_SYSTEM_PROMPT,
     GoogleTranslateProvider,
     TranslationEngine,
     TranslationError,
+    protect_pre_translation_terms,
     strip_pre_translation_prefixes,
 )
 from storage.database import Database
@@ -727,4 +729,74 @@ class TestPermanentQualityAndNeutralityShield:
     ):
         art = _make_article(title=legit_title, summary=legit_summary, source_name="Al Jazeera")
         assert check_blocked_topic(art) is None
+
+
+class TestWestBankTerminologyAndKanariBawkiGuard:
+    """Permanent West Bank -> کەناری ڕۆژئاوا terminology & کەناری/کەنارەی باوکی hallucination guard."""
+
+    def test_prompts_enforce_west_bank_terminology_and_forbid_kanari_bawki(self):
+        for prompt in (
+            GEMINI_TRANSLATION_SYSTEM_PROMPT,
+            GEMINI_KURDISH_REWRITE_SYSTEM_PROMPT,
+            GEMINI_SINGLE_PASS_EVAL_AND_TRANSLATE_PROMPT,
+        ):
+            assert "الضفة الغربية" in prompt
+            assert "الضفة" in prompt
+            assert "West Bank" in prompt
+            assert "کەناری ڕۆژئاوا" in prompt
+            assert "کەناری باوکی" in prompt
+            assert "کەنارەی باوکی" in prompt
+
+    def test_glossary_and_linter_map_west_bank_variants_to_kanari_rozhawa(self):
+        glossary = SoraniGlossary()
+
+        # Glossary enforcement
+        assert "کەناری ڕۆژئاوا" in glossary.enforce("الضفة الغربية")
+        assert "کەناری ڕۆژئاوا" in glossary.enforce("الضفة")
+        assert "لە کەناری ڕۆژئاوا" in glossary.enforce("عملية بالضفة")
+        assert "کەناری ڕۆژئاوا" in glossary.enforce("West Bank")
+
+        # Linter text enforcement
+        for raw in ("الضفة الغربية", "الضفة", "West Bank"):
+            fixed, _ = lint_sorani_text(raw)
+            assert fixed == "کەناری ڕۆژئاوا", f"Expected کەناری ڕۆژئاوا for {raw!r}, got {fixed!r}"
+
+        fixed_bi, _ = lint_sorani_text("بالضفة")
+        assert fixed_bi == "لە کەناری ڕۆژئاوا"
+
+        # Pre-translation protection
+        assert "کەناری ڕۆژئاوا" in protect_pre_translation_terms("Clashes in West Bank today")
+        assert "کەناری ڕۆژئاوا" in protect_pre_translation_terms("تطورات في الضفة الغربية")
+        assert "کەناری ڕۆژئاوا" in protect_pre_translation_terms("تطورات في الضفة")
+
+    def test_east_bank_is_not_rewritten_to_kanari_rozhawa(self):
+        glossary = SoraniGlossary()
+        source = "اجتماع أمني في الضفة الشرقية لنهر الأردن."
+        assert "کەناری ڕۆژئاوا" not in glossary.enforce(source)
+        fixed, _ = lint_sorani_text(source)
+        assert "کەناری ڕۆژئاوا" not in fixed
+        assert "الضفە الشرقیە" in fixed
+        assert "کەناری ڕۆژئاوا" not in protect_pre_translation_terms(source)
+
+    @pytest.mark.parametrize(
+        "raw,expected",
+        [
+            ("هێرشێک لە کەناری باوکی ڕوویدا.", "هێرشێک لە کەناری ڕۆژئاوا ڕوویدا."),
+            (
+                "سوپای ئیسرائیل لە کەنارەی باوکی ئۆپەراسیۆنی دەستپێکرد.",
+                "سوپای ئیسرائیل لە کەناری ڕۆژئاوا ئۆپەراسیۆنی دەستپێکرد.",
+            ),
+            ("لە کەناری باوکیدا پێکدادان ڕوویدا.", "لە کەناری ڕۆژئاوادا پێکدادان ڕوویدا."),
+        ],
+    )
+    def test_linter_repairs_hallucinated_kanari_bawki(self, raw: str, expected: str):
+        fixed, _ = lint_sorani_text(raw)
+        assert fixed == expected
+
+        result = lint_sorani_article(raw, raw)
+        assert result.title == expected
+        assert result.summary == expected
+
+    def test_flag_extraction_matches_kanari_rozhawa(self):
+        assert extract_country_flags("هێرشێکی سەربازی لە کەناری ڕۆژئاوا") == "🇵🇸"
 

@@ -95,7 +95,7 @@ GEMINI_TRANSLATION_SYSTEM_PROMPT = (
     "so the entire post + metadata fits comfortably inside Telegram's 1,024-character media caption limit without over-compressing or cutting off mid-sentence.\n"
     "2. Headline & No Repetition: Write a crisp, punchy, neutral Sorani headline. NEVER repeat the headline verbatim or paraphrase it as the first sentence of the summary.\n"
     "3. 5Ws, Strict Country/Entity Grounding & Facts: Clearly convey what happened, who is involved, where, why it matters, and exact numbers/facts strictly from the source text. Do NOT invent facts, casualties, victories, or quotations. NEVER add, infer, or invent any country, nationality, or military force in the headline that does not explicitly appear in the original source text (e.g., NEVER add 'عێراق' to a Yemen-only story).\n"
-    "4. Accurate Terms (No Mistranslation): Translate roles and ages faithfully — NEVER translate 'man', 'official', or an older adult (e.g., a 62-year-old) as 'گەنج'; use accurate Sorani terms such as 'پیاوێکی تەمەن ٦٢ ساڵ' or 'بەرپرسێک'. Always translate 'Truth Social' as 'ترووس سۆشیاڵ'.\n"
+    "4. Accurate Terms (No Mistranslation): Translate roles and ages faithfully — NEVER translate 'man', 'official', or an older adult (e.g., a 62-year-old) as 'گەنج'; use accurate Sorani terms such as 'پیاوێکی تەمەن ٦٢ ساڵ' or 'بەرپرسێک'. Always translate 'Truth Social' as 'ترووس سۆشیاڵ'. Always translate 'الضفة الغربية', 'الضفة', and 'West Bank' strictly as 'کەناری ڕۆژئاوا' (NEVER 'کەناری باوکی' or 'کەنارەی باوکی').\n"
     "5. Natural Newsroom Sorani (Zero Calques, Zero Bilingual Glosses, Zero Persian/Arabic Leakage): Write idiomatic, formal Sorani newsroom prose — avoid literal word-for-word English-to-Kurdish calques (e.g., never translate 'White House' as 'خانووی سپی', and never translate 'BREAKING |' literally as 'شکاندن |') and never leak Persian ('در', 'است', 'که', 'را', 'از', 'مسیر', 'آتش‌بس', 'تحریم‌ها') or Arabic ('في', 'على', 'أعلنت', 'وقف إطلاق النار') phrasing. NEVER leave Persian or Arabic words alongside their Kurdish translation (strictly forbidden: 'X یان Y' bilingual glosses such as 'مسیر یان ڕێڕەو' — write ONLY 'ڕێڕەو'). Replace untranslated foreign jargon (such as 'ئیفێمیزم' or 'ڕیگۆلیتی') with clear natural Sorani phrasing (e.g., 'دەربڕینی ناڕاستەوخۆ' or 'تۆز و خۆڵی هاوشێوەی سەر مانگ'). Keep verified organization names natural and accurate (e.g., 'حیزبوڵڵا', 'حەماس', 'ئەنساروڵڵا', 'حووسییەکان') — NEVER censor or distort verified organization names.\n"
     "6. Proper Sorani Orthography, Proper Nouns, Numbers, Dates, URLs & RTL Punctuation: Always use proper Sorani characters (ڕ, ڵ, ۆ, ێ, ە, ه, ک, ی — always Sorani 'کە'/'بە'/'لە', NEVER Persian/Arabic 'که'/'به'/'له') rather than Arabic ي or ك, and clean RTL punctuation (، and ؟ instead of Latin , and ?). Never repeat consecutive duplicate words ('جەژنی جەژنی') and NEVER truncate a headline on a dangling preposition ('جگە لە', 'لە', 'بۆ', 'کە'). Strictly preserve proper nouns, exact numbers, dates, and any URLs unchanged.\n"
     "7. No Agency Datelines, Raw Domains, Leading Bullets, or RSS Footers: NEVER copy or prepend news-agency datelines (e.g., 'قامیشلی، سوریا (نۆرس پرێس) –', 'هەولێر -', 'واشنتۆن (ڕۆیتەرز) -'), leading source bullets ('🔘', '▪️', '▫️', '▶️', '•', '- '), raw domain watermarks ('mehrnews.com', 'farsnews.ir', 'irna.ir', 'tasnimnews.com'), or RSS footers ('Continue reading...', 'Read more...', 'بەردەوام بە لە خوێندنەوە', 'زیاتر بخوێنەوە'). Begin directly with clean Sorani news sentences and NEVER emit broken punctuation such as ', و,' or '، و،'.\n"
@@ -118,7 +118,8 @@ GEMINI_KURDISH_REWRITE_SYSTEM_PROMPT = (
     "'باشووری ڕۆژهەڵاتی تورکیا'/'جنوب شرق تركيا'/'Southeastern Turkey' -> 'باکووری کوردستان'; "
     "'ڕۆژئاوای ئێران'/'باکووری ڕۆژئاوای ئێران'/'غرب إيران'/'Western Iran' -> 'ڕۆژهەڵاتی کوردستان'; "
     "'باکووری ڕۆژهەڵاتی سووریا'/'شمال شرق سوريا'/'Northeastern Syria' -> 'ڕۆژئاوای کوردستان'. "
-    "NEVER output partisan epithets like 'دوژمنی ...' or 'بەکرێگیراوانی ...' for any country (e.g., neutralize 'بەکرێگیراوانی دوژمنی سعودیه' -> 'هێزە هاوپەیمانەکانی سعودیە', 'ئەمریکای دوژمن'/'دوژمنی ئەمریکی' -> 'ئەمریکا', 'قەوارەی زایۆنی'/'دوژمنی زایۆنی' -> 'ئیسرائیل', 'سووریای داگیرکراو' -> 'سووریا'), while preserving documented factual military/territorial realities.\n"
+    "NEVER output partisan epithets like 'دوژمنی ...' or 'بەکرێگیراوانی ...' for any country (e.g., neutralize 'بەکرێگیراوانی دوژمنی سعودیه' -> 'هێزە هاوپەیمانەکانی سعودیە', 'ئەمریکای دوژمن'/'دوژمنی ئەمریکی' -> 'ئەمریکا', 'قەوارەی زایۆنی'/'دوژمنی زایۆنی' -> 'ئیسرائیل', 'سووریای داگیرکراو' -> 'سووریا'), while preserving documented factual military/territorial realities. "
+    "Always use 'کەناری ڕۆژئاوا' for West Bank / 'الضفة الغربية' / 'الضفة' (NEVER 'کەناری باوکی' or 'کەنارەی باوکی').\n"
     "3. Headline & Structure: Craft a concise, neutral Sorani headline and preserve all substantive paragraphs in the body (using `\\n\\n` between paragraphs, up to ~850 characters) without repeating the headline verbatim or over-compressing multi-paragraph reports.\n"
     "4. Complete Sentences, Orthography & RTL Punctuation: End every sentence with proper punctuation (. or ؟ or !), use Kurdish RTL punctuation (، and ؟), proper Sorani letters (ڕ, ڵ, ۆ, ێ, ە, ه, ک, ی), and preserve proper nouns, numbers, dates, and URLs accurately without Persian/Arabic leakage.\n"
     "5. No Agency Datelines or Boilerplate: Strip any raw news-agency/city datelines (e.g., 'قامیشلی، سوریا (نۆرس پرێس) –', 'هەولێر -', 'واشنتۆن (ڕۆیتەرز) -'), channel signatures, or footers ('زیاتر بخوێنەوە', 'بەردەوام بە لە خوێندنەوە') and avoid broken punctuation such as ', و,' or '، و،'.\n"
@@ -162,6 +163,7 @@ GEMINI_SINGLE_PASS_EVAL_AND_TRANSLATE_PROMPT = (
     "- Four Parts of Kurdistan Geographic Naming: Northern Iraq/شمال العراق/باکووری عێراق -> 'باشووری کوردستان' ('هەرێمی کوردستان' for official KRG government/institutions); Southeastern Turkey -> 'باکووری کوردستان'; Western Iran -> 'ڕۆژهەڵاتی کوردستان'; Northeastern Syria -> 'ڕۆژئاوای کوردستان'.\n\n"
     "BROADCAST-GRADE RUDAW / BBC NEWSROOM SORANI RULES (if score >= 7):\n"
     "- Write fluent, idiomatic, broadcast-grade Central Kurdish (Sorani) prose — ZERO literal English/Arabic/Persian calques (never 'خانووی سپی', never 'شکاندن |', never 'ڕاستی کۆمەڵایەتی'; always 'کۆشکی سپی', 'ترووس سۆشیاڵ') and ZERO awkward machine-translated phrasing.\n"
+    "- Always translate 'الضفة الغربية', 'الضفة', and 'West Bank' strictly as 'کەناری ڕۆژئاوا' (NEVER 'کەناری باوکی' or 'کەنارەی باوکی').\n"
     "- Strict Sorani Orthography & RTL Punctuation: ALWAYS use proper Sorani 'کە', 'بە', 'لە' and letters (ڕ, ڵ, ۆ, ێ, ە, ه, ک, ی) plus RTL punctuation (، and ؟) — NEVER leak Persian/Arabic 'که', 'به', 'له', 'ي', 'ك', 'ة', or untranslated Persian/Arabic clauses.\n"
     "- Write 3 to 4 crisp, complete Sorani sentences (350-650 chars, up to ~850 chars with \\n\\n for multi-paragraph dispatches). Never repeat the headline verbatim in the summary. Preserve exact numbers, dates, proper nouns, and URLs. Strip agency datelines, leading bullets ('🔘', '▪️', '- '), raw domain watermarks ('mehrnews.com', 'farsnews.ir', 'irna.ir', 'tasnimnews.com'), and channel CTAs (Follow us | Chat, فۆڵۆومان بکەن).\n"
     "- STRICT COUNTRY & ENTITY GROUNDING: NEVER add, infer, or invent any country, nationality, or military force in the headline that does not explicitly appear in the original source text (e.g., NEVER add 'عێراق' to a Yemen-only story).\n"
@@ -225,6 +227,15 @@ _PRE_TRANSLATION_LEADING_BULLETS_RE = re.compile(
     r"[•·‣⁃▪▫▶►●○■□◆◇»«*|]+\s*|[-–—−]+(?=\s)\s*))+"
 )
 _TRUTH_SOCIAL_PRE_RE = re.compile(r"\bTruth\s+Social\b|\bTruthSocial\b", re.IGNORECASE)
+_WEST_BANK_EN_PRE_RE = re.compile(r"(?<![A-Za-z0-9_])West\s+Bank(?![A-Za-z0-9_])", re.IGNORECASE)
+_WEST_BANK_AR_FULL_PRE_RE = re.compile(
+    r"(?<![A-Za-z0-9_\u0621-\u064A\u0671-\u06D5])الضف[ةهە]\s+الغرب[يی][ةهە](?![A-Za-z0-9_\u0621-\u064A\u0671-\u06D5])"
+)
+_WEST_BANK_AR_BARE_PRE_RE = re.compile(
+    r"(?<![A-Za-z0-9_\u0621-\u064A\u0671-\u06D5])الضف[ةهە]"
+    r"(?!\s+(?:الشرق[يی][ةهە]|الأخرى|الاخرى|الجنوب[يی][ةهە]|الشمال[يی][ةهە]|اليسرى|اليمنى|نهر))"
+    r"(?![A-Za-z0-9_\u0621-\u064A\u0671-\u06D5])"
+)
 
 
 def strip_pre_translation_prefixes(text: str) -> str:
@@ -250,10 +261,14 @@ def strip_pre_translation_prefixes(text: str) -> str:
 
 
 def protect_pre_translation_terms(text: str) -> str:
-    """Protect proper nouns like `Truth Social` -> `ترووس سۆشیاڵ` before machine translation."""
+    """Protect proper nouns like `Truth Social` and `West Bank` / `الضفة الغربية` before machine translation."""
     if not isinstance(text, str) or not text:
         return ""
-    return _TRUTH_SOCIAL_PRE_RE.sub("ترووس سۆشیاڵ", text)
+    work = _TRUTH_SOCIAL_PRE_RE.sub("ترووس سۆشیاڵ", text)
+    work = _WEST_BANK_EN_PRE_RE.sub("کەناری ڕۆژئاوا", work)
+    work = _WEST_BANK_AR_FULL_PRE_RE.sub("کەناری ڕۆژئاوا", work)
+    work = _WEST_BANK_AR_BARE_PRE_RE.sub("کەناری ڕۆژئاوا", work)
+    return work
 _SORANI_STANDALONE_HEH_WORDS: frozenset[str] = frozenset({"له", "به", "که", "نه", "مه"})
 _SORANI_STANDALONE_NEXT_WORDS: frozenset[str] = frozenset({
     "و", "لە", "له", "بۆ", "بە", "به", "کە", "نە", "نه",

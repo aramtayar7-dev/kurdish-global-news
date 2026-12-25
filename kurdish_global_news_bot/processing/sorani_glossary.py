@@ -79,6 +79,7 @@ DEFAULT_SORANI_GLOSSARY: dict[str, str] = {
     "humanitarian aid": "هاوکاریی مرۆیی",
     "embargo": "گەمارۆ",
     "refugees": "پەنابەران",
+    "West Bank": "کەناری ڕۆژئاوا",
 }
 
 # Arabic & Persian newsroom term variants -> canonical Central Kurdish (Sorani)
@@ -141,7 +142,18 @@ _FOREIGN_VARIANT_TO_SORANI: dict[str, str] = {
     "العملاء": "هاوکاران",
     "خۆفرۆشان": "هاوکاران",
     "خۆفرۆشەکان": "هاوکاران",
+    "الضفة الغربية": "کەناری ڕۆژئاوا",
+    "الضفة الغربیة": "کەناری ڕۆژئاوا",
 }
+
+_URL_RE = re.compile(r"https?://[^\s<>\"']+", re.IGNORECASE)
+_KURDISH_CHAR = r"[\u0621-\u064A\u0671-\u06D5]"
+_BOUNDARY_LEFT = r"(?<![A-Za-z0-9_\u0621-\u064A\u0660-\u0669\u0671-\u06D5\u06F0-\u06F9\u200C])"
+_BOUNDARY_RIGHT = r"(?![A-Za-z0-9_\u0621-\u064A\u0660-\u0669\u0671-\u06D5\u06F0-\u06F9\u200C])"
+
+_WEST_BANK_NON_REGION_LOOKAHEAD = (
+    r"(?!\s+(?:الشرق[يی][ةهە]|الأخرى|الاخرى|الجنوب[يی][ةهە]|الشمال[يی][ةهە]|اليسرى|اليمنى|نهر))"
+)
 
 # Literal MT Sorani calques / misspellings -> formal journalistic Sorani
 _LITERAL_CALQUE_REPAIRS: tuple[tuple[re.Pattern[str], str], ...] = (
@@ -152,12 +164,14 @@ _LITERAL_CALQUE_REPAIRS: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"(?<!\w)پێنتاگۆن(?!\w)"), "پنتاگۆن"),
     (re.compile(r"(?<!\w)پێنتاگون(?!\w)"), "پنتاگۆن"),
     (re.compile(r"(?<!\w)ئەنجومەنی\s+ئاسایشی\s+نەتەوە\s+یەکگرتووەکان(?!\w)"), "ئەنجوومەنی ئاسایشی نەتەوە یەکگرتووەکان"),
+    (re.compile(rf"{_BOUNDARY_LEFT}کەنار(?:ی|ى|ەی|ەى)\s+باوک[یى]ی?ەوە{_BOUNDARY_RIGHT}"), "کەناری ڕۆژئاواوە"),
+    (re.compile(rf"{_BOUNDARY_LEFT}کەنار(?:ی|ى|ەی|ەى)\s+باوک[یى](?P<suffix>دا|ش|){_BOUNDARY_RIGHT}"), r"کەناری ڕۆژئاوا\g<suffix>"),
+    (re.compile(rf"{_BOUNDARY_LEFT}الضف[ةهە]\s+الغرب[يی][ةهە]{_BOUNDARY_RIGHT}"), "کەناری ڕۆژئاوا"),
+    (re.compile(rf"{_BOUNDARY_LEFT}بالضف[ةهە](?:\s+الغرب[يی][ةهە])?{_WEST_BANK_NON_REGION_LOOKAHEAD}{_BOUNDARY_RIGHT}"), "لە کەناری ڕۆژئاوا"),
+    (re.compile(rf"{_BOUNDARY_LEFT}للضف[ةهە](?:\s+الغرب[يی][ةهە])?{_WEST_BANK_NON_REGION_LOOKAHEAD}{_BOUNDARY_RIGHT}"), "بۆ کەناری ڕۆژئاوا"),
+    (re.compile(rf"{_BOUNDARY_LEFT}والضف[ةهە](?:\s+الغرب[يی][ةهە])?{_WEST_BANK_NON_REGION_LOOKAHEAD}{_BOUNDARY_RIGHT}"), "و کەناری ڕۆژئاوا"),
+    (re.compile(rf"{_BOUNDARY_LEFT}الضف[ةهە]{_WEST_BANK_NON_REGION_LOOKAHEAD}{_BOUNDARY_RIGHT}"), "کەناری ڕۆژئاوا"),
 )
-
-_URL_RE = re.compile(r"https?://[^\s<>\"']+", re.IGNORECASE)
-_KURDISH_CHAR = r"[\u0621-\u064A\u0671-\u06D5]"
-_BOUNDARY_LEFT = r"(?<![A-Za-z0-9_\u0621-\u064A\u0660-\u0669\u0671-\u06D5\u06F0-\u06F9\u200C])"
-_BOUNDARY_RIGHT = r"(?![A-Za-z0-9_\u0621-\u064A\u0660-\u0669\u0671-\u06D5\u06F0-\u06F9\u200C])"
 
 _RTL_QUESTION_RE = re.compile(rf"({_KURDISH_CHAR})\s*\?")
 _RTL_COMMA_RE = re.compile(rf"({_KURDISH_CHAR})\s*,")

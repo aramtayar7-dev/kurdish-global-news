@@ -24,7 +24,7 @@ from typing import Optional
 import arabic_reshaper
 from arabic_reshaper.letters import LETTERS_ARABIC
 from bidi.algorithm import get_display
-from PIL import Image, ImageDraw, ImageFont, ImageOps, ImageStat, features
+from PIL import Image, ImageChops, ImageDraw, ImageFont, ImageOps, ImageStat, features
 
 from config import ASSETS_DIR, CARD_HEIGHT, CARD_WIDTH, CHANNEL_HANDLE
 from processing.content_formatter import (
@@ -461,6 +461,62 @@ class NewsCardGenerator:
         draw.rectangle([(0, 0), (w, accent_h)], fill=(220, 38, 38, 255))
         return Image.alpha_composite(base, gradient)
 
+    @staticmethod
+    def _prepare_circular_logo(logo_path: Path, max_h: int) -> Image.Image:
+        """
+        Load `logo_path` as RGBA, crop tightly to the circular black emblem
+        (removing any outer white square padding), resize to a crisp square,
+        and apply a 4x supersampled anti-aliased circular alpha mask so zero
+        white corners or background box appear when composited.
+        """
+        with Image.open(logo_path) as raw_logo:
+            logo = raw_logo.convert("RGBA")
+
+        w0, h0 = logo.size
+        corners = (
+            logo.getpixel((0, 0)),
+            logo.getpixel((w0 - 1, 0)),
+            logo.getpixel((0, h0 - 1)),
+            logo.getpixel((w0 - 1, h0 - 1)),
+        )
+        has_white_padding = any(
+            a > 16 and r >= 230 and g >= 230 and b >= 230
+            for (r, g, b, a) in corners
+        )
+        if has_white_padding:
+            gray = ImageOps.grayscale(logo.convert("RGB"))
+            alpha_ch = logo.getchannel("A")
+            non_white = gray.point(lambda p: 255 if p < 230 else 0)
+            non_trans = alpha_ch.point(lambda p: 255 if p > 16 else 0)
+            emblem_mask = ImageChops.darker(non_white, non_trans)
+            bbox = emblem_mask.getbbox()
+            if bbox is not None:
+                x0, y0, x1, y1 = bbox
+                bw, bh = x1 - x0, y1 - y0
+                inset = max(1, min(bw, bh) // 400) if min(bw, bh) >= 64 else 0
+                if bw > inset * 2 and bh > inset * 2:
+                    logo = logo.crop((x0 + inset, y0 + inset, x1 - inset, y1 - inset))
+                else:
+                    logo = logo.crop(bbox)
+        else:
+            bbox = logo.getchannel("A").getbbox()
+            if bbox is not None:
+                logo = logo.crop(bbox)
+
+        target_size = max(1, min(int(max_h), max(logo.width, logo.height)))
+        if logo.size != (target_size, target_size):
+            logo = logo.resize((target_size, target_size), Image.Resampling.LANCZOS)
+
+        ss = 4
+        mask_hi = Image.new("L", (target_size * ss, target_size * ss), 0)
+        mask_draw = ImageDraw.Draw(mask_hi)
+        mask_draw.ellipse((0, 0, target_size * ss - 1, target_size * ss - 1), fill=255)
+        circle_mask = mask_hi.resize((target_size, target_size), Image.Resampling.LANCZOS)
+
+        combined_alpha = ImageChops.multiply(logo.getchannel("A"), circle_mask)
+        logo.putalpha(combined_alpha)
+        return logo
+
     def _draw_logo_or_badge(self, canvas: Image.Image) -> None:
         """Render assets/logo.png or a red/white KGN broadcast badge scaled in the top-right corner."""
         w, h = canvas.size
@@ -472,13 +528,7 @@ class NewsCardGenerator:
 
         if self._logo_path is not None:
             try:
-                logo = Image.open(self._logo_path).convert("RGBA")
-                if logo.height > max_h:
-                    ratio = max_h / logo.height
-                    logo = logo.resize(
-                        (max(1, int(logo.width * ratio)), max_h),
-                        Image.Resampling.LANCZOS,
-                    )
+                logo = self._prepare_circular_logo(self._logo_path, max_h=max_h)
                 pos_x = w - margin_x - logo.width
                 canvas.alpha_composite(logo, dest=(pos_x, top_y))
                 return

@@ -170,6 +170,46 @@ _LITERAL_AI_SLIPS: tuple[tuple[str, re.Pattern[str], str], ...] = (
         "کوژراوی لێکەوتەوە",
     ),
     (
+        "hallucinated_kanari_bawki_suffix_awa",
+        re.compile(rf"{_BOUNDARY_LEFT}کەنار(?:ی|ى|ەی|ەى)\s+باوک[یى]ی?ەوە{_BOUNDARY_RIGHT}"),
+        "کەناری ڕۆژئاواوە",
+    ),
+    (
+        "hallucinated_kanari_bawki_to_west_bank",
+        re.compile(rf"{_BOUNDARY_LEFT}کەنار(?:ی|ى|ەی|ەى)\s+باوک[یى](?P<suffix>دا|ش|){_BOUNDARY_RIGHT}"),
+        r"کەناری ڕۆژئاوا\g<suffix>",
+    ),
+    (
+        "arabic_al_daffa_al_gharbiya_to_west_bank",
+        re.compile(rf"{_BOUNDARY_LEFT}الضف[ةهە]\s+الغرب[يی][ةهە]{_BOUNDARY_RIGHT}"),
+        "کەناری ڕۆژئاوا",
+    ),
+    (
+        "arabic_proclitic_bi_al_daffa_to_west_bank",
+        re.compile(rf"{_BOUNDARY_LEFT}بالضف[ةهە](?:\s+الغرب[يی][ةهە])?(?!\s+(?:الشرق[يی][ةهە]|الأخرى|الاخرى|الجنوب[يی][ةهە]|الشمال[يی][ةهە]|اليسرى|اليمنى|نهر)){_BOUNDARY_RIGHT}"),
+        "لە کەناری ڕۆژئاوا",
+    ),
+    (
+        "arabic_proclitic_li_al_daffa_to_west_bank",
+        re.compile(rf"{_BOUNDARY_LEFT}للضف[ةهە](?:\s+الغرب[يی][ةهە])?(?!\s+(?:الشرق[يی][ةهە]|الأخرى|الاخرى|الجنوب[يی][ةهە]|الشمال[يی][ةهە]|اليسرى|اليمنى|نهر)){_BOUNDARY_RIGHT}"),
+        "بۆ کەناری ڕۆژئاوا",
+    ),
+    (
+        "arabic_proclitic_wa_al_daffa_to_west_bank",
+        re.compile(rf"{_BOUNDARY_LEFT}والضف[ةهە](?:\s+الغرب[يی][ةهە])?(?!\s+(?:الشرق[يی][ةهە]|الأخرى|الاخرى|الجنوب[يی][ةهە]|الشمال[يی][ةهە]|اليسرى|اليمنى|نهر)){_BOUNDARY_RIGHT}"),
+        "و کەناری ڕۆژئاوا",
+    ),
+    (
+        "arabic_al_daffa_to_west_bank",
+        re.compile(rf"{_BOUNDARY_LEFT}الضف[ةهە](?!\s+(?:الشرق[يی][ةهە]|الأخرى|الاخرى|الجنوب[يی][ةهە]|الشمال[يی][ةهە]|اليسرى|اليمنى|نهر)){_BOUNDARY_RIGHT}"),
+        "کەناری ڕۆژئاوا",
+    ),
+    (
+        "english_west_bank_to_kanari_rozhawa",
+        re.compile(r"(?<![A-Za-z0-9_])West\s+Bank(?![A-Za-z0-9_])", re.IGNORECASE),
+        "کەناری ڕۆژئاوا",
+    ),
+    (
         "kushtar_lebakawet_to_kuzhraw",
         re.compile(rf"{_BOUNDARY_LEFT}کوشتاری\s+لێکەوتووەتەوە{_BOUNDARY_RIGHT}"),
         "کوژراوی لێکەوتووەتەوە",

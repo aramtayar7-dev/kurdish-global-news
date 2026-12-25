@@ -737,5 +737,61 @@ class TestFlagWordBoundaryAndRyazanRegression:
         flag_path = gen._resolve_article_flag_path(art)
         assert flag_path is not None and flag_path.name == "russia.png"
 
+    def test_prepared_circular_logo_has_transparent_corners_and_no_white_square(self, tmp_path: Path):
+        """
+        Verify `_prepare_circular_logo` strips white outer square padding and applies a
+        smooth 4x supersampled circular alpha mask so all 4 corners have alpha == 0
+        with zero white square artifact when composited onto a card canvas.
+        """
+        from PIL import ImageDraw
+
+        # 1. Bundled assets/logo.png
+        logo_path = ASSETS_DIR / "logo.png"
+        assert logo_path.exists()
+        overlay = NewsCardGenerator._prepare_circular_logo(logo_path, max_h=76)
+        assert overlay.mode == "RGBA"
+        w, h = overlay.size
+        assert w == h == 76
+        for corner in ((0, 0), (w - 1, 0), (0, h - 1), (w - 1, h - 1)):
+            assert overlay.getpixel(corner)[3] == 0
+        # Center of circular emblem is fully opaque
+        assert overlay.getpixel((w // 2, h // 2))[3] == 255
+
+        # 2. Synthetic RGB logo with white square padding around a circular black emblem
+        synth_path = tmp_path / "white_padded_logo.png"
+        synth = Image.new("RGB", (512, 512), (255, 255, 255))
+        draw = ImageDraw.Draw(synth)
+        draw.ellipse((64, 64, 447, 447), fill=(18, 18, 18))
+        synth.save(synth_path)
+
+        synth_overlay = NewsCardGenerator._prepare_circular_logo(synth_path, max_h=80)
+        assert synth_overlay.mode == "RGBA"
+        sw, sh = synth_overlay.size
+        assert sw == sh == 80
+        for corner in ((0, 0), (sw - 1, 0), (0, sh - 1), (sw - 1, sh - 1)):
+            assert synth_overlay.getpixel(corner)[3] == 0
+        # Pixels just inside the circular emblem rim should be dark emblem (not white padding)
+        r_mid, g_mid, b_mid, a_mid = synth_overlay.getpixel((sw // 2, 4))
+        assert a_mid == 255
+        assert max(r_mid, g_mid, b_mid) < 80
+
+        # 3. Compositing onto a dark blue RGBA canvas leaves zero white square in corners
+        canvas = Image.new("RGBA", (CARD_WIDTH, CARD_HEIGHT), (30, 70, 140, 255))
+        gen = NewsCardGenerator()
+        gen._logo_path = synth_path
+        gen._draw_logo_or_badge(canvas)
+        metrics = gen._layout_metrics(CARD_WIDTH, CARD_HEIGHT)
+        logo_h = int(metrics["logo_max_h"])
+        pos_x = CARD_WIDTH - int(metrics["margin_x"]) - logo_h
+        top_y = int(metrics["top_y"])
+        for cx, cy in (
+            (pos_x, top_y),
+            (pos_x + logo_h - 1, top_y),
+            (pos_x, top_y + logo_h - 1),
+            (pos_x + logo_h - 1, top_y + logo_h - 1),
+        ):
+            assert canvas.getpixel((cx, cy)) == (30, 70, 140, 255)
+
+
 
 
