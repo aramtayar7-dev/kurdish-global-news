@@ -33,6 +33,7 @@ from processing.content_formatter import (
 from processing.openrouter_client import OpenRouterClient
 from processing.sorani_glossary import SoraniGlossary
 from processing.sorani_linter import (
+    check_final_neutrality_guard,
     detect_untranslated_persian_arabic,
     has_dangling_headline_preposition,
     lint_sorani_article,
@@ -44,6 +45,7 @@ from processing.translator import (
     GEMINI_TRANSLATION_SYSTEM_PROMPT,
     GoogleTranslateProvider,
     TranslationEngine,
+    TranslationError,
     strip_pre_translation_prefixes,
 )
 from storage.database import Database
@@ -387,7 +389,9 @@ class TestOpenRouterWiringAndStrictExhaustedGate:
         monkeypatch.setenv("OPENROUTER_API_KEY", "sk-or-v1-live-wiring-key")
 
         engine = TranslationEngine(gemini_api_key="gem-key-1", delay=0.0, base_backoff=0.0)
-        assert [p.name for p in engine.providers] == ["Gemini", "OpenRouter", "GoogleTranslate"]
+        # LLM-only policy: Gemini -> OpenRouter (GoogleTranslate hard-banned from publishing chain)
+        assert [p.name for p in engine.providers] == ["Gemini", "OpenRouter"]
+        assert "GoogleTranslate" not in [p.name for p in engine.providers]
         assert engine.openrouter_provider is not None
         assert "google/gemma-4-31b-it:free" in engine.openrouter_provider.models
         assert "google/gemma-4-26b-a4b-it:free" in engine.openrouter_provider.models
@@ -495,3 +499,232 @@ class TestOpenRouterWiringAndStrictExhaustedGate:
         assert ev2.passed is True
         assert ev3.passed is False
         assert "max 2 posts/hour" in ev3.reason
+
+
+# ═══════════════════════════════════════════════════════════════════════════
+# 7. Permanent Quality & Neutrality Shield (LLM-Only, Final Neutrality Gate,
+#    Upgraded Realtime Single-Pass Prompt, Religious Parables/Sermons Filter)
+# ═══════════════════════════════════════════════════════════════════════════
+class TestPermanentQualityAndNeutralityShield:
+    @pytest.mark.asyncio
+    async def test_llm_only_policy_hard_bans_google_translate_when_gemini_and_openrouter_fail(
+        self, monkeypatch, tmp_path
+    ):
+        monkeypatch.setattr(config, "ALLOW_GOOGLE_TRANSLATE_PUBLISH", False)
+        monkeypatch.setattr(config, "ENABLE_OPENROUTER_FALLBACK", True)
+        monkeypatch.setenv("OPENROUTER_API_KEY", "sk-or-test-key")
+
+        engine = TranslationEngine(gemini_api_key="gem-k1", delay=0.0, base_backoff=0.0)
+        assert [p.name for p in engine.providers] == ["Gemini", "OpenRouter"]
+
+        mock_gt = AsyncMock(return_value="سەردێڕی گووگڵ")
+        engine._google_fallback.translate = mock_gt
+
+        with patch.object(
+            engine._gemini_provider,
+            "translate_article",
+            new=AsyncMock(side_effect=TranslationError("All Gemini API keys exhausted (HTTP 429)")),
+        ), patch.object(
+            engine._openrouter_provider,
+            "translate_article",
+            new=AsyncMock(side_effect=TranslationError("All OpenRouter models failed (HTTP 429)")),
+        ):
+            with pytest.raises(TranslationError, match="LLM-only"):
+                await engine.translate_article(
+                    "BREAKING | Airstrike targets military site near Erbil",
+                    "Emergency units responded to explosions near an airbase.",
+                )
+        mock_gt.assert_not_awaited()
+
+        # Verify ArticlePipeline requeues cleanly (RETRY_PENDING) and NEVER calls GoogleTranslate or Telegram
+        db = Database(str(tmp_path / "llm_only_ban.db"))
+        await db.connect()
+        try:
+            mock_bot = AsyncMock()
+            publisher = TelegramPublisher()
+            publisher._channel_id = "@KurdishGlobalNews"
+            publisher._bot = mock_bot
+
+            pipeline = ArticlePipeline(db, publisher, HealthMonitor(), Metrics())
+            pipeline._extractor.fetch_article_content_and_image = AsyncMock(return_value=("", None))
+            pipeline._translator._google_fallback.translate = mock_gt
+            pipeline._translator.translate_article = AsyncMock(
+                side_effect=TranslationError("All LLM translation providers failed (HTTP 429)")
+            )
+            if pipeline._translator._openrouter_provider is not None:
+                pipeline._translator._openrouter_provider.translate_article = AsyncMock(
+                    side_effect=TranslationError("All OpenRouter models failed (HTTP 429)")
+                )
+
+            art = _make_article(
+                title="BREAKING | Airstrike targets military site near Erbil",
+                summary=(
+                    "Security officials reported explosions and air-defense activation near Erbil "
+                    "airport overnight as regional military units secured the perimeter and aviation "
+                    "authorities temporarily halted commercial departures pending damage inspection."
+                ),
+                url="https://reuters.com/world/erbil-strike-llm-only",
+                source_name="Reuters",
+                score=9.5,
+                is_breaking=True,
+            )
+            art.id = await db.insert_article(art)
+
+            prepared = await pipeline.prepare_article_for_publishing(art)
+            assert prepared is False
+            mock_gt.assert_not_awaited()
+            mock_bot.send_message.assert_not_called()
+            mock_bot.send_photo.assert_not_called()
+            saved = await db.get_article_by_canonical_url(art.canonical_url)
+            assert saved is not None and saved.status == ArticleStatus.RETRY_PENDING
+
+            # Also verify _publish_immediately hard-blocks any article tagged as GoogleTranslate
+            art.translated_title = "هێرشی ئاسمانی کرایە سەر بنکەیەکی سەربازی لە هەولێر"
+            art.translated_summary = "بەرپرسانی ئەمنی هەولێر تەقینەوەیەکیان پشتڕاست کردەوە."
+            art._translation_provider = "GoogleTranslate"
+            published = await pipeline._publish_immediately(art)
+            assert published is False
+            mock_bot.send_message.assert_not_called()
+        finally:
+            await db.close()
+
+    @pytest.mark.asyncio
+    async def test_bulletproof_final_neutrality_gate_all_spelling_variants_and_hard_abort(self, tmp_path):
+        # 1. Unattributed standalone double-waw `دووژمن سەروەری عێراق دەبەزێنێت` (no explicit actor in source)
+        res_unattr = lint_sorani_article(
+            "دووژمن سەروەری عێراق دەبەزێنێت",
+            "سەرچاوەکان ئاماژەیان بەوە کرد کە هێرشەکە لە ڕێگەی فڕۆکە جەنگییەکانەوە ئەنجام دراوە.",
+            source_title="العدو ينتهك سيادة العراق",
+            source_summary="مصادر تفيد بوقوع غارات جوية.",
+        )
+        assert "دووژمن" not in res_unattr.title
+        assert "دوژمن" not in res_unattr.title
+        assert res_unattr.title == "هێرشە دەرەکییەکان سەروەری عێراق دەبەزێنن"
+        assert res_unattr.has_partisan_leakage is False
+        assert check_final_neutrality_guard(res_unattr.title)[0] is False
+
+        # 2. Same phrasing with explicit foreign actor in source (`US airstrikes`) -> uses explicit actor `ئەمریکا`
+        res_actor = lint_sorani_article(
+            "دووژمن سەروەری عێراق دەبەزێنێت",
+            "بەغدا کاردانەوەی نیشان دا.",
+            source_title="US airstrikes violate Iraq sovereignty",
+        )
+        assert "دووژمن" not in res_actor.title
+        assert res_actor.title == "ئەمریکا سەروەری عێراق دەبەزێنێت"
+        assert res_actor.has_partisan_leakage is False
+
+        # 3. All Sorani/Arabic/Persian partisan variants neutralized cleanly
+        partisan_samples = [
+            ("دوژمنی ئیسرائیلی هێرشی کردە سەر باشووری لوبنان", "ئیسرائیل"),
+            ("دووژمنی ئەمریکی بنکەیەکی سەربازی بۆردومان کرد", "ئەمریکا"),
+            ("دووژمنی زایۆنی و رژێمی زایۆنی هۆشدارییان دا", "ئیسرائیل"),
+            ("ڕژێمی زایۆنی و هێزە زایۆنیستییەکان لە ناوچەکە کشانەوە", "ئیسرائیل"),
+            ("بەکرێگیراوانی دووژمنی سعودیە لە سنوور جێگیر کران", "هێزە هاوپەیمانەکانی سعودیە"),
+            ("هێرشەکانی العدو و دشمن و صهیونی لە سنوورەکان بەردەوامن", ""),
+        ]
+        for raw, expected_sub in partisan_samples:
+            cleaned, _ = lint_sorani_text(raw, is_headline=True)
+            for forbidden in ("دووژمن", "دوژمن", "زایۆنی", "بەکرێگیراو", "العدو", "دشمن", "صهیونی"):
+                assert forbidden not in cleaned, f"Forbidden '{forbidden}' survived in: {cleaned}"
+            if expected_sub:
+                assert expected_sub in cleaned
+            assert check_final_neutrality_guard(cleaned)[0] is False
+
+        # 4. Final hard guard detects raw partisan words & aborts publishing in pipeline if somehow uncleaned
+        has_bad, bad_terms = check_final_neutrality_guard("دووژمنی داگیرکەر هێرشی کرد")
+        assert has_bad is True
+        assert any("دووژمن" in t for t in bad_terms)
+
+        db = Database(str(tmp_path / "neutrality_hard_abort.db"))
+        await db.connect()
+        try:
+            mock_bot = AsyncMock()
+            publisher = TelegramPublisher()
+            publisher._channel_id = "@KurdishGlobalNews"
+            publisher._bot = mock_bot
+            pipeline = ArticlePipeline(db, publisher, HealthMonitor(), Metrics())
+
+            art = _make_article(
+                title="Partisan leak test",
+                summary="Military report from regional border.",
+                translated_title="دووژمن سەروەری عێراق دەبەزێنێت",
+                translated_summary="لە هێرشێکی ئاسمانیدا چەند پێگەیەک کرانە ئامانج.",
+                url="https://t.me/SabrenNewss/7777",
+            )
+            art.id = await db.insert_article(art)
+
+            # Simulate check_final_neutrality_guard tripping -> publish MUST abort before Telegram send
+            with patch(
+                "core.pipeline.check_final_neutrality_guard",
+                return_value=(True, ["دووژمن"]),
+            ):
+                ok = await pipeline._publish_immediately(art)
+            assert ok is False
+            mock_bot.send_message.assert_not_called()
+            mock_bot.send_photo.assert_not_called()
+        finally:
+            await db.close()
+
+    def test_realtime_single_pass_prompt_enforces_broadcast_sorani_and_strict_neutrality(self):
+        prompt = GEMINI_SINGLE_PASS_EVAL_AND_TRANSLATE_PROMPT
+        # Full broadcast newsroom standard (Rudaw / BBC) & strict orthography
+        assert "Rudaw" in prompt and "BBC" in prompt
+        assert "که" in prompt and "به" in prompt and "له" in prompt
+        # 100% neutrality explicitly naming partisan channels & banned words
+        for channel in ("Sabereen", "IRNA", "Fars", "Mehr", "Al-Manar", "QudsNen"):
+            assert channel in prompt
+        for banned in ("دووژمن", "دوژمن", "رژێمی زایۆنی", "زایۆنیستی", "بەکرێگیراوانی", "العدو", "دشمن", "صهیونی"):
+            assert banned in prompt
+        # Non-news relevance exclusions including viral clips, gossip, sports, sermons, and archives
+        assert "viral" in prompt.lower()
+        assert "gossip" in prompt.lower()
+        assert "به جای خدا" in prompt
+        assert "مناجات" in prompt
+
+    @pytest.mark.parametrize(
+        "sermon_title,sermon_summary",
+        [
+            ("به جای خدا قضاوت نکنیم — داستان آموزنده", "متن اخلاقی درباره ایمان و توکل."),
+            ("پرهیز از گناه و بازگشت به مسیر درست", "موعظه روزانه درباره دوری از گناهان."),
+            ("حکایت زاهد و پادشاه در زمان قدیم", "داستان عبرت‌آموز عرفانی."),
+            ("پاداش نیکوکاران در بهشت جاودان", "سخنان اخلاقی درباره آخرت."),
+            ("حدیث روز درباره صبر و بردباری", "نقل قول مذهبی برای آرامش دل."),
+            ("حکایت زیبا از زندگی پارسایان", "پند و اندرزهای اخلاقی شبانه."),
+            ("دعا و نیایش شب جمعه برای آرامش", "متن دعای روزانه و طلب مغفرت."),
+            ("مناجات سحرگاهی و راز و نیاز", "نیایش معنوی در نیمه‌شب."),
+            ("وانەیەک لەسەر تەقوا و پارێزکاری", "وتاری ئایینی لەبارەی خۆپاراستن لە گوناه."),
+            ("ئامۆژگاری ئایینی لەسەر دوورکەوتنەوە لە گوناه", "وتاری هەینی و بابەتی ئەخلاقی."),
+        ],
+    )
+    def test_hard_rejects_religious_parables_sermons_and_morality_stories_before_llm(
+        self, sermon_title: str, sermon_summary: str
+    ):
+        art = _make_article(title=sermon_title, summary=sermon_summary)
+        blocked = check_blocked_topic(art)
+        assert blocked is not None and "religious parable" in blocked.lower()
+        ok, _ = is_strictly_military_or_political(art)
+        assert ok is False
+
+    @pytest.mark.parametrize(
+        "legit_title,legit_summary",
+        [
+            (
+                "دعا وزير الخارجية العراقي إلى وقف التصعيد العسكري في المنطقة",
+                "أكدت الوزارة في حديث صحفي أن بغداد تتابع التطورات الأمنية مع الشركاء.",
+            ),
+            (
+                "حمله هوایی در نزدیکی شهر زاهدان و نگرانی درباره غیرنظامیان بی‌گناه",
+                "منابع امنیتی از تشدید تدابیر نظامی در مرز خبر دادند.",
+            ),
+            (
+                "هێرشی مووشەکی بووە هۆی برینداربوونی هاووڵاتیانی بێگوناه لە هەولێر",
+                "هێزە ئەمنییەکان لێکۆڵینەوەیان لە هێرشە سەربازییەکە دەستپێکرد.",
+            ),
+        ],
+    )
+    def test_sermon_filter_does_not_false_positive_on_diplomatic_daa_zahedan_or_innocent_civilians(
+        self, legit_title: str, legit_summary: str
+    ):
+        art = _make_article(title=legit_title, summary=legit_summary, source_name="Al Jazeera")
+        assert check_blocked_topic(art) is None
+

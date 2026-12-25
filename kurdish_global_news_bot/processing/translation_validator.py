@@ -85,6 +85,7 @@ def validate_sorani_translation(
     Returns `TranslationValidationResult(is_valid, reasons)`.
     """
     from processing.sorani_linter import (
+        check_final_neutrality_guard,
         detect_untranslated_persian_arabic,
         has_dangling_headline_preposition,
     )
@@ -108,6 +109,11 @@ def validate_sorani_translation(
 
     if is_headline and has_dangling_headline_preposition(text):
         reasons.append("dangling_preposition_headline")
+
+    if is_headline:
+        has_partisan, _ = check_final_neutrality_guard(text)
+        if has_partisan:
+            reasons.append("unattributed_partisan_headline")
 
     # 1. Placeholders, template leaks, raw JSON, markdown fences
     for reason_code, pattern in _PLACEHOLDER_PATTERNS:

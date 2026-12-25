@@ -84,6 +84,7 @@ from processing.content_formatter import (
 )
 from processing.live_event_updater import LivePostUpdater, extract_source_domain
 from processing.sorani_linter import (
+    check_final_neutrality_guard,
     has_dangling_headline_preposition,
     lint_sorani_article,
 )
@@ -203,6 +204,7 @@ class ArticlePipeline:
         self._translator = TranslationEngine(
             cooldown_store=self._gemini_cooldowns,
             cache=translation_cache,
+            allow_google_fallback=False,
         )
         if translation_cache is not None:
             self._translator._owns_cache = True
@@ -478,7 +480,7 @@ class ArticlePipeline:
                         else ""
                     )
 
-                    # Deterministic Sorani Editorial Linter, Entity Grounding & Untranslated Language Gate
+                    # Deterministic Sorani Editorial Linter, Entity Grounding, Final Neutrality Guard & Untranslated Language Gate
                     lint_res = lint_sorani_article(
                         article.translated_title or "",
                         article.translated_summary or "",
@@ -492,8 +494,13 @@ class ArticlePipeline:
                         raise TranslationError(
                             f"Single-pass output blocked by untranslated Persian/Arabic gate ({','.join(lint_res.untranslated_markers[:5])})."
                         )
+                    if lint_res.has_partisan_leakage:
+                        raise TranslationError(
+                            f"Single-pass output blocked by final neutrality guard ({','.join(lint_res.partisan_terms[:5])})."
+                        )
                     if has_dangling_headline_preposition(article.translated_title or ""):
                         raise TranslationError("Single-pass headline truncated on dangling preposition.")
+                    article._translation_provider = getattr(self._translator, "last_provider_used", "") or "Gemini"  # type: ignore[attr-defined]
 
                     # Rumor Shield / Tier-3 verification attribution
                     corrob_count_for_shield = int(getattr(article, "corroborated_source_count", 0) or 0)
@@ -1153,21 +1160,13 @@ class ArticlePipeline:
                             )
                         )
 
-                    # During GEMINI_EXHAUSTED without OpenRouter, never publish non-breaking routine posts via raw Google Translate
-                    gem_Provider = getattr(self._translator, "_gemini_provider", None)
-                    gem_client = getattr(gem_Provider, "_client", None)
-                    if (
-                        getattr(self._translator, "last_provider_used", "") == "GoogleTranslate"
-                        and gem_client is not None
-                        and gem_client.has_keys
-                        and gem_client.all_keys_in_cooldown()
-                        and not bool(getattr(article, "is_breaking", False))
-                        and not has_explicit_breaking_marker(article)
-                        and art_score < 9.0
-                    ):
+                    # Hard-ban raw Google Translate from publishing (LLM-only policy: Gemini -> OpenRouter)
+                    used_provider = str(getattr(self._translator, "last_provider_used", "") or "")
+                    if used_provider == "GoogleTranslate":
                         raise TranslationError(
-                            "HTTP 429 GEMINI_EXHAUSTED: non-breaking routine post blocked from GoogleTranslate fallback."
+                            "HTTP 429 LLM-only publish policy: GoogleTranslate output is banned from publishing."
                         )
+                    article._translation_provider = used_provider or "LLM"  # type: ignore[attr-defined]
 
             title_ok = await self._translator.validate_translation(
                 article.translated_title, article.original_title, is_headline=True
@@ -1185,7 +1184,7 @@ class ArticlePipeline:
                     normalize_neutral_terminology(strip_rss_boilerplate(article.translated_summary))
                 )
 
-            # Deterministic Sorani Editorial Linter, Entity Grounding & Untranslated Persian/Arabic Gate (0 API calls)
+            # Deterministic Sorani Editorial Linter, Entity Grounding, Final Neutrality Guard & Untranslated Persian/Arabic Gate (0 API calls)
             lint_res = lint_sorani_article(
                 article.translated_title or "",
                 article.translated_summary or "",
@@ -1198,6 +1197,10 @@ class ArticlePipeline:
             if lint_res.has_untranslated_leakage:
                 raise TranslationError(
                     f"Aborted publish: untranslated Persian/Arabic leakage detected ({','.join(lint_res.untranslated_markers[:5])})."
+                )
+            if lint_res.has_partisan_leakage:
+                raise TranslationError(
+                    f"Aborted publish: unattributed partisan term detected ({','.join(lint_res.partisan_terms[:5])})."
                 )
             if has_dangling_headline_preposition(article.translated_title or ""):
                 raise TranslationError("Aborted publish: headline truncated on dangling preposition.")
@@ -1265,20 +1268,20 @@ class ArticlePipeline:
         except TranslationError as e:
             err_str = str(e)
             rescued = False
-            is_strict_breaking_drought_eligible = bool(
-                getattr(article, "is_breaking", False)
-                or has_explicit_breaking_marker(article)
-                or float(getattr(article, "importance_score", 0.0) or 0.0) >= 9.0
-            )
+            # LLM-Only Rescue: attempt OpenRouter LLM ONLY (NEVER GoogleTranslate!).
+            # If both Gemini and OpenRouter fail or are exhausted, requeue cleanly to RETRY_PENDING.
             if (
                 _is_transient_quota_or_sorani_error(err_str)
-                and getattr(config, "ENABLE_TRANSLATION_FALLBACK", True)
-                and is_high_priority_or_keyword_urgent(article)
-                and is_strict_breaking_drought_eligible
+                and getattr(config, "ENABLE_OPENROUTER_FALLBACK", True)
             ):
-                # Prefer OpenRouter fallback first if configured before falling back to Google Translate
                 openrouter_fb = getattr(self._translator, "_openrouter_provider", None)
-                if openrouter_fb is not None and getattr(openrouter_fb, "has_keys", False):
+                gem_client_ref = getattr(getattr(self._translator, "_gemini_provider", None), "_client", None)
+                already_failed_or = bool(getattr(gem_client_ref, "_last_call_openrouter_failed", False))
+                if (
+                    openrouter_fb is not None
+                    and getattr(openrouter_fb, "has_keys", False)
+                    and not already_failed_or
+                ):
                     try:
                         or_title, or_summary = await openrouter_fb.translate_article(
                             title=article.original_title or "",
@@ -1293,71 +1296,24 @@ class ArticlePipeline:
                         )
                         if (
                             not or_lint.has_untranslated_leakage
+                            and not or_lint.has_partisan_leakage
                             and not has_dangling_headline_preposition(or_lint.title)
                             and is_valid_kurdish_sorani(or_lint.title)
                             and (not or_lint.summary or is_valid_kurdish_sorani(or_lint.summary))
                         ):
                             article.translated_title = or_lint.title
                             article.translated_summary = or_lint.summary
+                            article._translation_provider = "OpenRouter"  # type: ignore[attr-defined]
                             rescued = True
                             logger.info(
-                                "[DROUGHT RESCUE] Gemini exhausted; rescued breaking article %s via OpenRouter.",
+                                "[LLM RESCUE] Gemini exhausted; rescued article %s via OpenRouter.",
                                 article_id,
                             )
                     except Exception as or_exc:
                         logger.warning(
-                            "[DROUGHT RESCUE] OpenRouter rescue failed for article %s: %s",
+                            "[LLM RESCUE] OpenRouter rescue failed for article %s: %s",
                             article_id,
                             str(or_exc)[:160],
-                        )
-
-                google_fb = getattr(self._translator, "_google_fallback", None)
-                if not rescued and google_fb is not None and hasattr(google_fb, "translate"):
-                    try:
-                        from processing.neutrality_sanitizer import sanitize_arabic_source_text
-
-                        pre_t = protect_pre_translation_terms(
-                            strip_pre_translation_prefixes(
-                                sanitize_arabic_source_text(article.original_title or "")
-                            )
-                        )
-                        pre_s = protect_pre_translation_terms(
-                            strip_pre_translation_prefixes(
-                                sanitize_arabic_source_text(
-                                    trim_at_sentence_boundary(
-                                        strip_news_dateline(article.original_summary or ""),
-                                        max_len=1400,
-                                    )
-                                )
-                            )
-                        )
-                        fb_title = await google_fb.translate(pre_t, target_lang="ckb")
-                        fb_summary = await google_fb.translate(pre_s, target_lang="ckb") if pre_s else ""
-                        fb_lint = lint_sorani_article(
-                            sanitize_neutral_sorani_text(fb_title or ""),
-                            sanitize_neutral_sorani_text(fb_summary or ""),
-                            source_title=article.original_title or "",
-                            source_summary=article.original_summary or "",
-                        )
-                        if (
-                            not fb_lint.has_untranslated_leakage
-                            and not has_dangling_headline_preposition(fb_lint.title)
-                            and is_valid_kurdish_sorani(fb_lint.title)
-                            and (not fb_lint.summary or is_valid_kurdish_sorani(fb_lint.summary))
-                        ):
-                            article.translated_title = fb_lint.title
-                            article.translated_summary = fb_lint.summary
-                            rescued = True
-                            logger.warning(
-                                "[DROUGHT RESCUE] Gemini exhausted; translated breaking article %s "
-                                "via fallback provider with neutrality sanitizer + Sorani linter.",
-                                article_id,
-                            )
-                    except Exception as fb_exc:
-                        logger.warning(
-                            "[DROUGHT RESCUE] Fallback translation failed for article %s: %s",
-                            article_id,
-                            str(fb_exc)[:160],
                         )
             if not rescued:
                 if _is_transient_quota_or_sorani_error(err_str):
@@ -1655,6 +1611,25 @@ class ArticlePipeline:
                 article._global_lifecycle_handled = True
             return await self._reject_blocked_topic(article, blocked_reason)
 
+        # Hard-Ban Raw Google Translate From Publishing (LLM-Only Policy)
+        if getattr(article, "_translation_provider", "") == "GoogleTranslate":
+            logger.warning(
+                "[BLOCKED PUBLISH] Article %s blocked by LLM-only policy (GoogleTranslate output forbidden).",
+                article_id,
+            )
+            if require_global_guard and reservation_id:
+                await self._release_global_reservation_safe(reservation_id, owner_token, "google_translate_banned")
+                article._global_lifecycle_handled = True
+            await self._db.update_article_status(
+                article_id,
+                ArticleStatus.RETRY_PENDING,
+                error_message="Aborted publish: GoogleTranslate banned by LLM-only policy",
+                translated_title="",
+                translated_summary="",
+            )
+            return False
+
+        # Mandatory Final Quality & Neutrality Shield right before Telegram send (batch + realtime)
         final_lint = lint_sorani_article(
             article.translated_title or "",
             article.translated_summary or "",
@@ -1666,8 +1641,14 @@ class ArticlePipeline:
         if article.translated_summary:
             article.translated_summary = final_lint.summary
 
+        headline_partisan, headline_partisan_terms = check_final_neutrality_guard(
+            article.translated_title or ""
+        )
+
         if (
             final_lint.has_untranslated_leakage
+            or final_lint.has_partisan_leakage
+            or headline_partisan
             or has_dangling_headline_preposition(article.translated_title or "")
             or not is_valid_kurdish_sorani(article.translated_title or "")
             or (
@@ -1676,8 +1657,11 @@ class ArticlePipeline:
             )
         ):
             logger.warning(
-                "[BLOCKED PUBLISH] Article %s failed final Sorani/untranslated-language publish gate ('%s'); moving to RETRY_PENDING.",
-                article_id, article.original_title[:60],
+                "[BLOCKED PUBLISH] Article %s failed final Sorani/neutrality/language publish gate "
+                "(partisan=%s, '%s'); moving to RETRY_PENDING.",
+                article_id,
+                ",".join(headline_partisan_terms or final_lint.partisan_terms) or "none",
+                article.original_title[:60],
             )
             if require_global_guard and reservation_id:
                 await self._release_global_reservation_safe(reservation_id, owner_token, "sorani_gate_failed")
@@ -1685,7 +1669,7 @@ class ArticlePipeline:
             await self._db.update_article_status(
                 article_id,
                 ArticleStatus.RETRY_PENDING,
-                error_message="Aborted publish: non-Sorani, untranslated Persian/Arabic, or truncated headline",
+                error_message="Aborted publish: failed final neutrality, Sorani, or headline quality shield",
                 translated_title="",
                 translated_summary="",
             )

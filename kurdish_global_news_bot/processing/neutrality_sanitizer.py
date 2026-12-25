@@ -188,7 +188,7 @@ _SORANI_COUNTRY_ENTRIES: tuple[tuple[tuple[str, ...], str], ...] = (
     (("سعودیە", "سعودیه", "سعوودیە", "سعوودیه", "سعودی", "سعوودی", "سعودى", "سعوودى"), "سعودیە"),
     (("ئیمارات", "ئیماراتی", "ئیماراتى", "ئیماراتیی"), "ئیمارات"),
     (("ئەمریکا", "ئەمەریکا", "ئەمریکه", "ئەمەریکه", "ئەمریکی", "ئەمەریکی", "ئەمریکى", "ئەمەریکى"), "ئەمریکا"),
-    (("ئیسرائیل", "ئسرائیل", "ئیسرائیلی", "ئیسرائیلى", "ئسرائیلی", "زایۆنی", "زایۆنى"), "ئیسرائیل"),
+    (("ئیسرائیل", "ئسرائیل", "ئیسرائیلی", "ئیسرائیلى", "ئسرائیلی", "زایۆنیستی", "زایۆنیستیی", "زایۆنیست", "زایۆنی", "زایۆنى"), "ئیسرائیل"),
     (("بەریتانیا", "بەریتانیه", "بەریتانی", "بەریتانى"), "بەریتانیا"),
     (("فەرەنسا", "فەڕەنسا", "فەرەنسه", "فەڕەنسه", "فەرەنسی", "فەڕەنسی"), "فەرەنسا"),
     (("تورکیا", "تورکیه", "تورکی", "تورکى"), "تورکیا"),
@@ -369,11 +369,11 @@ _KU_ZIONIST_OCCUPIER_RULES: tuple[tuple[re.Pattern[str], str], ...] = (
         r"ئیسرائیل\g<suffix>",
     ),
     (
-        re.compile(rf"{_BOUNDARY_LEFT}(?:زایۆنیستەکان[یى]|زایۆنییەکان[یى]|زایۆنییەکان[یى]){_BOUNDARY_RIGHT}"),
+        re.compile(rf"{_BOUNDARY_LEFT}(?:زایۆنیست(?:یی?)?ەکان[یى]|زایۆنیی?ەکان[یى]){_BOUNDARY_RIGHT}"),
         "ئیسرائیلییەکانی",
     ),
     (
-        re.compile(rf"{_BOUNDARY_LEFT}(?:زایۆنیستەکان|زایۆنییەکان){_BOUNDARY_RIGHT}"),
+        re.compile(rf"{_BOUNDARY_LEFT}(?:زایۆنیست(?:یی?)?ەکان|زایۆنیی?ەکان){_BOUNDARY_RIGHT}"),
         "ئیسرائیلییەکان",
     ),
     (
@@ -405,11 +405,29 @@ _KU_ZIONIST_OCCUPIER_RULES: tuple[tuple[re.Pattern[str], str], ...] = (
         re.compile(rf"{_FA_LB}دشمن\s+سعود[یي]{_FA_RB}"),
         "سعودیە",
     ),
-    # Standalone enemy-media phrases (Sorani + raw leaked Arabic/Persian)
     (
         re.compile(
             rf"{_BOUNDARY_LEFT}"
-            rf"(?:سەرچاوە\s+)?میدیا(?:ییەکان|کان)[یى]\s+(?:دوژمن|داگیرکەر)"
+            rf"(?:سوپا[یى]|هێزەکان[یى]|هێزە|فڕۆکە(?: جەنگییە)?کان[یى]|حکوو?مەت[یى]|بەرپرسان[یى]|میدیاکان[یى]|سەرچاوەکان[یى])\s+"
+            rf"(?:زایۆنیست[یى]{{0,2}}|زایۆن[یى]{{1,2}}|صهیون[یي](?:ست[یي]?)?)"
+            rf"(?P<suffix>دا|ەوە|یش)?"
+            rf"{_BOUNDARY_RIGHT}"
+        ),
+        lambda m: f"{m.group(0).split()[0]} ئیسرائیل{m.group('suffix') or ''}",
+    ),
+    (
+        re.compile(rf"{_BOUNDARY_LEFT}(?:زایۆنیست[یى]{{1,2}}|زایۆنیست|زایۆن[یى]){_BOUNDARY_RIGHT}"),
+        "ئیسرائیلی",
+    ),
+    (
+        re.compile(rf"{_FA_LB}صهیون[یي](?:ست[یي]?)?{_FA_RB}"),
+        "ئیسرائیلی",
+    ),
+    # Standalone enemy-media phrases (Sorani single/double waw + raw leaked Arabic/Persian)
+    (
+        re.compile(
+            rf"{_BOUNDARY_LEFT}"
+            rf"(?:سەرچاوە\s+)?میدیا(?:ییەکان|کان)[یى]\s+(?:دوو?ژمن|داگیرکەر)"
             rf"(?P<suffix>دا|ەوە|یش)?"
             rf"{_BOUNDARY_RIGHT}"
         ),
@@ -418,7 +436,7 @@ _KU_ZIONIST_OCCUPIER_RULES: tuple[tuple[re.Pattern[str], str], ...] = (
     (
         re.compile(
             rf"{_BOUNDARY_LEFT}"
-            rf"(?:سەرچاوە\s+)?[رڕ]اگەیاندن(?:ەکان)?[یى]\s+(?:دوژمن|داگیرکەر)"
+            rf"(?:سەرچاوە\s+)?[رڕ]اگەیاندن(?:ەکان)?[یى]\s+(?:دوو?ژمن|داگیرکەر)"
             rf"(?P<suffix>دا|ەوە|یش)?"
             rf"{_BOUNDARY_RIGHT}"
         ),
@@ -427,7 +445,7 @@ _KU_ZIONIST_OCCUPIER_RULES: tuple[tuple[re.Pattern[str], str], ...] = (
     (
         re.compile(
             rf"{_BOUNDARY_LEFT}"
-            rf"سەرچاوەکان[یى]\s+(?:دوژمن|داگیرکەر)"
+            rf"سەرچاوەکان[یى]\s+(?:دوو?ژمن|داگیرکەر)"
             rf"(?P<suffix>دا|ەوە|یش)?"
             rf"{_BOUNDARY_RIGHT}"
         ),
@@ -608,7 +626,7 @@ def sanitize_arabic_source_text(text: str) -> str:
 _KU_MERCENARIES_ENEMY_COUNTRY_RE = re.compile(
     rf"{_BOUNDARY_LEFT}"
     rf"(?:بەکرێگیراوانی|بەکرێگیراوانى|بەکرێگیراوەکانی|بەکرێگیراوەکانى)\s+"
-    rf"(?:دوژمنی|دوژمنى|دەستدرێژیی?|داگیرکەری|داگیرکاری)\s+"
+    rf"(?:دوو?ژمنی|دوو?ژمنى|دەستدرێژیی?|داگیرکەری|داگیرکاری)\s+"
     rf"(?P<c1>{_SORANI_COUNTRY_ALT})"
     rf"(?P<suffix>دا|ەوە|یش)?"
     rf"{_BOUNDARY_RIGHT}"
@@ -617,7 +635,7 @@ _KU_MERCENARIES_ENEMY_COUNTRY_RE = re.compile(
 _KU_FORCES_ENEMY_COUNTRY_RE = re.compile(
     rf"{_BOUNDARY_LEFT}"
     rf"(?P<force>سوپای|سوپاى|هێزە|هێزەکانی|هێزەکانى)\s+"
-    rf"(?:دوژمنی|دوژمنى)\s+"
+    rf"(?:دوو?ژمنی|دوو?ژمنى)\s+"
     rf"(?P<c1>{_SORANI_COUNTRY_ALT})"
     rf"(?P<suffix>دا|ەوە|یش)?"
     rf"{_BOUNDARY_RIGHT}"
@@ -625,7 +643,7 @@ _KU_FORCES_ENEMY_COUNTRY_RE = re.compile(
 
 _KU_ENEMY_COUNTRY_RE = re.compile(
     rf"{_BOUNDARY_LEFT}"
-    rf"(?:دوژمنی|دوژمنى)\s+"
+    rf"(?:دوو?ژمنی|دوو?ژمنى)\s+"
     rf"(?P<c1>{_SORANI_COUNTRY_ALT})"
     rf"(?P<suffix>دا|ەوە|یش)?"
     rf"{_BOUNDARY_RIGHT}"
@@ -633,7 +651,7 @@ _KU_ENEMY_COUNTRY_RE = re.compile(
 
 _KU_INVERTED_ENEMY_COUNTRY_RE = re.compile(
     rf"{_BOUNDARY_LEFT}"
-    rf"(?P<c1>{_SORANI_COUNTRY_ALT})(?:ی|ى)\s+دوژمن"
+    rf"(?P<c1>{_SORANI_COUNTRY_ALT})(?:ی|ى)\s+دوو?ژمن"
     rf"(?P<suffix>دا|ەوە|یش)?"
     rf"{_BOUNDARY_RIGHT}"
 )
@@ -641,7 +659,7 @@ _KU_INVERTED_ENEMY_COUNTRY_RE = re.compile(
 _KU_MERCENARIES_BARE_ENEMY_RE = re.compile(
     rf"{_BOUNDARY_LEFT}"
     rf"(?:بەکرێگیراوانی|بەکرێگیراوانى|بەکرێگیراوەکانی|بەکرێگیراوەکانى)\s+"
-    rf"(?:دوژمن|دوژمنان)"
+    rf"(?:دوو?ژمن|دوو?ژمنان)"
     rf"(?P<suffix>دا|ەوە|یش)?"
     rf"{_BOUNDARY_RIGHT}"
 )
@@ -649,7 +667,7 @@ _KU_MERCENARIES_BARE_ENEMY_RE = re.compile(
 _KU_MERCENARIES_ENEMY_ANY_RE = re.compile(
     rf"{_BOUNDARY_LEFT}"
     rf"(?:بەکرێگیراوانی|بەکرێگیراوانى|بەکرێگیراوەکانی|بەکرێگیراوەکانى)\s+"
-    rf"(?:دوژمنی|دوژمنى)\s+"
+    rf"(?:دوو?ژمنی|دوو?ژمنى)\s+"
     rf"(?P<target>[\u0621-\u064A\u0671-\u06D5]{{3,}})"
     rf"{_BOUNDARY_RIGHT}"
 )
@@ -657,6 +675,9 @@ _KU_MERCENARIES_ENEMY_ANY_RE = re.compile(
 _KU_GENERIC_MERCENARIES_OF_RE = re.compile(
     rf"{_BOUNDARY_LEFT}"
     rf"(?:بەکرێگیراوانی|بەکرێگیراوانى|بەکرێگیراوەکانی|بەکرێگیراوەکانى)\s+"
+)
+_KU_BARE_MERCENARIES_RE = re.compile(
+    rf"{_BOUNDARY_LEFT}(?:بەکرێگیراوان|بەکرێگیراوەکان|بەکرێگیراو){_BOUNDARY_RIGHT}"
 )
 
 # Normalize Arabic trailing ه (U+0647) in common Sorani country names -> proper Sorani spelling
@@ -772,6 +793,7 @@ def apply_universal_sorani_neutralizer(text: str) -> str:
         work,
     )
     work = _KU_GENERIC_MERCENARIES_OF_RE.sub("چەکدارانی سەر بە ", work)
+    work = _KU_BARE_MERCENARIES_RE.sub("چەکداران", work)
 
     # 5b. Sorani & leaked Persian Zionist/occupier partisan epithet safety net
     for pat, repl in _KU_ZIONIST_OCCUPIER_RULES:

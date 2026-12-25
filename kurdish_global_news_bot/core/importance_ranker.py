@@ -271,6 +271,45 @@ ROUTINE_SCHOOL_CLOSURE_PATTERN = re.compile(
     re.IGNORECASE,
 )
 
+# Hard Pre-LLM Filter for Religious Parables, Sermons, Morality Stories & Devotional Prayers
+# Protects innocent-civilian terms (`بی‌گناه`/`بێگوناه`), Zahedan city (`زاهدان`),
+# Arabic `حديث` ("modern/talk"), and Arabic diplomatic verb `دعا <actor> إلى ...` ("urged/called on").
+RELIGIOUS_PARABLE_SERMON_PATTERN = re.compile(
+    r"(?:"
+    r"به\s+جای\s+خدا|بە\s+جێی\s+خوا|"
+    r"(?<![\u0621-\u064A\u0671-\u06D5])(?<!بی\s)(?<!بی\u200c)(?<!بی)گناه(?:ان|ی|کار|کاری)?(?![\u0621-\u064A\u0671-\u06D5])|"
+    r"(?<![\u0621-\u064A\u0671-\u06D5])(?<!بێ\s)(?<!بێ\u200c)(?<!بێ)گوناه(?:ان|ی|بار|کار)?(?![\u0621-\u064A\u0671-\u06D5])|"
+    r"(?<![\u0621-\u064A\u0671-\u06D5])زاهد(?!ان)(?:ی)?(?![\u0621-\u064A\u0671-\u06D5])|"
+    r"(?<![\u0621-\u064A\u0671-\u06D5])بهشت(?![\u0621-\u064A\u0671-\u06D5])|"
+    r"(?<![\u0621-\u064A\u0671-\u06D5])حد\u06CCث(?:ی|ها)?(?![\u0621-\u064A\u0671-\u06D5])|"
+    r"الحديث\s+(?:الشريف|النبوي|القدسي)|"
+    r"(?<![\u0621-\u064A\u0671-\u06D5])حکایت(?:ی|ها)?(?!\s+(?:دارد|دارند|داشت|داشته|می[\u200c\s]?کند|می[\u200c\s]?کنند))(?![\u0621-\u064A\u0671-\u06D5])|"
+    r"(?<![\u0621-\u064A\u0671-\u06D5])مناجات(?:ی|ها)?(?![\u0621-\u064A\u0671-\u06D5])|"
+    r"(?<![\u0621-\u064A\u0671-\u06D5])(?:تەقوا|تقوا|تقوی)(?:ی|دار)?(?![\u0621-\u064A\u0671-\u06D5])"
+    r")",
+    re.IGNORECASE,
+)
+_PERSIAN_KURDISH_PRAYER_DOA_RE = re.compile(
+    r"(?<![\u0621-\u064A\u0671-\u06D5])دعا(?:ی|یی|ها|های|کردن)?(?![\u0621-\u064A\u0671-\u06D5])"
+)
+_ARABIC_DIPLOMATIC_DAA_VERB_RE = re.compile(
+    r"(?<![\u0621-\u064A\u0671-\u06D5])دعا\s+"
+    r"(?:(?:إلى|الى|لوقف|لعقد|لتهدئة|لاتخاذ|لمنع)|"
+    r"(?:الرئيس|الوزير|وزير|رئيس|الأمين|الامين|مجلس|الاتحاد|السفير|المبعوث|المتحدث|البرلمان|الحكومة|البنتاغون|البيت|الجيش|القائد|القيادة|العراق|إيران|ایران|تركيا|الأمم|الامم)|"
+    r"(?:[\u0621-\u064A]+\s+){1,5}(?:إلى|الى))"
+)
+
+
+def has_religious_parable_or_sermon(text: str) -> bool:
+    """Return True when text contains Persian/Kurdish religious parables, sermons, morality stories, or prayers."""
+    if not text or not text.strip():
+        return False
+    if RELIGIOUS_PARABLE_SERMON_PATTERN.search(text):
+        return True
+    if _PERSIAN_KURDISH_PRAYER_DOA_RE.search(text) and not _ARABIC_DIPLOMATIC_DAA_VERB_RE.search(text):
+        return True
+    return False
+
 _ALL_NON_ASCII_DIGITS = str.maketrans("٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹", "01234567890123456789")
 ARCHIVE_SOLAR_HIJRI_DATE_PATTERN = re.compile(
     r"(?:"
@@ -713,7 +752,9 @@ def check_blocked_topic(article: Article) -> Optional[str]:
     if ROUTINE_SCHOOL_CLOSURE_PATTERN.search(combined_check_text):
         return "Blocked topic: routine provincial elementary school closure excluded"
 
-    # 4. Hard Religious/Holiday Essay & Christmas Tribute/Personal Rant Rejection
+    # 4. Hard Religious/Holiday Essay, Parables, Sermons, Morality Stories & Christmas Tribute Rejection
+    if has_religious_parable_or_sermon(combined_check_text):
+        return "Blocked topic: religious parable, sermon, prayer, or morality story excluded"
     if RELIGIOUS_HOLIDAY_ESSAY_PATTERN.search(combined_check_text):
         if re.search(r"\bdeus\s+pai\b", combined_check_text, re.IGNORECASE) or not _PHYSICAL_CASUALTY_ATTACK_GUARD_RE.search(combined_check_text):
             return "Blocked topic: religious/holiday essay or Christmas tribute excluded"

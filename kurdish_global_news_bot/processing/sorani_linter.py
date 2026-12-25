@@ -234,6 +234,184 @@ class SoraniLintResult:
     number_corrections: list[str] = field(default_factory=list)
     has_untranslated_leakage: bool = False
     untranslated_markers: list[str] = field(default_factory=list)
+    has_partisan_leakage: bool = False
+    partisan_terms: list[str] = field(default_factory=list)
+
+
+# Direct multi-word quotations preserved verbatim during partisan term checks/replacements
+_DIRECT_QUOTATION_MASK_RE = re.compile(r"«[^»\n]+»|“[^”\n]+”|‘[^’\n]+’|\"[^\"\n]+\"")
+
+# Final Hard Neutrality Guard: catches ANY unattributed partisan spelling variant remaining
+_FINAL_PARTISAN_GUARD_RE = re.compile(
+    rf"{_BOUNDARY_LEFT}("
+    r"دوو?ژمن(?:ی|ى|ێک|ان|انی|ەکە|ەکان)?|"
+    r"زایۆن(?:ی|ى|یست|یستی|یستیی|ییەکان|یستەکان)?|"
+    r"بەکرێگیراو(?:ان|انی|ەکان|ەکانی)?|"
+    r"(?:ال)?عدو|"
+    r"دشمن(?:ان|ی)?|"
+    r"صهیون(?:ی|ي|یست|یستی|یستي)?"
+    rf"){_BOUNDARY_RIGHT}"
+)
+
+# Sovereignty violation pattern: `دووژمن سەروەری عێراق دەبەزێنێت` -> neutral external attacks or explicit actor
+_UNATTRIBUTED_ENEMY_SOVEREIGNTY_RE = re.compile(
+    rf"{_BOUNDARY_LEFT}(?:دوو?ژمن(?:ان)?|العدو|دشمن)\s+سەروەری[یى]?\s+"
+    rf"(?P<target>[\u0621-\u064A\u0671-\u06D5]+)\s+(?P<verb>دەبەزێنێت|پێشێل\s+دەکات){_BOUNDARY_RIGHT}"
+)
+_UNATTRIBUTED_ENEMY_FORCES_RE = re.compile(
+    rf"{_BOUNDARY_LEFT}(?P<head>هێرشەکان[یى]|هێرش[یى]|بۆردومانەکان[یى]|بۆردومان[یى]|تۆپباران[یى]|"
+    rf"فڕۆکە(?: جەنگییە)?کان[یى]|درۆنەکان[یى]|موو?شەکەکان[یى]|"
+    rf"هێزەکان[یى]|سوپا[یى]|پێگەکان[یى]|بنکەکان[یى])\s+(?:دوو?ژمن(?:ان)?|العدو|دشمن){_BOUNDARY_RIGHT}"
+)
+_UNATTRIBUTED_STANDALONE_ENEMY_RE = re.compile(
+    rf"{_BOUNDARY_LEFT}(?:دوو?ژمن(?:ی|ى|ان|ەکە)?|العدو|دشمن){_BOUNDARY_RIGHT}"
+)
+
+_EXPLICIT_ACTOR_GROUNDING_SPECS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("ئەمریکا", re.compile(r"(?:\bUS\b|(?i:\b(?:u\.s\.|usa|united\s+states|american|pentagon|centcom)\b)|ئەمریکا|ئەمریکی|أمريكا|الأمريكي|آمریکا)")),
+    ("ئیسرائیل", re.compile(r"(?i)(?:\b(?:israel|israeli|idf)\b|ئیسرائیل|إسرائيل|اسرائيل|اسرائیل|الصهيوني|صهیونیست)")),
+    ("تورکیا", re.compile(r"(?i)(?:\b(?:turkey|turkish|ankara)\b|تورکیا|تركيا|ترکیه)")),
+    ("ئێران", re.compile(r"(?i)(?:\b(?:iran|iranian|irgc|tehran)\b|ئێران|إيران|ایران)")),
+)
+
+
+def _mask_multiword_quotes(text: str) -> tuple[str, dict[str, str]]:
+    placeholders: dict[str, str] = {}
+
+    def _mask(match: re.Match[str]) -> str:
+        quoted = match.group(0)
+        inner = quoted[1:-1].strip()
+        if not inner or (len(inner.split()) < 2 and len(inner) < 24):
+            return quoted
+        tok = f"\uE004LQT{len(placeholders)}\uE005"
+        placeholders[tok] = quoted
+        return tok
+
+    return _DIRECT_QUOTATION_MASK_RE.sub(_mask, text), placeholders
+
+
+def _unmask_multiword_quotes(text: str, placeholders: dict[str, str]) -> str:
+    out = text
+    for tok, orig in placeholders.items():
+        out = out.replace(tok, orig)
+    return out
+
+
+def _resolve_explicit_actor_from_source(source_text: str, *, exclude_target: str = "") -> str:
+    """Return an unambiguous single foreign actor explicitly present in `source_text` (excluding `exclude_target`)."""
+    if not (source_text or "").strip():
+        return ""
+    target_norm = (exclude_target or "").strip()
+    matched: list[str] = []
+    for ku_actor, pat in _EXPLICIT_ACTOR_GROUNDING_SPECS:
+        if target_norm and (ku_actor == target_norm or ku_actor in target_norm or target_norm in ku_actor):
+            continue
+        if pat.search(source_text):
+            matched.append(ku_actor)
+    return matched[0] if len(matched) == 1 else ""
+
+
+def neutralize_all_partisan_variants(text: str, *, source_text: str = "") -> tuple[str, list[str]]:
+    """
+    Bulletproof deterministic neutralizer catching ALL Sorani/Arabic/Persian partisan variants
+    (including double-waw `دووژمن`/`دووژمنی`, single-waw `دوژمن`/`دوژمنی`, `رژێمی زایۆنی`,
+    `ڕژێمی زایۆنی`, `زایۆنیستی`, `بەکرێگیراوانی`, `العدو`, `دشمن`, `صهیونی`) while preserving
+    URLs and legitimate direct multi-word quotations.
+    """
+    if not text or not text.strip():
+        return text or "", []
+    from processing.neutrality_sanitizer import apply_universal_sorani_neutralizer
+
+    protected, urls = _protect_urls(text)
+    masked, quote_map = _mask_multiword_quotes(protected)
+    fixes: list[str] = []
+
+    work = apply_universal_sorani_neutralizer(masked)
+    if work != masked:
+        fixes.append("partisan_epithet_neutralized")
+
+    # Handle unattributed sovereignty violation (`دووژمن سەروەری عێراق دەبەزێنێت`)
+    def _sub_sovereignty(m: re.Match[str]) -> str:
+        target = m.group("target")
+        verb = m.group("verb")
+        actor = _resolve_explicit_actor_from_source(source_text, exclude_target=target)
+        if actor:
+            return f"{actor} سەروەری {target} {verb}"
+        plural_verb = "دەبەزێنن" if verb == "دەبەزێنێت" else "پێشێل دەکەن"
+        return f"هێرشە دەرەکییەکان سەروەری {target} {plural_verb}"
+
+    after_sov = _UNATTRIBUTED_ENEMY_SOVEREIGNTY_RE.sub(_sub_sovereignty, work)
+    if after_sov != work:
+        work = after_sov
+        fixes.append("unattributed_enemy_sovereignty_neutralized")
+
+    # Handle unattributed enemy force/attack possessives (`هێرشەکانی دووژمن`, `هێزەکانی دووژمن`, etc.)
+    def _sub_forces(m: re.Match[str]) -> str:
+        head = m.group("head")
+        actor = _resolve_explicit_actor_from_source(source_text)
+        if actor:
+            return f"{head} {actor}"
+        if head.startswith("هێرشەکان"):
+            return "هێرشە دەرەکییەکان"
+        if head.startswith("هێرش"):
+            return "هێرشی دەرەکی"
+        if head.startswith("بۆردومانەکان"):
+            return "بۆردومانە دەرەکییەکان"
+        if head.startswith("بۆردومان"):
+            return "بۆردومانی دەرەکی"
+        if head.startswith("تۆپباران"):
+            return "تۆپبارانی دەرەکی"
+        if head.startswith("فڕۆکە"):
+            return "فڕۆکە جەنگییەکان"
+        if head.startswith("درۆن"):
+            return "درۆنەکان"
+        if head.startswith("موو") or head.startswith("موشەک"):
+            return "مووشەکەکان"
+        if head.startswith("هێزەکان"):
+            return "هێزە دەرەکییەکان"
+        if head.startswith("پێگەکان"):
+            return "پێگە سەربازییەکان"
+        if head.startswith("بنکەکان"):
+            return "بنکە سەربازییەکان"
+        return "لایەنی بەرامبەر"
+
+    after_forces = _UNATTRIBUTED_ENEMY_FORCES_RE.sub(_sub_forces, work)
+    if after_forces != work:
+        work = after_forces
+        fixes.append("unattributed_enemy_forces_neutralized")
+
+    # Handle any remaining standalone unattributed `دووژمن`/`دوژمن`/`العدو`/`دشمن`
+    def _sub_standalone(m: re.Match[str]) -> str:
+        actor = _resolve_explicit_actor_from_source(source_text)
+        return actor if actor else "لایەنی بەرامبەر"
+
+    after_bare = _UNATTRIBUTED_STANDALONE_ENEMY_RE.sub(_sub_standalone, work)
+    if after_bare != work:
+        work = after_bare
+        fixes.append("standalone_enemy_neutralized")
+
+    # Re-apply universal neutralizer once more to ensure idempotency on any residual variant
+    work = apply_universal_sorani_neutralizer(work)
+    restored = _restore_urls(_unmask_multiword_quotes(work, quote_map), urls)
+    return restored, _dedupe_preserve_order(fixes)
+
+
+def check_final_neutrality_guard(title: str, summary: str = "") -> tuple[bool, list[str]]:
+    """
+    Final hard neutrality guard executed right before Telegram send:
+    Returns `(True, matched_terms)` if any unattributed partisan word (`دووژمن`, `دوژمن`,
+    `زایۆنی`, `بەکرێگیراو`, `العدو`, `دشمن`, `صهیونی`) still remains outside direct quotations.
+    """
+    found: list[str] = []
+    for part in (title or "", summary or ""):
+        if not part.strip():
+            continue
+        plain = _HTML_TAG_RE.sub(" ", _URL_RE.sub(" ", part))
+        masked, _ = _mask_multiword_quotes(plain)
+        for m in _FINAL_PARTISAN_GUARD_RE.finditer(masked):
+            found.append(m.group(1))
+    deduped = _dedupe_preserve_order(found)
+    return (len(deduped) > 0), deduped
 
 
 # Raw source domain watermarks/lines (Iranian, Arabic, & regional wire domains)
@@ -884,14 +1062,16 @@ def run_number_guard(
     return NumberGuardResult(text=out_text, warnings=warnings, corrections=corrections)
 
 
-def lint_sorani_text(text: str, *, is_headline: bool = False) -> tuple[str, list[str]]:
-    """Apply deterministic character normalization, domain/CTA stripping, literal AI-slip repairs, and neutrality safety net."""
+def lint_sorani_text(
+    text: str,
+    *,
+    is_headline: bool = False,
+    source_text: str = "",
+) -> tuple[str, list[str]]:
+    """Apply deterministic character normalization, domain/CTA stripping, literal AI-slip repairs, and bulletproof neutrality shield."""
     if not text:
         return "", []
-    from processing.neutrality_sanitizer import (
-        apply_universal_sorani_neutralizer,
-        strip_channel_cta_lines,
-    )
+    from processing.neutrality_sanitizer import strip_channel_cta_lines
 
     step0 = strip_channel_cta_lines(text)
     fixes: list[str] = ["channel_cta_stripped"] if step0 != text.strip() else []
@@ -907,18 +1087,18 @@ def lint_sorani_text(text: str, *, is_headline: bool = False) -> tuple[str, list
     step2b, dup_fixed = clean_duplicate_consecutive_words(step2)
     if dup_fixed:
         fixes.append("duplicate_consecutive_word_cleaned")
-    step3 = apply_universal_sorani_neutralizer(step2b)
+    step3, neut_fixes = neutralize_all_partisan_variants(step2b, source_text=source_text)
     step4 = strip_channel_cta_lines(step3)
     if is_headline:
         step4, sym2 = strip_stray_leading_symbols(step4)
         if sym2 and "stray_leading_symbol_stripped" not in fixes:
             fixes.append("stray_leading_symbol_stripped")
-    fixes.extend(fixes1 + fixes2)
-    if step3 != step2b:
+    fixes.extend(fixes1 + fixes2 + neut_fixes)
+    if step3 != step2b and "neutrality_epithet_sanitized" not in fixes:
         fixes.append("neutrality_epithet_sanitized")
     if step4 != step3 and "channel_cta_stripped" not in fixes:
         fixes.append("channel_cta_stripped")
-    return step4, fixes
+    return step4, _dedupe_preserve_order(fixes)
 
 
 def lint_sorani_article(
@@ -931,13 +1111,19 @@ def lint_sorani_article(
 ) -> SoraniLintResult:
     """
     Run the complete deterministic Sorani Editorial Linter + Entity Grounding +
-    Untranslated Persian/Arabic Gate + Number Guard on an article's translated title and summary.
+    Untranslated Persian/Arabic Gate + Final Neutrality Guard + Number Guard on an article's
+    translated title and summary.
     """
     raw_t_leak, raw_t_markers = detect_untranslated_persian_arabic(translated_title or "")
     raw_s_leak, raw_s_markers = detect_untranslated_persian_arabic(translated_summary or "")
+    combined_src = " ".join(p for p in (source_title, source_summary) if p).strip()
 
-    clean_title, title_fixes = lint_sorani_text(translated_title or "", is_headline=True)
-    clean_summary, summary_fixes = lint_sorani_text(translated_summary or "", is_headline=False)
+    clean_title, title_fixes = lint_sorani_text(
+        translated_title or "", is_headline=True, source_text=combined_src
+    )
+    clean_summary, summary_fixes = lint_sorani_text(
+        translated_summary or "", is_headline=False, source_text=combined_src
+    )
     all_fixes = _dedupe_preserve_order(title_fixes + summary_fixes)
 
     # Repair headline truncated on a dangling preposition from first complete summary sentence when possible
@@ -945,7 +1131,6 @@ def lint_sorani_article(
     if healed_dangling:
         all_fixes.append("dangling_headline_repaired_from_summary")
 
-    combined_src = " ".join(p for p in (source_title, source_summary) if p).strip()
     if combined_src and clean_title:
         clean_title, stripped_countries = strip_hallucinated_headline_countries(
             clean_title,
@@ -966,6 +1151,7 @@ def lint_sorani_article(
     leak_markers = _dedupe_preserve_order(
         raw_t_markers + raw_s_markers + post_t_markers + post_s_markers
     )
+    has_partisan, partisan_terms = check_final_neutrality_guard(clean_title, clean_summary)
 
     warnings: list[str] = []
     corrections: list[str] = []
@@ -1006,4 +1192,6 @@ def lint_sorani_article(
         number_corrections=_dedupe_preserve_order(corrections),
         has_untranslated_leakage=has_leakage,
         untranslated_markers=leak_markers,
+        has_partisan_leakage=has_partisan,
+        partisan_terms=partisan_terms,
     )

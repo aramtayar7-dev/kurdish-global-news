@@ -186,6 +186,8 @@ ENABLE_DDG: bool = _bool(os.getenv("ENABLE_DDG"), True)
 ENABLE_GDELT: bool = _bool(os.getenv("ENABLE_GDELT"), True)
 ENABLE_TELEGRAM: bool = _bool(os.getenv("ENABLE_TELEGRAM"), True)
 ENABLE_TRANSLATION_FALLBACK: bool = _bool(os.getenv("ENABLE_TRANSLATION_FALLBACK"), True)
+# Hard-ban raw Google Translate from publishing (LLM-only policy: Gemini -> OpenRouter)
+ALLOW_GOOGLE_TRANSLATE_PUBLISH: bool = _bool(os.getenv("ALLOW_GOOGLE_TRANSLATE_PUBLISH"), False)
 ENABLE_LOCAL_LLM: bool = _bool(os.getenv("ENABLE_LOCAL_LLM"), False)
 
 # ═══════════════════════════════════════════════════
