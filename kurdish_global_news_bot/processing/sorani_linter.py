@@ -265,6 +265,26 @@ _LITERAL_AI_SLIPS: tuple[tuple[str, re.Pattern[str], str], ...] = (
         "دامودەزگا",
     ),
     (
+        "loanword_vezaret_kharejeh_to_wezareti_darawa",
+        re.compile(rf"{_BOUNDARY_LEFT}وزارت\s+(?:امور\s+)?خارج[هە]{_BOUNDARY_RIGHT}"),
+        "وەزارەتی دەرەوە",
+    ),
+    (
+        "loanword_wizarat_kharijiya_to_wezareti_darawa",
+        re.compile(rf"{_BOUNDARY_LEFT}وزار[ةهە]\s+الخارج[یي][ةهە]{_BOUNDARY_RIGHT}"),
+        "وەزارەتی دەرەوە",
+    ),
+    (
+        "loanword_vezaret_defa_to_wezareti_bargri",
+        re.compile(rf"{_BOUNDARY_LEFT}وزارت\s+دفاع{_BOUNDARY_RIGHT}"),
+        "وەزارەتی بەرگری",
+    ),
+    (
+        "loanword_wizarat_difa_to_wezareti_bargri",
+        re.compile(rf"{_BOUNDARY_LEFT}وزار[ةهە]\s+الدفاع{_BOUNDARY_RIGHT}"),
+        "وەزارەتی بەرگری",
+    ),
+    (
         "loanword_wizaret_to_wezaret",
         re.compile(rf"{_BOUNDARY_LEFT}وزارەت(?P<suf>[یي]|ەکە[یي]?|ەکان[یي]?|دا|ش|){_BOUNDARY_RIGHT}"),
         r"وەزارەت\g<suf>",
@@ -335,6 +355,118 @@ _LITERAL_AI_SLIPS: tuple[tuple[str, re.Pattern[str], str], ...] = (
         re.compile(rf"{_BOUNDARY_LEFT}عمل[یي]ات{_BOUNDARY_RIGHT}"),
         "ئۆپەراسیۆن",
     ),
+    # Recurring raw Persian/Arabic military & political terms -> pure broadcast Sorani
+    # Multi-word phrases MUST precede standalone words!
+    (
+        "loanword_niruy_quds_sepah_to_faylaq_quds_supay_pasdaran",
+        re.compile(rf"{_BOUNDARY_LEFT}ن[یي]رو[یي]\s+قدس\s+سپاه(?:\s+پاسداران)?{_BOUNDARY_RIGHT}"),
+        "فەیلەقی قودسی سوپای پاسداران",
+    ),
+    (
+        "loanword_niruy_quds_to_faylaq_quds",
+        re.compile(rf"{_BOUNDARY_LEFT}ن[یي]رو[یي]\s+قدس{_BOUNDARY_RIGHT}"),
+        "فەیلەقی قودس",
+    ),
+    (
+        "loanword_sepah_pasdaran_to_supay_pasdaran",
+        re.compile(rf"{_BOUNDARY_LEFT}سپاه\s+پاسداران(?:\s+انقلاب\s+اسلام[یي])?{_BOUNDARY_RIGHT}"),
+        "سوپای پاسداران",
+    ),
+    (
+        "loanword_sepah_to_supay_pasdaran",
+        re.compile(rf"{_BOUNDARY_LEFT}سپاه{_BOUNDARY_RIGHT}"),
+        "سوپای پاسداران",
+    ),
+    (
+        "loanword_lashkar_zainabiyoun_to_liway_zainabiyoun",
+        re.compile(rf"{_BOUNDARY_LEFT}لشکر\s+ز[یي]نب[یي]ون{_BOUNDARY_RIGHT}"),
+        "لیوای زەینەبییون",
+    ),
+    (
+        "loanword_lashkar_to_liwa",
+        re.compile(rf"{_BOUNDARY_LEFT}لشکر{_BOUNDARY_RIGHT}"),
+        "لیوا",
+    ),
+    (
+        "loanword_majlis_amn_international_to_anjumani_asayish_un",
+        re.compile(rf"{_BOUNDARY_LEFT}مجلس\s+الأمن\s+الدول[یي]{_BOUNDARY_RIGHT}"),
+        "ئەنجوومەنی ئاسایشی نەتەوە یەکگرتووەکان",
+    ),
+    (
+        "loanword_majlis_amn_to_anjumani_asayish",
+        re.compile(rf"{_BOUNDARY_LEFT}مجلس\s+(?:الأمن|الامن){_BOUNDARY_RIGHT}"),
+        "ئەنجوومەنی ئاسایش",
+    ),
+    (
+        "loanword_artesh_to_supa",
+        re.compile(rf"{_BOUNDARY_LEFT}ارتش[یي]{_BOUNDARY_RIGHT}"),
+        "سوپایی",
+    ),
+    (
+        "loanword_artesh_standalone_to_supa",
+        re.compile(rf"{_BOUNDARY_LEFT}ارتش{_BOUNDARY_RIGHT}"),
+        "سوپا",
+    ),
+    (
+        "loanword_pahpad_plural_to_dronekan",
+        re.compile(rf"{_BOUNDARY_LEFT}پهپاد(?:[\u200c\s]?ها[یي])?{_BOUNDARY_RIGHT}"),
+        lambda m: "درۆنەکانی" if "های" in m.group(0) or "ها" in m.group(0) else "درۆن",
+    ),
+    (
+        "loanword_pahpad_adj_to_droni",
+        re.compile(rf"{_BOUNDARY_LEFT}پهپاد[یي]{_BOUNDARY_RIGHT}"),
+        "درۆنی",
+    ),
+    (
+        "loanword_mushak_plural_to_mushakekan",
+        re.compile(rf"{_BOUNDARY_LEFT}موشک[\u200c\s]?ها(?P<iz>[یي]?){_BOUNDARY_RIGHT}"),
+        lambda m: "مووشەکەکانی" if m.group("iz") else "مووشەکەکان",
+    ),
+    (
+        "loanword_mushak_adj_to_mushaki",
+        re.compile(rf"{_BOUNDARY_LEFT}موشک[یي]{_BOUNDARY_RIGHT}"),
+        "مووشەکی",
+    ),
+    (
+        "loanword_mushak_to_mushak",
+        re.compile(rf"{_BOUNDARY_LEFT}موشک{_BOUNDARY_RIGHT}"),
+        "مووشەک",
+    ),
+    (
+        "loanword_palayeshgah_to_palawga",
+        re.compile(rf"{_BOUNDARY_LEFT}پالا[یي]شگاه[یي]?{_BOUNDARY_RIGHT}"),
+        lambda m: "پاڵاوگەی" if m.group(0).endswith(("ی", "ي")) else "پاڵاوگە",
+    ),
+    (
+        "loanword_navgan_to_kashtigel",
+        re.compile(rf"{_BOUNDARY_LEFT}ناوگان[یي]?{_BOUNDARY_RIGHT}"),
+        lambda m: "کەشتیگەلی" if m.group(0).endswith(("ی", "ي")) else "کەشتیگەل",
+    ),
+    (
+        "loanword_niruhay_to_hezekani",
+        re.compile(rf"{_BOUNDARY_LEFT}ن[یي]روها[یي]{_BOUNDARY_RIGHT}"),
+        "هێزەکانی",
+    ),
+    (
+        "loanword_maqamat_to_barprsan",
+        re.compile(rf"{_BOUNDARY_LEFT}مقامات[یي]?{_BOUNDARY_RIGHT}"),
+        lambda m: "بەرپرسانی" if m.group(0).endswith(("ی", "ي")) else "بەرپرسان",
+    ),
+    (
+        "loanword_tahrim_plural_to_szakan",
+        re.compile(rf"{_BOUNDARY_LEFT}تحر[یي]م[\u200c\s]?ها(?P<iz>[یي]?){_BOUNDARY_RIGHT}"),
+        lambda m: "سزاکانی" if m.group("iz") else "سزاکان",
+    ),
+    (
+        "loanword_tahrim_to_sza",
+        re.compile(rf"{_BOUNDARY_LEFT}تحر[یي]م(?P<suf>[یي]|دا|){_BOUNDARY_RIGHT}"),
+        lambda m: "سزای" if m.group("suf") in ("ی", "ي") else f"سزا{m.group('suf')}",
+    ),
+    (
+        "loanword_ettelaiya_bayaniyah_to_rageyandraw",
+        re.compile(rf"{_BOUNDARY_LEFT}(?:اطلاع[یي][هە]|ب[یي]ان[یي][هە]){_BOUNDARY_RIGHT}"),
+        "ڕاگەیەندراو",
+    ),
 )
 
 # Category patterns for Number Guard semantic matching
@@ -397,6 +529,54 @@ class SoraniLintResult:
     untranslated_markers: list[str] = field(default_factory=list)
     has_partisan_leakage: bool = False
     partisan_terms: list[str] = field(default_factory=list)
+    has_foreign_token_leak: bool = False
+    foreign_leak_tokens: list[str] = field(default_factory=list)
+
+
+# Strict post-lint Foreign Token Leak Gate: unmistakable raw Persian/Arabic tokens
+# that must NEVER survive into a published Sorani headline or body.
+_FOREIGN_TOKEN_LEAK_RE = re.compile(
+    rf"{_BOUNDARY_LEFT}("
+    r"ن[یي]رو[یي]|"
+    r"سپاه|"
+    r"لشکر|"
+    r"پهپاد|"
+    r"موشک[یي]?|"
+    r"ارتش|"
+    r"خبرگزار[یي]|"
+    r"گزارش|"
+    r"م[یي][\u200c\s]+(?:شود|شوند)|"
+    r"هستند|"
+    r"است|"
+    r"قوات|"
+    r"الج[یي]ش|"
+    r"مراسل(?:[ةهە]|ون)?|"
+    r"عاجل|"
+    r"[أا]علن(?:ت|وا)?|"
+    r"تصر[یي]حات|"
+    r"م[ؤو]سسات|"
+    r"ت[اأئ]س[یي]سات"
+    rf"){_BOUNDARY_RIGHT}"
+)
+
+
+def check_foreign_token_leak(title: str, summary: str = "") -> tuple[bool, list[str]]:
+    """
+    Strict post-lint check for unmistakable raw Persian/Arabic tokens that must NEVER
+    be published verbatim in Sorani output. Strips URLs/HTML before scanning with
+    whole-word Unicode boundaries so valid Sorani words (e.g. `ڕاست`, `مووشەک`, `ئاست`)
+    are never false-flagged.
+    """
+    found: list[str] = []
+    for raw in (title or "", summary or ""):
+        if not raw or not raw.strip():
+            continue
+        plain = _HTML_TAG_RE.sub(" ", _URL_RE.sub(" ", raw))
+        for m in _FOREIGN_TOKEN_LEAK_RE.finditer(plain):
+            tok = re.sub(r"\s+", " ", m.group(1)).strip()
+            if tok and tok not in found:
+                found.append(tok)
+    return bool(found), found
 
 
 # Direct multi-word quotations preserved verbatim during partisan term checks/replacements
@@ -1334,6 +1514,7 @@ def lint_sorani_article(
         raw_t_markers + raw_s_markers + post_t_markers + post_s_markers
     )
     has_partisan, partisan_terms = check_final_neutrality_guard(clean_title, clean_summary)
+    has_foreign_leak, foreign_tokens = check_foreign_token_leak(clean_title, clean_summary)
 
     warnings: list[str] = []
     corrections: list[str] = []
@@ -1381,4 +1562,6 @@ def lint_sorani_article(
         untranslated_markers=leak_markers,
         has_partisan_leakage=has_partisan,
         partisan_terms=partisan_terms,
+        has_foreign_token_leak=has_foreign_leak,
+        foreign_leak_tokens=foreign_tokens,
     )

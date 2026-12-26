@@ -87,6 +87,7 @@ from processing.content_formatter import (
 from processing.live_event_updater import LivePostUpdater, extract_source_domain
 from processing.sorani_linter import (
     check_final_neutrality_guard,
+    check_foreign_token_leak,
     has_dangling_headline_preposition,
     lint_sorani_article,
 )
@@ -504,6 +505,20 @@ class ArticlePipeline:
                     if lint_res.has_partisan_leakage:
                         raise TranslationError(
                             f"Single-pass output blocked by final neutrality guard ({','.join(lint_res.partisan_terms[:5])})."
+                        )
+                    sp_fk_leak, sp_fk_tokens = check_foreign_token_leak(
+                        article.translated_title or "",
+                        article.translated_summary or "",
+                    )
+                    if sp_fk_leak:
+                        logger.warning(
+                            "SKIPPED [Foreign Word Leak] Realtime single-pass article %s (tokens=%s): '%s'",
+                            article_id,
+                            ",".join(sp_fk_tokens[:6]),
+                            (article.original_title or "")[:80],
+                        )
+                        raise TranslationError(
+                            f"SKIPPED [Foreign Word Leak]: {','.join(sp_fk_tokens[:6])}"
                         )
                     if has_dangling_headline_preposition(article.translated_title or ""):
                         raise TranslationError("Single-pass headline truncated on dangling preposition.")
@@ -1230,7 +1245,8 @@ class ArticlePipeline:
                     normalize_neutral_terminology(strip_rss_boilerplate(article.translated_summary))
                 )
 
-            # Deterministic Sorani Editorial Linter, Entity Grounding, Final Neutrality Guard & Untranslated Persian/Arabic Gate (0 API calls)
+            # Deterministic Sorani Editorial Linter, Entity Grounding, Final Neutrality Guard,
+            # Foreign Token Leak Check & Untranslated Persian/Arabic Gate (0 API calls)
             lint_res = lint_sorani_article(
                 article.translated_title or "",
                 article.translated_summary or "",
@@ -1240,6 +1256,56 @@ class ArticlePipeline:
             article.translated_title = lint_res.title
             if article.translated_summary:
                 article.translated_summary = lint_res.summary
+
+            # Strict post-lint Foreign Token Leak Check: retry clean Sorani translation once if dirty,
+            # otherwise abort with SKIPPED [Foreign Word Leak] (never publish raw foreign words).
+            fk_leak, fk_tokens = check_foreign_token_leak(
+                article.translated_title or "",
+                article.translated_summary or "",
+            )
+            if fk_leak and not native_sorani:
+                logger.warning(
+                    "[FOREIGN WORD LEAK] Article %s retained foreign tokens (%s) post-lint; retrying clean Sorani translation once.",
+                    article_id,
+                    ",".join(fk_tokens[:6]),
+                )
+                try:
+                    retry_title, retry_summary = await self._translator.translate_article(
+                        title=article.original_title,
+                        summary=article_content,
+                        source_name=article.source_name,
+                        source_url=article.original_url,
+                    )
+                    retry_lint = lint_sorani_article(
+                        sanitize_neutral_sorani_text(normalize_neutral_terminology(retry_title or "")),
+                        sanitize_neutral_sorani_text(normalize_neutral_terminology(strip_rss_boilerplate(retry_summary or ""))),
+                        source_title=article.original_title or "",
+                        source_summary=article_content or article.original_summary or "",
+                    )
+                    article.translated_title = retry_lint.title
+                    article.translated_summary = retry_lint.summary
+                    lint_res = retry_lint
+                except Exception as retry_exc:
+                    logger.warning(
+                        "SKIPPED [Foreign Word Leak] Retry failed for article %s: %s",
+                        article_id,
+                        str(retry_exc)[:160],
+                    )
+                fk_leak, fk_tokens = check_foreign_token_leak(
+                    article.translated_title or "",
+                    article.translated_summary or "",
+                )
+            if fk_leak:
+                logger.warning(
+                    "SKIPPED [Foreign Word Leak] Article %s blocked after linting (tokens=%s): '%s'",
+                    article_id,
+                    ",".join(fk_tokens[:6]),
+                    (article.original_title or "")[:80],
+                )
+                raise TranslationError(
+                    f"SKIPPED [Foreign Word Leak]: {','.join(fk_tokens[:6])}"
+                )
+
             if lint_res.has_untranslated_leakage:
                 raise TranslationError(
                     f"Aborted publish: untranslated Persian/Arabic leakage detected ({','.join(lint_res.untranslated_markers[:5])})."
@@ -1710,6 +1776,10 @@ class ArticlePipeline:
         headline_partisan, headline_partisan_terms = check_final_neutrality_guard(
             article.translated_title or ""
         )
+        final_fk_leak, final_fk_tokens = check_foreign_token_leak(
+            article.translated_title or "",
+            article.translated_summary or "",
+        )
         final_sorani_ok, final_sorani_reason = check_valid_sorani_output(
             article.translated_title or "",
             article.translated_summary or "",
@@ -1720,13 +1790,23 @@ class ArticlePipeline:
         )
 
         if (
-            final_lint.has_untranslated_leakage
+            final_fk_leak
+            or final_lint.has_untranslated_leakage
             or final_lint.has_partisan_leakage
             or headline_partisan
             or has_dangling_headline_preposition(article.translated_title or "")
             or not final_sorani_ok
         ):
-            if not final_sorani_ok or final_lint.has_untranslated_leakage:
+            if final_fk_leak:
+                logger.warning(
+                    "SKIPPED [Foreign Word Leak] Article %s blocked before publish "
+                    "(tokens=%s, source=%s, '%s').",
+                    article_id,
+                    ",".join(final_fk_tokens[:6]),
+                    article.source_name,
+                    (article.original_title or "")[:80],
+                )
+            elif not final_sorani_ok or final_lint.has_untranslated_leakage:
                 logger.warning(
                     "SKIPPED [Untranslated Non-Sorani Output] Article %s blocked before publish "
                     "(reason=%s, source=%s, '%s'); moving to RETRY_PENDING.",
@@ -1746,15 +1826,23 @@ class ArticlePipeline:
             article.translated_title = ""
             article.translated_summary = ""
             if require_global_guard and reservation_id:
-                await self._release_global_reservation_safe(reservation_id, owner_token, "sorani_gate_failed")
+                await self._release_global_reservation_safe(
+                    reservation_id,
+                    owner_token,
+                    "foreign_word_leak" if final_fk_leak else "sorani_gate_failed",
+                )
                 article._global_lifecycle_handled = True
             await self._db.update_article_status(
                 article_id,
-                ArticleStatus.RETRY_PENDING,
+                ArticleStatus.SKIPPED if final_fk_leak else ArticleStatus.RETRY_PENDING,
                 error_message=(
-                    f"SKIPPED [Untranslated Non-Sorani Output]: {final_sorani_reason}"
-                    if not final_sorani_ok
-                    else "Aborted publish: failed final neutrality, Sorani, or headline quality shield"
+                    f"SKIPPED [Foreign Word Leak]: {','.join(final_fk_tokens[:6])}"
+                    if final_fk_leak
+                    else (
+                        f"SKIPPED [Untranslated Non-Sorani Output]: {final_sorani_reason}"
+                        if not final_sorani_ok
+                        else "Aborted publish: failed final neutrality, Sorani, or headline quality shield"
+                    )
                 ),
                 translated_title="",
                 translated_summary="",

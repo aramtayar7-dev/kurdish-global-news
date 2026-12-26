@@ -34,6 +34,7 @@ from processing.openrouter_client import OpenRouterClient
 from processing.sorani_glossary import SoraniGlossary
 from processing.sorani_linter import (
     check_final_neutrality_guard,
+    check_foreign_token_leak,
     detect_untranslated_persian_arabic,
     has_dangling_headline_preposition,
     lint_sorani_article,
@@ -1123,6 +1124,176 @@ class TestWesternAsciiNumeralNormalization:
             assert "0-9" in prompt
             assert "۰-۹" in prompt
             assert "٠-٩" in prompt
+
+
+class TestSoraniPurityAndEditorialRelevanceTightening:
+    """Tests for expanded Persian/Arabic military term replacement, foreign token leak gate, and filler/TV feature rejection."""
+
+    @pytest.mark.parametrize(
+        "raw,expected",
+        [
+            (
+                "بە فەرمانی نیروی قدس سپاه و ئەندامی لشکر زینبیون",
+                "بە فەرمانی فەیلەقی قودسی سوپای پاسداران و ئەندامی لیوای زەینەبییون",
+            ),
+            ("فەرماندەی نیروی قدس ڕایگەیاند", "فەرماندەی فەیلەقی قودس ڕایگەیاند"),
+            ("هێرشی سپاه پاسداران و سپاه بەردەوامە", "هێرشی سوپای پاسداران و سوپای پاسداران بەردەوامە"),
+            ("ئەندامانی لشکر لە سنوور جێگیر کران", "ئەندامانی لیوا لە سنوور جێگیر کران"),
+            ("ارتش لەسەر سنوور کەوتە ئامادەباشییەوە", "سوپا لەسەر سنوور کەوتە ئامادەباشییەوە"),
+            ("پهپاد و موشک ئاراستەی بنکەکە کران", "درۆن و مووشەک ئاراستەی بنکەکە کران"),
+            ("پالایشگاه و ناوگان کرانە ئامانج", "پاڵاوگە و کەشتیگەل کرانە ئامانج"),
+            ("نیروهای ئەمنی و مقامات کۆبوونەوە", "هێزەکانی ئەمنی و بەرپرسان کۆبوونەوە"),
+            ("سەپاندنی تحریم نوێ دژی وڵاتەکە", "سەپاندنی سزا نوێ دژی وڵاتەکە"),
+            ("لە اطلاعیه و بیانیه فەرمیدا هاتووە", "لە ڕاگەیەندراو و ڕاگەیەندراو فەرمیدا هاتووە"),
+            ("وزارت خارجه و وزارة الخارجية ڕایانگەیاند", "وەزارەتی دەرەوە و وەزارەتی دەرەوە ڕایانگەیاند"),
+            ("وزارت دفاع و وزارة الدفاع ڕایانگەیاند", "وەزارەتی بەرگری و وەزارەتی بەرگری ڕایانگەیاند"),
+            ("کۆبوونەوەی مجلس الأمن ئەنجامدرا", "کۆبوونەوەی ئەنجوومەنی ئاسایش ئەنجامدرا"),
+        ],
+    )
+    def test_military_political_persian_arabic_terms_replaced_cleanly(self, raw: str, expected: str):
+        cleaned, _ = lint_sorani_text(raw)
+        assert cleaned == expected
+        res = lint_sorani_article(raw, raw)
+        assert res.title == expected
+        assert res.has_foreign_token_leak is False
+
+        glossary = SoraniGlossary()
+        assert glossary.enforce(raw) == expected
+
+    @pytest.mark.parametrize(
+        "dirty_text,expected_token",
+        [
+            ("سەرچاوەی خبرگزاری ڕایگەیاند هێرشەکە کرا", "خبرگزاری"),
+            ("بەپێی گزارش سەرچاوەکان شەڕ دەستیپێکرد", "گزارش"),
+            ("ئۆپەراسیۆنەکە ئەمڕۆ انجام می‌شود لە ناوچەکە", "می‌شود"),
+            ("ئەوان لە ناوچەکە هستند و دۆخەکە ئاڵۆزە", "هستند"),
+            ("ئەم ڕاپۆرتە فەرمی است بۆ بڵاوکردنەوە", "است"),
+            ("قوات لە سنوورەکاندا بڵاوکرانەوە", "قوات"),
+            ("الجيش لە ناوچەکەدا هێرشی کرد", "الجیش"),
+            ("مراسل لە بەغدا زانیارییەکانی پشتڕاست کردەوە", "مراسل"),
+            ("عاجل: هێرشێکی ئاسمانی کرا", "عاجل"),
+            ("بەرپرسان أعلن بڕیاری نوێیان دا", "أعلن"),
+            ("ئەمڕۆ تصريحات نوێ بڵاوکرایەوە", "تصریحات"),
+            ("هێرش کرایە سەر مؤسسات دەوڵەت", "مؤسسات"),
+            ("ئامانجەکە تاسیسات ئەتۆمی بوو", "تاسیسات"),
+            ("هێرشی نیروی سپاه و لشکر پهپاد موشک ارتش", "نیروی"),
+        ],
+    )
+    def test_check_foreign_token_leak_catches_unmistakable_raw_tokens(self, dirty_text: str, expected_token: str):
+        leaked, tokens = check_foreign_token_leak(dirty_text)
+        assert leaked is True
+        assert tokens
+        assert any(expected_token.replace("ي", "ی") in t.replace("ي", "ی") for t in tokens)
+
+    def test_check_foreign_token_leak_does_not_false_flag_valid_sorani(self):
+        valid_sorani = (
+            "وەزارەتی بەرگریی عێراق بە شێوەیەکی ڕاست و دروست پاراستنی ئاسایشی ناوچەکەی ڕاگەیاند، "
+            "دوای ئەوەی مووشەک و درۆنەکان لەلایەن سوپای پاسداران و لیوای زەینەبییون ئاراستە کران."
+        )
+        leaked, tokens = check_foreign_token_leak(valid_sorani, valid_sorani)
+        assert leaked is False
+        assert tokens == []
+
+    @pytest.mark.asyncio
+    async def test_pipeline_pre_publish_gate_blocks_remaining_foreign_word_leak(self, tmp_path, caplog):
+        db = Database(db_path=str(tmp_path / "foreign_leak_block.db"))
+        await db.connect()
+        try:
+            publisher = TelegramPublisher()
+            mock_bot = MagicMock()
+            mock_bot.send_message = AsyncMock()
+            mock_bot.send_photo = AsyncMock()
+            publisher._bot = mock_bot
+
+            pipeline = ArticlePipeline(
+                db=db,
+                publisher=publisher,
+                health=HealthMonitor(),
+                metrics=Metrics(),
+            )
+            art = _make_article(
+                title="IRGC missile alert reported",
+                summary="State media reported missile developments.",
+                translated_title="بەپێی خبرگزاری ڕاپۆرتی نوێ لەبارەی مووشەکەکان بڵاوکرایەوە",
+                translated_summary="لە هێرشەکەدا ژمارەیەک مووشەک ئاراستە کران و زانیاری زیاتر نییە.",
+                source_name="Reuters",
+                url="https://reuters.com/world/middle-east/test-leak-99",
+            )
+            art.id = await db.insert_article(art)
+
+            with patch.object(publisher, "publish_article", new_callable=AsyncMock) as mock_pub:
+                with caplog.at_level("WARNING"):
+                    ok = await pipeline._publish_immediately(art)
+
+            assert ok is False
+            mock_pub.assert_not_called()
+            mock_bot.send_message.assert_not_called()
+            mock_bot.send_photo.assert_not_called()
+            assert "SKIPPED [Foreign Word Leak]" in caplog.text
+        finally:
+            await db.close()
+
+    @pytest.mark.parametrize(
+        "filler_title,filler_summary",
+        [
+            ("تحلیلگر نظامی درباره تنش‌های منطقه صحبت کرد", "دیدگاه کارشناس مسائل استراتژیک در برنامه شبانه."),
+            ("کارشناس سیاسی: آینده مذاکرات مبهم است", "بررسی ابعاد سیاسی موضوع در استودیو."),
+            ("گفتگو با یک دیپلمات سابق درباره تحولات", "مشروح مصاحبه اختصاصی با این چهره سیاسی."),
+            ("مستند ویژه درباره تاریخ جنگ در خاورمیانه", "پخش مستند تحلیلی امشب."),
+            ("ویژه‌برنامه تحلیلی پیرامون رویدادهای اخیر", "بررسی کارشناسی تحولات منطقه‌ای."),
+            ("شیکەرەوە سیاسییەکان باسی دۆخی ناوچەکە دەکەن", "بۆچوونی چەندین شیکەرەوە لەسەر ڕووداوەکان."),
+            ("چاوپێکەوتنێکی تایبەت لەگەڵ پەرلەمانتارێکی پێشوو", "لەم چاوپێکەوتنەدا تیشک دەخرێتە سەر دۆخەکە."),
+            (
+                "Investigative report: Inside an alleged plot in India",
+                "An archival feature examining claims about a years-old alleged plot in New Delhi.",
+            ),
+            (
+                "Officials reaffirmed commitment and stressed the importance of regional stability",
+                "In a routine meeting, ministers emphasized the need for continued dialogue.",
+            ),
+            (
+                "پێشبینیی کەشوهەوا بۆ سبەینێ لە پارێزگاکان",
+                "پلەکانی گەرما دادەبەزن و ئەگەری بارانبارین هەیە.",
+            ),
+            (
+                "گزارش وضعیت جوی و هواشناسی امروز",
+                "تصادف رانندگی در جاده فرعی و ترافیک محلی.",
+            ),
+        ],
+    )
+    def test_editorial_filter_rejects_analyst_features_plots_boilerplate_and_local_filler(
+        self, filler_title: str, filler_summary: str
+    ):
+        art = _make_article(
+            title=filler_title,
+            summary=filler_summary,
+            source_name="Al Jazeera",
+            url="https://t.me/AjaNews/8844",
+        )
+        assert check_blocked_topic(art) is not None
+        ok, _ = is_strictly_military_or_political(art)
+        assert ok is False
+
+    def test_fresh_concrete_high_impact_events_still_pass_editorial_filter(self):
+        strike_art = _make_article(
+            title="BREAKING: Airstrike hits military depot near Erbil killing 3 fighters",
+            summary="Security forces deployed around the site after missile strikes struck the compound.",
+            source_name="Reuters",
+            url="https://reuters.com/world/middle-east/erbil-strike-live",
+        )
+        assert check_blocked_topic(strike_art) is None
+        ok, _ = is_strictly_military_or_political(strike_art)
+        assert ok is True
+
+    def test_relevance_prompts_reject_tv_analyst_and_feature_filler(self):
+        from core.importance_ranker import GLOBAL_RELEVANCE_SYSTEM_PROMPT
+
+        for prompt in (GLOBAL_RELEVANCE_SYSTEM_PROMPT, GEMINI_SINGLE_PASS_EVAL_AND_TRANSLATE_PROMPT):
+            for kw in ("تحلیلگر", "کارشناس", "گفتگو با", "مستند", "ویژه‌برنامه", "شیکەرەوە", "چاوپێکەوتن"):
+                assert kw in prompt
+            assert "India" in prompt or "india" in prompt.lower()
+            assert "1 to 5" in prompt or "1-5" in prompt
+
 
 
 

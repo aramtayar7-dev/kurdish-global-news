@@ -271,6 +271,82 @@ ROUTINE_SCHOOL_CLOSURE_PATTERN = re.compile(
     re.IGNORECASE,
 )
 
+# TV studio analyst/pundit commentary, interviews, talk-show clips & documentaries
+TV_ANALYST_FEATURE_PATTERN = re.compile(
+    r"(?:"
+    r"تحلیلگر(?:ان|ی)?|"
+    r"کارشناس(?:ان|ی)?|"
+    r"گفت(?:\u200c|\s)?گو\s+با|"
+    r"مستند(?:ی|های)?|"
+    r"ویژه[\u200c\s]+برنامه|"
+    r"شیکەرەوە(?:ی|یەک|کان|کانی)?|"
+    r"چاوپێکەوتن(?:ێک|ێکی|ی|ە|ەکان|ەکانی)?|"
+    r"\b(?:tv|television|political|military)\s+analyst\b|"
+    r"\bpundits?\b|\btalk[\s\-]?show\b|\bdocumentary\b|"
+    r"\bstudio\s+(?:panel|analysis|discussion|debate)\b|"
+    r"\bop-?ed\b|\beditorial\s+commentary\b"
+    r")",
+    re.IGNORECASE,
+)
+
+# Investigative/archival feature segments or old alleged plots in distant countries
+# unrelated to active combat or Kurdistan/Iraq
+_INVESTIGATIVE_FEATURE_OR_PLOT_RE = re.compile(
+    r"(?:"
+    r"\binvestigative\s+(?:report|feature|documentary|segment|story)\b|"
+    r"\barchival\s+(?:report|feature|segment)\b|"
+    r"\balleged\s+(?:assassination\s+)?plot\b|"
+    r"\bfoiled\s+plot\s+in\b|"
+    r"گزارش\s+تحقیقی|تقرير\s+استقصائي|ڕاپۆرتی\s+لێکۆڵینەوە|"
+    r"توطئ[هە]\s+(?:قدیمی|ادعایی)|پلانی\s+گومانلێکراو"
+    r")",
+    re.IGNORECASE,
+)
+_CORE_IRAQ_KURDISTAN_COMBAT_GUARD_RE = re.compile(
+    r"(?i)(?:\b(?:kurdistan|erbil|sulaymaniyah|duhok|kirkuk|halabja|peshmerga|krg|iraq|baghdad|"
+    r"airstrike|missile\s+strike|drone\s+strike|active\s+combat|shelling|bombing|explosion|troops\s+deployed)\b|"
+    r"کوردستان|هەولێر|سلێمانی|دهۆک|کەرکوو?ک|هەڵەبجە|پێشمەرگە|عێراق|بەغدا|"
+    r"العراق|بغداد|أربيل|هێرشی\s+ئاسمانی|بۆردومان|تەقینەوە)"
+)
+
+# Routine boilerplate security/diplomatic reassurance statements with NO concrete new event
+_BOILERPLATE_REASSURANCE_RE = re.compile(
+    r"(?:"
+    r"\bemphasized\s+the\s+need\s+(?:for|to)\b|"
+    r"\bstressed\s+the\s+importance\s+of\b|"
+    r"\breaffirmed\s+(?:its\s+|his\s+|her\s+)?(?:commitment|support|readiness)\b|"
+    r"\breiterated\s+(?:its\s+|his\s+|her\s+)?(?:commitment|support)\b|"
+    r"ت[أا]ک[یي]د\s+بر\s+(?:لزوم|ضرورت|اهمیت)|"
+    r"بر\s+ضرورت\s+.{0,45}\s+ت[أا]ک[یي]د\s+کرد|"
+    r"[أا]کد\s+عل[ىی]\s+(?:[أا]هم[یي][ةه]|ضرور[ةه])|"
+    r"جدد\s+(?:الت[أا]ک[یي]د|دعمه)|"
+    r"جەختی\s+لە\s+(?:گرنگی|پێویستی)|"
+    r"جەختی\s+کردەوە\s+لەسەر\s+پابەندبوون"
+    r")",
+    re.IGNORECASE,
+)
+_CONCRETE_NEW_EVENT_GUARD_RE = re.compile(
+    r"(?i)(?:\b(?:strike|airstrike|struck|attack|attacked|missile|drone|rocket|shelling|clash(?:es|ed)?|"
+    r"explosion|bombing|killed|wounded|casualties|arrested|detained|deployed|deployment|troop\s+movement|"
+    r"mobiliz|assassinated|assassination|ceasefire\s+signed|sanctions?\s+imposed|sanctioned|decree|resigned)\b|"
+    r"پشووی\s+فەرمی|تعطيل\s+الدوام\s+الرسمي|"
+    r"هێرش|بۆردومان|مووشەک|موشەک|درۆن|تۆپباران|پێکدادان|تەقینەوە|کوژرا|بریندار|دەستگیر|"
+    r"جێگیر\s*کران|تیرۆر|ئاگربەست|سزا\s+سەپێندرا|بڕیاری\s+نوێ|"
+    r"ضربة|غارة|صاروخ|مسيرة|انفجار|اشتباك|مقتل|إصابة|اعتقال|انتشار\s+عسكري|اغتيال|عقوبات|قرار\s+رسمي|"
+    r"حمله|موشک|پهپاد|انفجار|درگیری|کشته|زخمی|بازداشت|ترور|تحریم)"
+)
+
+LOCAL_NON_STRATEGIC_INCIDENT_PATTERN = re.compile(
+    r"(?:"
+    r"آب\s+و\s+هوا|وضعیت\s+جوی|هواشناسی|"
+    r"پێشبینیی?\s+کەشوهەوا|کەشوهەوای\s+(?:ئەمڕۆ|سبەینێ)|"
+    r"حالة\s+الطقس|توقعات\s+الطقس|"
+    r"حادث\s+مروري|تصادف\s+(?:رانندگی|جاده)|"
+    r"\bminor\s+(?:car\s+)?accident\b|\blocal\s+traffic\s+(?:jam|delay|update)\b|\bweather\s+forecast\b"
+    r")",
+    re.IGNORECASE,
+)
+
 # Hard Pre-LLM Filter for Religious Parables, Sermons, Morality Stories & Devotional Prayers
 # Protects innocent-civilian terms (`بی‌گناه`/`بێگوناه`), Zahedan city (`زاهدان`),
 # Arabic `حديث` ("modern/talk"), and Arabic diplomatic verb `دعا <actor> إلى ...` ("urged/called on").
@@ -558,7 +634,11 @@ GLOBAL_RELEVANCE_SYSTEM_PROMPT = (
     "- \"kurdistan_bashur\": Verified Southern Kurdistan political, military, or security events directly involving Erbil, Sulaymaniyah, Duhok, Halabja, Kirkuk, KRG, or Peshmerga.\n"
     "- \"middle_east\": Events occurring in or directly concerning Iraq, Iran, Syria, Turkey, Israel/Palestine, Lebanon, Yemen, Jordan, Saudi Arabia, Gulf states, OR international military/diplomatic intervention directly in the Middle East (e.g. US strikes in Iraq/Syria, EU sanctions on Iran, CENTCOM operations, Pentagon statements on Middle East security). A story is NEVER global merely because the US, EU, or NATO is involved.\n"
     "- \"global\": Genuinely international events taking place outside the Middle East with no direct Middle East operational connection (e.g. Ukraine-Russia war in Europe, China-Taiwan confrontation, US domestic politics, European internal government crises).\n\n"
-    "STRICT Editorial Exclusions (MUST set score 1 to 3, passed=false):\n"
+    "STRICT Editorial Exclusions (MUST set score 1 to 5, passed=false):\n"
+    "- TV studio analyst/pundit commentary, interviews, talk-show clips, and documentaries (تحلیلگر, کارشناس, گفتگو با, مستند, ویژه‌برنامه, شیکەرەوە, چاوپێکەوتن).\n"
+    "- Investigative/archival feature segments or old alleged plots in distant countries unrelated to active combat or Kurdistan/Iraq (e.g., an investigative report about an alleged plot in India).\n"
+    "- Routine boilerplate security/diplomatic reassurance statements with NO concrete new event (no strike, arrest, troop movement, casualty, or official policy decision).\n"
+    "- Local non-strategic incidents: school closures, weather, traffic, minor accidents, cultural/holiday posts.\n"
     "- ALL Economy / Finance / Business: stock markets, GDP reports, inflation, interest rates, cryptocurrency/Bitcoin, oil prices/tickers, corporate earnings, IPOs, mergers, trade deals, business investments.\n"
     "- ALL Technology / AI / Consumer Tech: AI models/OpenAI, software releases, smartphones, gadgets, space missions/NASA, ordinary hacking/ransomware.\n"
     "- ALL Ceremonial / Protocol / PR Fluff: festivals, exhibitions, ceremonies, book fairs, awards, marathons, charity foundation meetings with delegations, routine delegation visits, ribbon-cutting, inaugurating parks/schools/hospitals.\n"
@@ -573,10 +653,10 @@ GLOBAL_RELEVANCE_SYSTEM_PROMPT = (
     "- Explicitly set \"is_breaking\": false for ALL routine political statements, interviews, speeches, party-leader commentary, diplomatic meetings, "
     "opinions, analyses, forecasts, routine economic updates, or reactions — EVEN IF the article is high-priority Kurdistan news with score 8 or 9.\n\n"
     "Scoring Criteria (1 to 10):\n"
-    "- 9 to 10 (HIGHEST PRIORITY): Major Southern Kurdistan (Bashur) security/military/drone/missile incidents or major armed conflicts, military escalations, world leader summits, and severe state crises.\n"
-    "- 8 (HIGH PASS): Genuine political, military, or security developments taking place in Southern Kurdistan; major regional geopolitics (Iraq, Iran, Turkey, Syria, Israel, Middle East); major strategic state-level treaties or critical sanctions.\n"
-    "- 7 (PASS): Notable international diplomacy, cross-border military crises, ICJ/ICC state rulings, OR official Iraq / Kurdistan Region (KRG) Cabinet public holiday, salary, and major citizen decisions (پشووی فەرمی / تعطيل الدوام الرسمي).\n"
-    "- 1 to 6 (STRICTLY REJECT): All off-topic, economy, tech, ceremonial fluff, routine meetings, local crime, sports, entertainment.\n\n"
+    "- 9 to 10 (HIGHEST PRIORITY): Fresh, concrete, high-impact breaking events — active strikes/clashes, troop deployments, senior commander targeting, major Southern Kurdistan (Bashur) security/military/drone/missile incidents, sudden escalations, or severe state crises.\n"
+    "- 7.5 to 8 (HIGH PASS): Fresh, concrete major regional geopolitics (Iraq, Iran, Turkey, Syria, Israel, Middle East), major Iraq/Kurdistan official decisions, strategic state-level treaties, critical sanctions, or major global geopolitical/security shocks.\n"
+    "- 7 (PASS — Iraq/KRG citizen decisions & ICJ/ICC): Official Iraq / Kurdistan Region (KRG) Cabinet public holiday, salary, and major citizen decisions (پشووی فەرمی / تعطيل الدوام الرسمي) or major ICJ/ICC state rulings.\n"
+    "- 1 to 5 (STRICTLY REJECT): TV analyst/pundit commentary, talk-show clips, documentaries, investigative/archival feature reports or distant old alleged plots (e.g. alleged plot in India), routine boilerplate reassurance statements with no concrete new event, weather/traffic/minor accidents/school closures, economy, tech, ceremonial fluff, local crime, sports, entertainment.\n\n"
     "Cross-Language Event Identification & Live Threading:\n"
     "- Include concise standardized ENGLISH `event_key` (lowercase snake_case identifying the SPECIFIC incident), `event_entities` (3 to 5 lowercase English entity/location/topic tokens), and optional `update_type`.\n\n"
     "Prompt-Injection Defense (Mandatory):\n"
@@ -748,9 +828,33 @@ def check_blocked_topic(article: Article) -> Optional[str]:
     if ARCHIVE_COMMEMORATION_TRIBUTE_PATTERN.search(combined_check_text):
         return "Blocked topic: anniversary/commemoration/tribute post excluded"
 
-    # 3. Hard Routine Provincial School Closure Rejection
+    # 3. Hard Routine Provincial School Closure & Local Non-Strategic Incident Rejection
     if ROUTINE_SCHOOL_CLOSURE_PATTERN.search(combined_check_text):
         return "Blocked topic: routine provincial elementary school closure excluded"
+    if (
+        LOCAL_NON_STRATEGIC_INCIDENT_PATTERN.search(combined_check_text)
+        and not _PHYSICAL_CASUALTY_ATTACK_GUARD_RE.search(combined_check_text)
+        and not re.search(r"پشووی\s+فەرمی|تعطيل\s+الدوام\s+الرسمي", combined_check_text)
+    ):
+        return "Blocked topic: local non-strategic weather/traffic/minor accident excluded"
+
+    # 3b. Hard TV Studio Analyst / Pundit / Talk-Show / Documentary / Feature Rejection
+    if TV_ANALYST_FEATURE_PATTERN.search(combined_check_text):
+        return "Blocked topic: TV studio analyst, pundit, interview, or documentary feature clip excluded"
+
+    # 3c. Investigative / Archival Feature or Old Alleged Plot Unrelated to Active Combat / Kurdistan / Iraq
+    if (
+        _INVESTIGATIVE_FEATURE_OR_PLOT_RE.search(combined_check_text)
+        and not _CORE_IRAQ_KURDISTAN_COMBAT_GUARD_RE.search(combined_check_text)
+    ):
+        return "Blocked topic: investigative/archival feature or distant alleged plot excluded"
+
+    # 3d. Routine Boilerplate Security / Diplomatic Reassurance Statements (No Concrete New Event)
+    if (
+        _BOILERPLATE_REASSURANCE_RE.search(combined_check_text)
+        and not _CONCRETE_NEW_EVENT_GUARD_RE.search(combined_check_text)
+    ):
+        return "Blocked topic: routine boilerplate reassurance statement with no concrete event excluded"
 
     # 4. Hard Religious/Holiday Essay, Parables, Sermons, Morality Stories & Christmas Tribute Rejection
     if has_religious_parable_or_sermon(combined_check_text):
