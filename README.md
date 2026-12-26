@@ -1,17 +1,19 @@
 # Kurdish Global News Bot (ڕۆبۆتی هەواڵی جیهانیی کوردی)
-### Autonomous 24/7 International News Aggregation & Telegram Publishing Platform
+### Autonomous 24/7 Real-Time International News & Telegram Publishing Platform
+
+Live Channel: **[@KurdishGlobalNews](https://t.me/KurdishGlobalNews)**
 
 ---
 
 ## 1. Project Overview & Mission
 
-**Kurdish Global News Bot** is an autonomous, production-grade 24/7 international news monitoring and Telegram publishing platform written in Python. It continuously discovers breaking and developing news worldwide from multiple independent sources, evaluates credibility and importance, filters duplicates and syndicated copies, translates news into natural **Central Kurdish (Sorani)**, and **immediately publishes** eligible stories to a designated Telegram channel.
+**Kurdish Global News Bot** is an autonomous, production-grade 24/7 international and Kurdistan news monitoring and Telegram publishing platform built with Python. It monitors breaking developments in real time across Telegram MTProto channels, international RSS feeds, Kurdistan regional outlets, and official sources, evaluates relevance and credibility, eliminates cross-source duplicates, translates into neutral, broadcast-grade **Central Kurdish (Sorani)** using LLMs, and publishes eligible stories within seconds to Telegram.
 
 ### Key Operating Principles
-* **Discovery Cycle:** Checks news sources every **60 seconds** continuously (24/7).
-* **Immediate Publication:** Stories are evaluated, translated, and published **immediately** upon qualification. There is **no hourly schedule**, **no delayed batch accumulation**, and **no artificial cooldown**.
-* **Central Kurdish (Sorani) Localization:** Professional grammatical accuracy, preserving political/military terminology, personal names, countries, dates, numbers, and original URLs.
-* **Resilient Architecture:** Full crash recovery and transaction safety on SQLite WAL mode; source failures are isolated without stopping the pipeline; automatic Windows recovery.
+- **Real-Time Push Ingestion:** Connects directly via **Telethon MTProto** (`--realtime`) to 30+ monitored news channels for instant push events, delivering breaking stories in **under 20 seconds** end-to-end, while running RSS and regional catch-up asynchronously in the background.
+- **LLM-Only Sorani Translation:** Enforces `llm_only=True` powered by **Gemini** and **OpenRouter** with multi-key rotation, custom Kurdish terminology glossaries, neutral journalistic rewriting, and strict non-Sorani output verification.
+- **Cross-Source Deduplication & Editorial Guards:** Combines exact URL matching, fuzzy title similarity, event fingerprinting, and 72-hour **Supabase (PostgreSQL)** history to block duplicates, archives, partisan epithets, and off-topic posts.
+- **100% Free Serverless 24/7 Architecture:** Runs continuously via **GitHub Actions** (triggered by `cron-job.org` `workflow_dispatch`), **Supabase** for persistent cloud storage, and **Vercel** for the admin webhook—with full local Windows/Linux support.
 
 ---
 
@@ -44,171 +46,90 @@ The platform actively aggregates news across 20 global news domains:
 
 ## 3. Architecture & Data Flow
 
-```
-[ DuckDuckGo News ]   [ RSS/Atom Feeds ]   [ GDELT DOC API ]   [ Official (UN/WHO/NATO) ]
-         │                    │                    │                      │
-         └────────────────────┴──────────┬─────────┴──────────────────────┘
-                                         ▼
-                            [ 60-Second Async Discovery ]
-                                         │
-                                         ▼
-                             [ Metadata & URL Extractor ]
-                                         │
-                                         ▼
-                               [ Security & Quality Validator ]
-                                         │
-                                         ▼
-                           [ Importance & Credibility Ranker ]
-                                         │
-                                         ▼
-                        [ Multi-Layer Deduplication Engine ]
-                           ├── Exact Canonical URL Match
-                           ├── Content SHA256 Hash
-                           ├── RapidFuzz Title Similarity
-                           └── Event Fingerprint Analysis
-                                         │
-                                         ▼
-                         [ Sorani Kurdish Translation Engine ]
-                           ├── Google Translator (deep-translator)
-                           ├── Terminology & Entity Preservation
-                           └── Quality & Ratio Validation
-                                         │
-                                         ▼
-                          [ Telegram Immediate Publisher ]
-                           ├── High-Res Image Validation & Download
-                           ├── Kurdish RTL HTML Formatting
-                           ├── RetryAfter / Rate-Limit Backoff
-                           └── Delivery Confirmation -> SQLite
-```
+```text
+[ Telethon MTProto Push (30+ Channels) ]  [ Kurdistan Regional ]  [ RSS/Atom ]  [ Official Sources ]
+                   │                                │                   │                 │
+                   └────────────────────────────────┴─────────┬─────────┴─────────────────┘
+                                                              ▼
+                                     [ Real-Time Event Queue & Async Catch-Up ]
+                                                              │
+                                                              ▼
+                                    [ Local Pre-Filter & Freshness Validation ]
+                                                              │
+                                                              ▼
+                                      [ Multi-Layer Deduplication (Supabase) ]
+                                        ├── In-Memory 24h & 72h History Cache
+                                        ├── Exact Canonical URL & Content Hash
+                                        ├── RapidFuzz Title Similarity
+                                        └── Cross-Source Event Key Matching
+                                                              │
+                                                              ▼
+                                   [ Single-Pass LLM Evaluation & Translation ]
+                                        ├── Gemini API (Multi-Key Rotation)
+                                        ├── OpenRouter Free Models Fallback
+                                        ├── Sorani Glossary & Neutrality Guard
+                                        └── Strict Sorani Output Verification
+                                                              │
+                                                              ▼
+                                     [ Branded Media & Telegram Publisher ]
+                                        ├── Circular KGN Logo & News Card Overlay
+                                        ├── Lazy Video / Album Fetch & FFmpeg Compression
+                                        ├── Clean Kurdish RTL HTML Formatting
+                                        └── Delivery Confirmation -> Supabase
+                                        4. Tech Stack & Requirements
+Language: Python 3.11+
 
----
+Ingestion: Telethon (MTProto real-time push), aiohttp, feedparser, BeautifulSoup4
 
-## 4. System Requirements
+AI & NLP: Google Gemini API & OpenRouter (llm_only=True), rapidfuzz
 
-* **Operating System:** Windows 10 (64-bit) or Windows 11 (64-bit) / Windows Server 2019+
-* **Python Version:** Python 3.10, 3.11, or 3.12 (Tested with 3.12.10)
-* **Network:** Stable internet connection with HTTPS access to Telegram API and news feeds.
-* **Storage:** 500 MB free disk space for SQLite database, WAL logs, and automatic backups.
+Media: Pillow, arabic-reshaper, python-bidi, imageio-ffmpeg
 
----
+Storage: Supabase (PostgreSQL / PostgREST) primary cloud backend + SQLite WAL local fallback
 
-## 5. Step-by-Step Windows Installation & Deployment
+Deployment: GitHub Actions (.github/workflows/news_bot.yml), cron-job.org (workflow_dispatch), and Vercel (admin webhook)
 
-### Step 1: Open PowerShell as Administrator
-Open PowerShell or Windows Terminal in your project directory:
-```powershell
-Set-Location -Path "d:\guevara hawal\kurdish_global_news_bot"
-```
-
-### Step 2: Create and Activate Virtual Environment
-```powershell
-python -m venv venv
-.\venv\Scripts\Activate.ps1
-```
-*(If PowerShell restricts script execution, run: `Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass`)*
-
-### Step 3: Install Required Dependencies
-```powershell
-pip install --upgrade pip
+5. Quick Start (Local Development)
+Step 1: Clone the Repository
+Bash
+git clone [https://github.com/saladinn-dev/kurdish-global-news.git](https://github.com/saladinn-dev/kurdish-global-news.git)
+cd kurdish-global-news/kurdish_global_news_bot
+Step 2: Create Virtual Environment & Install Dependencies
+PowerShell
+python -m venv .venv
+.\.venv\Scripts\Activate.ps1
 pip install -r requirements.txt
-pip install pytest pytest-asyncio
-```
+Step 3: Configure Environment Variables
+Copy .env.example to .env and fill in your credentials:
 
-### Step 4: Configure Environment Variables
-Copy `.env.example` to `.env`:
-```powershell
-Copy-Item .env.example .env
-```
-Open `.env` in Notepad:
-```powershell
-notepad .env
-```
-Enter your Telegram credentials:
-```env
-TELEGRAM_BOT_TOKEN=1234567890:ABCDefGhIJKlmNoPQRsTUVwxyZ_1234567
-TELEGRAM_CHANNEL_ID=@YourKurdishNewsChannel
-NEWS_CHECK_INTERVAL_SECONDS=60
-AUTO_PUBLISH=True
-MIN_IMPORTANCE_SCORE=0.4
-ENABLE_IMAGES=True
-```
+Code snippet
+TELEGRAM_BOT_TOKEN=your_bot_token
+TELEGRAM_CHANNEL_ID=@KurdishGlobalNews
+GEMINI_API_KEY=key1,key2,key3,key4
+OPENROUTER_API_KEY=your_openrouter_key
+SUPABASE_URL=[https://your-project.supabase.co](https://your-project.supabase.co)
+SUPABASE_KEY=your_supabase_key
+TELETHON_API_ID=your_api_id
+TELETHON_API_HASH=your_api_hash
+TELETHON_SESSION=your_string_session
+Step 4: Run Tests & Launch
+PowerShell
+python -m pytest -q
+python main.py --realtime --duration 280
+6. Cloud 24/7 Deployment (GitHub Actions + Supabase + Vercel)
+GitHub Secrets: Add TELEGRAM_BOT_TOKEN, TELEGRAM_CHANNEL_ID, GEMINI_API_KEY (supports comma-separated multi-key rotation), OPENROUTER_API_KEY, SUPABASE_URL, SUPABASE_KEY, TELETHON_API_ID, TELETHON_API_HASH, and TELETHON_SESSION under Settings → Secrets and variables → Actions.
 
-### Step 5: Telegram Channel Setup
-1. Create a public or private Telegram Channel.
-2. Open Telegram and search for `@BotFather`. Create a new bot with `/newbot` and copy the API Token.
-3. Add your bot as an **Administrator** to your channel with **Post Messages** permission.
-4. Verify your channel username (e.g., `@YourChannel`) or numeric chat ID (e.g., `-1001234567890`).
+Real-Time Scheduling: Configure a free cron-job.org POST trigger every 5 minutes to:
 
-### Step 6: Verify and Run Automated Tests
-Execute the full test suite (68 tests) to verify system integrity:
-```powershell
-python -m pytest tests -v
-```
+Plaintext
+[https://api.github.com/repos/saladinn-dev/kurdish-global-news/actions/workflows/news_bot.yml/dispatches](https://api.github.com/repos/saladinn-dev/kurdish-global-news/actions/workflows/news_bot.yml/dispatches)
+with {"ref":"main"} so each 280-second bounded real-time window hands off seamlessly to the next.
 
-### Step 7: Launch the Application
-```powershell
-python main.py
-```
+Weekly Analytics: .github/workflows/weekly_report.yml automatically generates and sends channel performance summaries.
 
----
+7. Quality Assurance & Editorial Standards
+Automated Test Suite: Comprehensive pytest suite covering real-time ingestion, deduplication, neutrality rules, Sorani terminology, media overlays, and quota/fallback resilience.
 
-## 6. Continuous 24/7 Windows Service Setup
+Neutral Broadcast Journalism: Strips partisan labels and source watermarks, enforces consistent Kurdistan/regional naming, and blocks raw untranslated or unverified content before publication.
 
-To keep the bot running permanently 24/7 without terminal windows and ensure automatic startup on Windows boot:
-
-### Option A: Windows Task Scheduler (Recommended Native Method)
-1. Open PowerShell as Administrator.
-2. Register a task to start the bot at system startup and restart on failure:
-```powershell
-$action = New-ScheduledTaskAction -Execute "d:\guevara hawal\kurdish_global_news_bot\venv\Scripts\python.exe" -Argument "main.py" -WorkingDirectory "d:\guevara hawal\kurdish_global_news_bot"
-$trigger = New-ScheduledTaskTrigger -AtStartup
-$settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -RestartCount 5 -RestartInterval (New-TimeSpan -Minutes 1) -ExecutionTimeLimit (New-TimeSpan -Days 365)
-Register-ScheduledTask -TaskName "KurdishGlobalNewsBot" -Action $action -Trigger $trigger -Settings $settings -User "SYSTEM"
-```
-
-### Option B: Keep PC Awake & Network Persistent
-If running on a local desktop or laptop:
-1. **Prevent Sleep Mode:**
-   - Go to Windows Settings > **Power & battery** > **Screen and sleep**.
-   - Set **"When plugged in, put my device to sleep after"** to **Never**.
-2. **Prevent Network Adapter Power Off:**
-   - Open Device Manager (`devmgmt.msc`).
-   - Expand **Network adapters** > right-click your active adapter > **Properties** > **Power Management**.
-   - Uncheck **"Allow the computer to turn off this device to save power"**.
-3. *Note:* A local computer must remain powered on with electrical power to execute jobs; it cannot run while physically turned off.
-
----
-
-## 7. Database, Logging & Backup Strategy
-
-* **Database Engine:** SQLite 3 in **WAL (Write-Ahead Logging)** mode with `aiosqlite`.
-  - Fast concurrent reads while writing.
-  - Automatic checkpointing and transactions.
-  - Zero loss of publication history after restart.
-* **Automatic Backups:** Scheduled automated backups into `backups/news_bot_backup_YYYYMMDD_HHMMSS.db`.
-* **Logging:**
-  - `logs/newsbot.log`: General operational logs with 10 MB rotation (5 files).
-  - `logs/errors.log`: Error isolation log with 5 MB rotation.
-  - In-database audit trail in `system_logs` table.
-
----
-
-## 8. Verification & Acceptance Criteria Audit
-
-| Criteria | Description | Status | Verification Method |
-|---|---|---|---|
-| **TEST 1** | Discovery cycle executes every 60 seconds | **PASS** | `test_scheduler.py::test_default_interval` |
-| **TEST 2** | Breaking articles published immediately without waiting | **PASS** | `test_acceptance.py::test_acceptance_criteria_2` |
-| **TEST 3** | Normal eligible articles published immediately | **PASS** | `test_acceptance.py::test_acceptance_criteria_3` |
-| **TEST 4** | No hourly scheduler or delayed batching exists | **PASS** | `test_publishing.py::test_no_hourly_scheduler_exists` |
-| **TEST 5** | Multiple articles processed independently | **PASS** | `test_duplicates.py::test_different_stories_not_duplicate` |
-| **TEST 6** | Cross-source duplicate stories prevented | **PASS** | `test_duplicates.py::test_exact_url_duplicate`, `test_fuzzy_title_duplicate` |
-| **TEST 7** | Genuinely new developments published as updates | **PASS** | `test_duplicates.py::test_meaningful_update_allowed` |
-| **TEST 8** | Source failures isolated without stopping engine | **PASS** | `test_sources.py::test_source_failure_isolation` |
-| **TEST 9** | Database survives restarts without data loss | **PASS** | `test_database.py::test_database_survives_restart` |
-| **TEST 10** | Interrupted jobs recovered automatically | **PASS** | `test_database.py::test_interrupted_articles_recovery` |
-| **TEST 11** | Natural, professional Sorani Kurdish output | **PASS** | `test_translation.py::test_translate_title` |
-| **TEST 12** | Telegram posts include source and original link | **PASS** | `test_publishing.py::test_format_telegram_message` |
-| **TEST 13** | Image failure falls back gracefully to text | **PASS** | `test_publishing.py::test_text_only_when_no_image` |
-| **TEST 14** | Telegram RetryAfter rate limits handled | **PASS** | `test_acceptance.py::test_acceptance_criteria_14` |
-| **TEST 15** | System survives long run without leaks/dups | **PASS** | `test_acceptance.py::test_acceptance_criteria_15` |
+Clean Media Policy: Uses verified real photos, videos, and albums from primary sources—falling back cleanly to text-only posts when no authentic media is attached.
