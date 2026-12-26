@@ -51,6 +51,10 @@ from processing.image_processor import (
     download_telethon_image_bytes,
     stamp_kgn_logo_on_photo_async,
 )
+from processing.media_dedup import (
+    check_duplicate_media,
+    record_published_media,
+)
 from processing.sorani_linter import lint_sorani_article
 from processing.translator import check_valid_sorani_output, is_valid_kurdish_sorani, trim_at_sentence_boundary
 from processing.video_processor import (
@@ -298,6 +302,13 @@ class TelegramPublisher:
             if message_id is not None:
                 article._telegram_outcome = "published"  # type: ignore[attr-defined]
                 return message_id
+            if getattr(article, "_duplicate_media_reason", None):
+                logger.info(
+                    "SKIPPED [Duplicate Video/Image Media] Aborting album fallback for '%s' (%s).",
+                    (article.original_title or "")[:60],
+                    getattr(article, "_duplicate_media_reason", ""),
+                )
+                return None
             if getattr(article, "_telegram_outcome", "") == "ambiguous":
                 logger.warning(
                     "Album publish outcome AMBIGUOUS for '%s'; aborting fallback to prevent duplicate Global post.",
@@ -323,6 +334,13 @@ class TelegramPublisher:
             if message_id is not None:
                 article._telegram_outcome = "published"  # type: ignore[attr-defined]
                 return message_id
+            if getattr(article, "_duplicate_media_reason", None):
+                logger.info(
+                    "SKIPPED [Duplicate Video/Image Media] Aborting video fallback for '%s' (%s).",
+                    (article.original_title or "")[:60],
+                    getattr(article, "_duplicate_media_reason", ""),
+                )
+                return None
             if getattr(article, "_telegram_outcome", "") == "ambiguous":
                 logger.warning(
                     "Video publish outcome AMBIGUOUS for '%s'; aborting card fallback to prevent duplicate Global post.",
@@ -358,6 +376,13 @@ class TelegramPublisher:
             if message_id is not None:
                 article._telegram_outcome = "published"  # type: ignore[attr-defined]
                 return message_id
+            if getattr(article, "_duplicate_media_reason", None):
+                logger.info(
+                    "SKIPPED [Duplicate Video/Image Media] Aborting card text fallback for '%s' (%s).",
+                    (article.original_title or "")[:60],
+                    getattr(article, "_duplicate_media_reason", ""),
+                )
+                return None
             if getattr(article, "_telegram_outcome", "") == "ambiguous":
                 logger.warning(
                     "Card publish outcome AMBIGUOUS for '%s'; aborting text fallback.",
@@ -661,6 +686,24 @@ class TelegramPublisher:
                 article._album_fallback_reason = detail  # type: ignore[attr-defined]
                 return None
 
+            # Perceptual media deduplication across all album items
+            album_hashes: list[str] = []
+            for m_type, m_path in prepared_media:
+                is_dup, match_info, item_hashes = await asyncio.to_thread(
+                    check_duplicate_media, m_path
+                )
+                if is_dup:
+                    dist = match_info.get("distance") if isinstance(match_info, dict) else "?"
+                    article._duplicate_media_reason = f"album_{m_type}_dhash_dist={dist}"  # type: ignore[attr-defined]
+                    logger.info(
+                        "SKIPPED [Duplicate Video/Image Media] Album %s matched 24h hash (dist=%s) for '%s'",
+                        m_type,
+                        dist,
+                        (article.original_title or "")[:60],
+                    )
+                    return None
+                album_hashes.extend(item_hashes)
+
             # 3. Format full Sorani HTML caption for item 0 (`send_media_group` does not support reply_markup)
             caption = self._trim_caption_at_sentence(
                 self._formatter.format_caption(article, has_inline_source_button=False)
@@ -742,6 +785,15 @@ class TelegramPublisher:
             )
             first_msg_id = getattr(first_msg, "message_id", None) if first_msg is not None else None
             if first_msg_id is not None:
+                if album_hashes:
+                    await asyncio.to_thread(
+                        record_published_media,
+                        hashes=album_hashes,
+                        kind="album",
+                        source=article.source_name or "",
+                        article_id=getattr(article, "id", None),
+                    )
+                    article._media_hashes_recorded = True  # type: ignore[attr-defined]
                 article._telegram_outcome = "published"  # type: ignore[attr-defined]
                 article._last_published_has_media = True  # type: ignore[attr-defined]
                 article._last_published_text = caption  # type: ignore[attr-defined]
@@ -865,6 +917,22 @@ class TelegramPublisher:
         caption = self._trim_caption_at_sentence(
             self._formatter.format_caption(article, has_inline_source_button=False)
         )
+        video_hashes: list[str] = list(getattr(article, "_pending_media_hashes", None) or [])
+        if not getattr(article, "_media_hashes_checked", False):
+            is_dup, match_info, video_hashes = await asyncio.to_thread(
+                check_duplicate_media, branded_video_path
+            )
+            if is_dup:
+                dist = match_info.get("distance") if isinstance(match_info, dict) else "?"
+                article._duplicate_media_reason = f"video_dhash_dist={dist}"  # type: ignore[attr-defined]
+                logger.info(
+                    "SKIPPED [Duplicate Video/Image Media] Video matched 24h hash (dist=%s) for '%s'",
+                    dist,
+                    (article.original_title or "")[:60],
+                )
+                cleanup_video_file(branded_video_path)
+                return None
+            article._pending_media_hashes = video_hashes  # type: ignore[attr-defined]
         try:
             with open(branded_video_path, "rb") as video_file:
                 send_extra = {"reply_markup": reply_markup} if reply_markup is not None else {}
@@ -916,6 +984,15 @@ class TelegramPublisher:
                     else:
                         raise
             if message:
+                if video_hashes:
+                    await asyncio.to_thread(
+                        record_published_media,
+                        hashes=video_hashes,
+                        kind="video",
+                        source=article.source_name or "",
+                        article_id=getattr(article, "id", None),
+                    )
+                    article._media_hashes_recorded = True  # type: ignore[attr-defined]
                 article._telegram_outcome = "published"  # type: ignore[attr-defined]
                 article._last_published_has_media = True  # type: ignore[attr-defined]
                 article._last_published_text = caption  # type: ignore[attr-defined]
@@ -1184,6 +1261,20 @@ class TelegramPublisher:
             article._card_generation_failed = False  # type: ignore[attr-defined]
             return None
 
+        # Perceptual media deduplication on raw downloaded photo bytes (before headline/logo overlay)
+        is_dup_img, img_match, img_hashes = await asyncio.to_thread(
+            check_duplicate_media, image_bytes
+        )
+        if is_dup_img:
+            dist = img_match.get("distance") if isinstance(img_match, dict) else "?"
+            article._duplicate_media_reason = f"photo_dhash_dist={dist}"  # type: ignore[attr-defined]
+            logger.info(
+                "SKIPPED [Duplicate Video/Image Media] Photo matched 24h hash (dist=%s) for '%s'",
+                dist,
+                (article.original_title or "")[:60],
+            )
+            return None
+
         article._no_real_media = False  # type: ignore[attr-defined]
         article._card_generation_failed = False  # type: ignore[attr-defined]
         reply_markup = None
@@ -1251,6 +1342,15 @@ class TelegramPublisher:
                         **send_extra,
                     )
             if message:
+                if img_hashes:
+                    await asyncio.to_thread(
+                        record_published_media,
+                        hashes=img_hashes,
+                        kind="photo",
+                        source=article.source_name or "",
+                        article_id=getattr(article, "id", None),
+                    )
+                    article._media_hashes_recorded = True  # type: ignore[attr-defined]
                 article._telegram_outcome = "published"  # type: ignore[attr-defined]
                 article._last_published_has_media = True  # type: ignore[attr-defined]
                 article._last_published_text = caption  # type: ignore[attr-defined]

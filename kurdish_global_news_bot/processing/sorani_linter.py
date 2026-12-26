@@ -467,6 +467,21 @@ _LITERAL_AI_SLIPS: tuple[tuple[str, re.Pattern[str], str], ...] = (
         re.compile(rf"{_BOUNDARY_LEFT}(?:اطلاع[یي][هە]|ب[یي]ان[یي][هە]){_BOUNDARY_RIGHT}"),
         "ڕاگەیەندراو",
     ),
+    (
+        "loanword_sazman_to_dezgay",
+        re.compile(rf"{_BOUNDARY_LEFT}سازمان[یي]?{_BOUNDARY_RIGHT}"),
+        "دەزگای",
+    ),
+    (
+        "typo_jabal_lunan_to_jabal_lubnan",
+        re.compile(rf"{_BOUNDARY_LEFT}جەبەل\s+لوعنان(?P<suf>[یي]|دا|ەوە|ش|){_BOUNDARY_RIGHT}"),
+        r"جەبەل لوبنان\g<suf>",
+    ),
+    (
+        "loanword_lubnan_arabic_to_sorani",
+        re.compile(rf"{_BOUNDARY_LEFT}لبنان(?P<suf>[یي]|دا|ەوە|ش|){_BOUNDARY_RIGHT}"),
+        r"لوبنان\g<suf>",
+    ),
 )
 
 # Category patterns for Number Guard semantic matching

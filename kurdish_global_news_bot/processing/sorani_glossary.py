@@ -180,6 +180,9 @@ _FOREIGN_VARIANT_TO_SORANI: dict[str, str] = {
     "وزارة الخارجية": "وەزارەتی دەرەوە",
     "وزارت دفاع": "وەزارەتی بەرگری",
     "وزارة الدفاع": "وەزارەتی بەرگری",
+    "سازمان": "دەزگای",
+    "لبنان": "لوبنان",
+    "جەبەل لوعنان": "جەبەل لوبنان",
 }
 
 _URL_RE = re.compile(r"https?://[^\s<>\"']+", re.IGNORECASE)
@@ -252,6 +255,9 @@ _LITERAL_CALQUE_REPAIRS: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(rf"{_BOUNDARY_LEFT}تحر[یي]م[\u200c\s]?ها(?P<iz>[یي]?){_BOUNDARY_RIGHT}"), lambda m: "سزاکانی" if m.group("iz") else "سزاکان"),
     (re.compile(rf"{_BOUNDARY_LEFT}تحر[یي]م(?P<suf>[یي]|دا|){_BOUNDARY_RIGHT}"), lambda m: "سزای" if m.group("suf") in ("ی", "ي") else f"سزا{m.group('suf')}"),
     (re.compile(rf"{_BOUNDARY_LEFT}(?:اطلاع[یي][هە]|ب[یي]ان[یي][هە]){_BOUNDARY_RIGHT}"), "ڕاگەیەندراو"),
+    (re.compile(rf"{_BOUNDARY_LEFT}سازمان[یي]?{_BOUNDARY_RIGHT}"), "دەزگای"),
+    (re.compile(rf"{_BOUNDARY_LEFT}جەبەل\s+لوعنان(?P<suf>[یي]|دا|ەوە|ش|){_BOUNDARY_RIGHT}"), r"جەبەل لوبنان\g<suf>"),
+    (re.compile(rf"{_BOUNDARY_LEFT}لبنان(?P<suf>[یي]|دا|ەوە|ش|){_BOUNDARY_RIGHT}"), r"لوبنان\g<suf>"),
 )
 
 _RTL_QUESTION_RE = re.compile(rf"({_KURDISH_CHAR})\s*\?")

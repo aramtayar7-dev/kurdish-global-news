@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 from contextlib import suppress
 import logging
+from pathlib import Path
 import re
 import time
 from typing import Optional
@@ -85,6 +86,11 @@ from processing.content_formatter import (
     strip_rss_boilerplate,
 )
 from processing.live_event_updater import LivePostUpdater, extract_source_domain
+from processing.media_dedup import (
+    check_duplicate_media,
+    is_duplicate_media,
+    record_published_media,
+)
 from processing.sorani_linter import (
     check_final_neutrality_guard,
     check_foreign_token_leak,
@@ -2049,6 +2055,44 @@ class ArticlePipeline:
 
                 renew_task = asyncio.create_task(_renew_lease_loop())
 
+            # Perceptual media deduplication check on pre-prepared local media right before publish
+            pre_media_path = (
+                getattr(article, "_prepared_branded_video_path", None)
+                or getattr(article, "_prepared_media_path", None)
+            )
+            if pre_media_path and Path(str(pre_media_path)).is_file():
+                is_dup_media = await asyncio.to_thread(is_duplicate_media, pre_media_path)
+                if is_dup_media:
+                    article._duplicate_media_reason = f"matched_24h_dhash:{Path(str(pre_media_path)).name}"  # type: ignore[attr-defined]
+                    logger.info(
+                        "SKIPPED [Duplicate Video/Image Media] Article %s (%s): '%s'",
+                        article_id,
+                        article.source_name,
+                        article.original_title[:60],
+                    )
+                    if require_global_guard and reservation_id and not global_lifecycle_closed:
+                        await self._release_global_reservation_safe(
+                            reservation_id, owner_token, "duplicate_media"
+                        )
+                        article._global_lifecycle_handled = True
+                        global_lifecycle_closed = True
+                    await self._db.update_article_status(
+                        article_id,
+                        ArticleStatus.SKIPPED,
+                        error_message=f"SKIPPED [Duplicate Video/Image Media]: {article._duplicate_media_reason}"[:500],
+                    )
+                    await self._db.mark_url_skipped(
+                        article.canonical_url or article.original_url,
+                        title=article.original_title,
+                        score=float(article.importance_score or 0.0),
+                        reason="duplicate_perceptual_media",
+                    )
+                    self._metrics.increment("articles_duplicate")
+                    return False
+                _, _, pre_hashes = await asyncio.to_thread(check_duplicate_media, pre_media_path)
+                article._pending_media_hashes = pre_hashes  # type: ignore[attr-defined]
+                article._media_hashes_checked = True  # type: ignore[attr-defined]
+
             send_started = True
             with Timer(self._metrics, "publish_time"):
                 if require_global_guard:
@@ -2067,6 +2111,21 @@ class ArticlePipeline:
                 renew_task = None
 
             if message_id is not None:
+                # Record perceptual media dHash(es) after confirmed Telegram publish
+                pending_hashes = getattr(article, "_pending_media_hashes", None) or []
+                if pending_hashes and not getattr(article, "_media_hashes_recorded", False):
+                    try:
+                        await asyncio.to_thread(
+                            record_published_media,
+                            hashes=list(pending_hashes),
+                            kind="video" if has_video_url else "photo",
+                            source=article.source_name or "",
+                            article_id=article_id,
+                        )
+                        article._media_hashes_recorded = True  # type: ignore[attr-defined]
+                    except Exception as md_exc:
+                        logger.debug("Skipping media hash persistence (%s): %s", article_id, str(md_exc)[:120])
+
                 # Success — Telegram confirmed delivery; record message_id & optional thread root anchor
                 article.telegram_message_id = message_id
                 article.published_at = datetime.now(timezone.utc).isoformat()
@@ -2182,6 +2241,34 @@ class ArticlePipeline:
                 )
                 return True
             else:
+                dup_media_reason = getattr(article, "_duplicate_media_reason", None)
+                if dup_media_reason:
+                    if require_global_guard and reservation_id and not global_lifecycle_closed:
+                        await self._release_global_reservation_safe(
+                            reservation_id, owner_token, "duplicate_media"
+                        )
+                        article._global_lifecycle_handled = True
+                        global_lifecycle_closed = True
+                    await self._db.update_article_status(
+                        article_id,
+                        ArticleStatus.SKIPPED,
+                        error_message=f"SKIPPED [Duplicate Video/Image Media]: {dup_media_reason}"[:500],
+                    )
+                    await self._db.mark_url_skipped(
+                        article.canonical_url or article.original_url,
+                        title=article.original_title,
+                        score=float(article.importance_score or 0.0),
+                        reason="duplicate_perceptual_media",
+                    )
+                    self._metrics.increment("articles_duplicate")
+                    logger.info(
+                        "SKIPPED [Duplicate Video/Image Media] Article %s (%s): %s",
+                        article_id,
+                        article.source_name,
+                        dup_media_reason,
+                    )
+                    return False
+
                 watermark_reason = getattr(article, "_watermark_rejected_reason", None)
                 if watermark_reason:
                     await self._db.update_article_status(
