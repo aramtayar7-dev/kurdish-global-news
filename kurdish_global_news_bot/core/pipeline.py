@@ -66,8 +66,10 @@ from processing.validator import ArticleValidator
 from processing.translator import (
     TranslationEngine,
     TranslationError,
+    check_valid_sorani_output,
     is_native_sorani_article,
     is_valid_kurdish_sorani,
+    is_valid_sorani_output,
     normalize_sorani_chars,
     normalize_sorani_orthography,
     protect_pre_translation_terms,
@@ -423,7 +425,12 @@ class ArticlePipeline:
                 return False
 
             article_content = strip_rss_boilerplate((article.original_summary or "").strip())[:3000]
-            native_sorani = is_native_sorani_article(article.original_title, article_content)
+            native_sorani = is_native_sorani_article(
+                article.original_title,
+                article_content,
+                source_name=article.source_name,
+                source_url=article.original_url,
+            )
             used_single_pass = False
 
             # 2. Single-pass evaluate + translate fast-path for foreign-language Telegram posts
@@ -528,11 +535,22 @@ class ArticlePipeline:
                                     article.translated_title or ""
                                 )
 
-                    if not is_valid_kurdish_sorani(article.translated_title or "") or (
-                        (article.translated_summary or "").strip()
-                        and not is_valid_kurdish_sorani(article.translated_summary)
-                    ):
-                        raise TranslationError("Post-lint single-pass text failed Sorani gate.")
+                    sp_valid, sp_reason = check_valid_sorani_output(
+                        article.translated_title or "",
+                        article.translated_summary or "",
+                        article.original_title or "",
+                        article_content or article.original_summary or "",
+                        source_name=article.source_name,
+                        source_url=article.original_url,
+                    )
+                    if not sp_valid:
+                        logger.warning(
+                            "SKIPPED [Untranslated Non-Sorani Output] Realtime single-pass article %s (%s): '%s'",
+                            article_id,
+                            sp_reason,
+                            (article.original_title or "")[:80],
+                        )
+                        raise TranslationError(f"Post-lint single-pass text failed Sorani gate ({sp_reason}).")
 
                     tr_why = str(single_res.get("why_it_matters", "") or "").strip()
                     if tr_why and float(getattr(article, "importance_score", 0.0) or 0.0) >= float(
@@ -550,6 +568,8 @@ class ArticlePipeline:
                         article.translated_title[:60],
                     )
                 except Exception as sp_exc:
+                    article.translated_title = ""
+                    article.translated_summary = ""
                     logger.info(
                         "[REALTIME] Single-pass fallback triggered for article %s (%s); using standard path.",
                         article_id,
@@ -1108,7 +1128,12 @@ class ArticlePipeline:
 
         # ── Step 5b: Bypass LLM/Translation on Native Sorani; Translate Foreign Languages Only ──
         await self._db.update_article_status(article_id, ArticleStatus.TRANSLATING)
-        native_sorani = is_native_sorani_article(article.original_title, article_content)
+        native_sorani = is_native_sorani_article(
+            article.original_title,
+            article_content,
+            source_name=article.source_name,
+            source_url=article.original_url,
+        )
         try:
             with Timer(self._metrics, "translation_time"):
                 if native_sorani:
@@ -1143,6 +1168,34 @@ class ArticlePipeline:
                                     title=article.original_title,
                                     summary=article_content,
                                     importance_score=art_score,
+                                    source_name=article.source_name,
+                                    source_url=article.original_url,
+                                )
+                            )
+                        except TypeError:
+                            try:
+                                article.translated_title, article.translated_summary = (
+                                    await self._translator.translate_article(
+                                        title=article.original_title,
+                                        summary=article_content,
+                                        importance_score=art_score,
+                                    )
+                                )
+                            except TypeError:
+                                article.translated_title, article.translated_summary = (
+                                    await self._translator.translate_article(
+                                        title=article.original_title,
+                                        summary=article_content,
+                                    )
+                                )
+                    else:
+                        try:
+                            article.translated_title, article.translated_summary = (
+                                await self._translator.translate_article(
+                                    title=article.original_title,
+                                    summary=article_content,
+                                    source_name=article.source_name,
+                                    source_url=article.original_url,
                                 )
                             )
                         except TypeError:
@@ -1152,13 +1205,6 @@ class ArticlePipeline:
                                     summary=article_content,
                                 )
                             )
-                    else:
-                        article.translated_title, article.translated_summary = (
-                            await self._translator.translate_article(
-                                title=article.original_title,
-                                summary=article_content,
-                            )
-                        )
 
                     # Hard-ban raw Google Translate from publishing (LLM-only policy: Gemini -> OpenRouter)
                     used_provider = str(getattr(self._translator, "last_provider_used", "") or "")
@@ -1235,12 +1281,23 @@ class ArticlePipeline:
                     else:
                         article.translated_summary = apply_rumor_shield_prefix(article.translated_title or "")
 
-            # Final Sorani re-check after terminology normalization
-            if not is_valid_kurdish_sorani(article.translated_title or "") or (
-                (article.translated_summary or "").strip()
-                and not is_valid_kurdish_sorani(article.translated_summary)
-            ):
-                raise TranslationError("Post-normalization text failed strict Sorani gate.")
+            # Final Sorani output verification gate after terminology normalization
+            out_ok, out_reason = check_valid_sorani_output(
+                article.translated_title or "",
+                article.translated_summary or "",
+                article.original_title or "",
+                article_content or article.original_summary or "",
+                source_name=article.source_name,
+                source_url=article.original_url,
+            )
+            if not out_ok:
+                logger.warning(
+                    "SKIPPED [Untranslated Non-Sorani Output] Prepared article %s (%s): '%s'",
+                    article_id,
+                    out_reason,
+                    (article.original_title or "")[:80],
+                )
+                raise TranslationError(f"Post-normalization text failed strict Sorani gate ({out_reason}).")
 
             logger.info("[TIMING] prepare+translate article %s: %.1fs", article_id, time.monotonic() - _prep_t0)
             self._diag_inc("translated_count")
@@ -1294,12 +1351,19 @@ class ArticlePipeline:
                             source_title=article.original_title or "",
                             source_summary=article.original_summary or "",
                         )
+                        or_valid, _ = check_valid_sorani_output(
+                            or_lint.title,
+                            or_lint.summary,
+                            article.original_title or "",
+                            article.original_summary or "",
+                            source_name=article.source_name,
+                            source_url=article.original_url,
+                        )
                         if (
                             not or_lint.has_untranslated_leakage
                             and not or_lint.has_partisan_leakage
                             and not has_dangling_headline_preposition(or_lint.title)
-                            and is_valid_kurdish_sorani(or_lint.title)
-                            and (not or_lint.summary or is_valid_kurdish_sorani(or_lint.summary))
+                            and or_valid
                         ):
                             article.translated_title = or_lint.title
                             article.translated_summary = or_lint.summary
@@ -1316,6 +1380,8 @@ class ArticlePipeline:
                             str(or_exc)[:160],
                         )
             if not rescued:
+                article.translated_title = ""
+                article.translated_summary = ""
                 if _is_transient_quota_or_sorani_error(err_str):
                     self._diag_inc("requeued_count")
                     # Preserve RETRY_PENDING cleanly so rate-limited stories retry next cycle (never skipped/published)
@@ -1644,32 +1710,52 @@ class ArticlePipeline:
         headline_partisan, headline_partisan_terms = check_final_neutrality_guard(
             article.translated_title or ""
         )
+        final_sorani_ok, final_sorani_reason = check_valid_sorani_output(
+            article.translated_title or "",
+            article.translated_summary or "",
+            article.original_title or "",
+            article.original_summary or "",
+            source_name=article.source_name,
+            source_url=article.original_url,
+        )
 
         if (
             final_lint.has_untranslated_leakage
             or final_lint.has_partisan_leakage
             or headline_partisan
             or has_dangling_headline_preposition(article.translated_title or "")
-            or not is_valid_kurdish_sorani(article.translated_title or "")
-            or (
-                (article.translated_summary or "").strip()
-                and not is_valid_kurdish_sorani(article.translated_summary)
-            )
+            or not final_sorani_ok
         ):
-            logger.warning(
-                "[BLOCKED PUBLISH] Article %s failed final Sorani/neutrality/language publish gate "
-                "(partisan=%s, '%s'); moving to RETRY_PENDING.",
-                article_id,
-                ",".join(headline_partisan_terms or final_lint.partisan_terms) or "none",
-                article.original_title[:60],
-            )
+            if not final_sorani_ok or final_lint.has_untranslated_leakage:
+                logger.warning(
+                    "SKIPPED [Untranslated Non-Sorani Output] Article %s blocked before publish "
+                    "(reason=%s, source=%s, '%s'); moving to RETRY_PENDING.",
+                    article_id,
+                    final_sorani_reason if not final_sorani_ok else ",".join(final_lint.untranslated_markers[:5]),
+                    article.source_name,
+                    (article.original_title or "")[:80],
+                )
+            else:
+                logger.warning(
+                    "[BLOCKED PUBLISH] Article %s failed final Sorani/neutrality/language publish gate "
+                    "(partisan=%s, '%s'); moving to RETRY_PENDING.",
+                    article_id,
+                    ",".join(headline_partisan_terms or final_lint.partisan_terms) or "none",
+                    article.original_title[:60],
+                )
+            article.translated_title = ""
+            article.translated_summary = ""
             if require_global_guard and reservation_id:
                 await self._release_global_reservation_safe(reservation_id, owner_token, "sorani_gate_failed")
                 article._global_lifecycle_handled = True
             await self._db.update_article_status(
                 article_id,
                 ArticleStatus.RETRY_PENDING,
-                error_message="Aborted publish: failed final neutrality, Sorani, or headline quality shield",
+                error_message=(
+                    f"SKIPPED [Untranslated Non-Sorani Output]: {final_sorani_reason}"
+                    if not final_sorani_ok
+                    else "Aborted publish: failed final neutrality, Sorani, or headline quality shield"
+                ),
                 translated_title="",
                 translated_summary="",
             )

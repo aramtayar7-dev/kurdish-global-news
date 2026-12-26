@@ -47,6 +47,12 @@ from processing.translator import (
     GoogleTranslateProvider,
     TranslationEngine,
     TranslationError,
+    check_valid_sorani_output,
+    is_known_non_kurdish_source,
+    is_native_sorani_article,
+    is_valid_sorani_output,
+    normalize_sorani_chars,
+    normalize_sorani_orthography,
     protect_pre_translation_terms,
     strip_pre_translation_prefixes,
 )
@@ -799,4 +805,215 @@ class TestWestBankTerminologyAndKanariBawkiGuard:
 
     def test_flag_extraction_matches_kanari_rozhawa(self):
         assert extract_country_flags("هێرشێکی سەربازی لە کەناری ڕۆژئاوا") == "🇵🇸"
+
+
+class TestStrictSoraniOutputGateAndPersianLeakFix:
+    """
+    Regression tests for the critical live leak where raw untranslated Persian
+    bypassed llm_only=True via NativeSorani normalization and published directly to Telegram.
+    """
+
+    LEAKED_PERSIAN_TITLE = "ادامه حملات ائتلاف سعودی به پایتخت و غرب یمن"
+    LEAKED_PERSIAN_BODY_SPACE = (
+        "رسانه های وابسته به انصارالله از ادامه حملات عربستان به پایتخت و غرب یمن خبر دادند."
+    )
+    LEAKED_PERSIAN_BODY_ZWNJ = (
+        "رسانه‌های وابسته به انصارالله از ادامه حملات عربستان به پایتخت و غرب یمن خبر دادند."
+    )
+
+    def test_exact_leaked_persian_never_misclassified_as_native_sorani(self):
+        # Neither space nor ZWNJ variants may EVER trigger NativeSorani bypass
+        assert is_native_sorani_article(self.LEAKED_PERSIAN_TITLE, self.LEAKED_PERSIAN_BODY_SPACE) is False
+        assert is_native_sorani_article(self.LEAKED_PERSIAN_TITLE, self.LEAKED_PERSIAN_BODY_ZWNJ) is False
+        assert is_native_sorani_article(self.LEAKED_PERSIAN_TITLE, "") is False
+
+    @pytest.mark.parametrize(
+        "source_name,source_url",
+        [
+            ("Mehrnews", "https://t.me/Mehrnews/50112"),
+            ("farsna", "https://t.me/farsna/98123"),
+            ("IRNA_1313", "https://t.me/IRNA_1313/44120"),
+            ("KhabarFouri", "https://t.me/KhabarFouri/88110"),
+            ("IranintlTV", "https://t.me/IranintlTV/77123"),
+        ],
+    )
+    def test_persian_sources_never_classified_as_native_kurdish(
+        self, source_name: str, source_url: str
+    ):
+        assert is_known_non_kurdish_source(source_name, source_url) is True
+        # Even if a headline looks Arabic-script-ambiguous, known Persian channels must never bypass translation
+        assert (
+            is_native_sorani_article(
+                "ڕاپۆرتی نوێ لەبارەی دۆخی ئەمنیی ناوچەکە",
+                "هێزەکان لە حاڵەتی ئامادەباشیدان لە هەموو ناوچەکاندا.",
+                source_name=source_name,
+                source_url=source_url,
+            )
+            is False
+        )
+
+    def test_is_valid_sorani_output_blocks_exact_leaked_persian_raw_and_normalized(self):
+        for body in (self.LEAKED_PERSIAN_BODY_SPACE, self.LEAKED_PERSIAN_BODY_ZWNJ):
+            assert (
+                is_valid_sorani_output(
+                    self.LEAKED_PERSIAN_TITLE,
+                    body,
+                    self.LEAKED_PERSIAN_TITLE,
+                    body,
+                )
+                is False
+            )
+            # Even after normalize_sorani_orthography converts Persian ه -> ە, gate MUST still block
+            norm_t = normalize_sorani_orthography(normalize_sorani_chars(self.LEAKED_PERSIAN_TITLE))
+            norm_b = normalize_sorani_orthography(normalize_sorani_chars(body))
+            assert (
+                is_valid_sorani_output(
+                    norm_t,
+                    norm_b,
+                    self.LEAKED_PERSIAN_TITLE,
+                    body,
+                )
+                is False
+            )
+
+    @pytest.mark.parametrize(
+        "bad_text",
+        [
+            "منابع محلی از درگیری جدید در مرز گزارش داد و اعلام کرد نیروها اعزام شدند.",
+            "مقامات نظامی اظهار داشت بر اساس اطلاعات دریافتی عملیات در حال انجام است.",
+            "أفادت مصادر محلية خلال الساعات الماضية بحسب مراسل القناة بشأن التطورات.",
+            "عاجل: تواصل قوات الاحتلال عملياتها العسكرية في المنطقة.",
+        ],
+    )
+    def test_is_valid_sorani_output_blocks_persian_and_arabic_journalistic_markers(self, bad_text: str):
+        assert is_valid_sorani_output(bad_text, "", bad_text, "") is False
+        # Also blocked if leaked into body while headline is Sorani
+        valid_sorani_head = "هێزە ئەمنییەکان دۆخی ناوچەکە دەپارێزن"
+        assert is_valid_sorani_output(valid_sorani_head, bad_text, "src", "src body") is False
+
+    def test_is_valid_sorani_output_blocks_verbatim_non_kurdish_copy_and_markerless_forms(self):
+        # Rule (b): Non-Kurdish source echoed near-identically (even with minor ه->ە tweaks)
+        src_fa = "حملات شدید هوایی به مواضع نظامی در غرب یمن"
+        echo_out = "حملات شدید هوایی بە مواضع نظامی در غرب یمن"
+        ok, reason = check_valid_sorani_output(
+            echo_out,
+            "",
+            src_fa,
+            "",
+            source_name="farsna",
+            source_url="https://t.me/farsna/999",
+        )
+        assert ok is False
+        assert reason
+
+        # Rule (c): >25 chars lacking Sorani markers while containing ی + از/در/به/می/الـ
+        fa_ar_forms = "تحولات جدید نظامی و سیاسی در منطقه و بررسی وضعیت امنیتی"
+        assert is_valid_sorani_output(fa_ar_forms, "", "English source", "") is False
+
+    def test_authentic_sorani_hezbollah_dahiyeh_passes_cleanly(self):
+        sorani_title = "ڕێپێوانی لایەنگرانی حزب اللە لە ضاحیەی باشووری بەیروت"
+        sorani_body = (
+            "ئەمڕۆ ژمارەیەکی زۆر لە لایەنگرانی حزب اللە لە ضاحیەی باشووری بەیروت "
+            "ڕێپێوانێکی جەماوەرییان ئەنجامدا و جەختیان لە هەڵوێستی خۆیان کردەوە."
+        )
+        arabic_source_title = "مسيرة لأنصار حزب الله في الضاحية الجنوبية لبيروت"
+        arabic_source_body = "شارك آلاف من أنصار حزب الله في مسيرة شعبية بالضاحية الجنوبية لبيروت اليوم."
+
+        # Passes when translated from Arabic source
+        ok_from_ar, reason_ar = check_valid_sorani_output(
+            sorani_title,
+            sorani_body,
+            arabic_source_title,
+            arabic_source_body,
+            source_name="Al Jazeera",
+            source_url="https://t.me/AjaNews/555",
+        )
+        assert ok_from_ar is True, f"Expected authentic Sorani to pass, got blocked: {reason_ar}"
+
+        # Passes as native Sorani article too
+        assert is_valid_sorani_output(sorani_title, sorani_body, sorani_title, sorani_body) is True
+        assert is_native_sorani_article(sorani_title, sorani_body, source_name="Kurdistan24") is True
+
+    @pytest.mark.asyncio
+    async def test_translation_engine_llm_only_never_bypasses_or_echoes_raw_persian(self):
+        engine = TranslationEngine(
+            llm_enabled=True,
+            gemini_api_key="fake_gem_key",
+            openrouter_api_key="",
+            allow_google_fallback=False,
+            delay=0.0,
+            base_backoff=0.0,
+        )
+        # Simulate LLM echoing raw Persian verbatim (or failing)
+        with patch.object(
+            engine._gemini_provider,
+            "translate_article",
+            new_callable=AsyncMock,
+            return_value=(self.LEAKED_PERSIAN_TITLE, self.LEAKED_PERSIAN_BODY_ZWNJ),
+        ):
+            with pytest.raises(TranslationError):
+                await engine.translate_article(
+                    title=self.LEAKED_PERSIAN_TITLE,
+                    summary=self.LEAKED_PERSIAN_BODY_ZWNJ,
+                    source_name="Mehrnews",
+                    source_url="https://t.me/Mehrnews/50112",
+                )
+        assert engine.last_provider_used != "NativeSorani"
+        assert engine.last_provider_used != "GoogleTranslate"
+
+    @pytest.mark.asyncio
+    async def test_pipeline_and_publisher_block_leaked_persian_before_card_and_telegram(
+        self, tmp_path, caplog
+    ):
+        db = Database(db_path=str(tmp_path / "persian_leak_block.db"))
+        await db.connect()
+        try:
+            publisher = TelegramPublisher()
+            mock_bot = MagicMock()
+            mock_bot.send_message = AsyncMock(return_value=SimpleNamespace(message_id=9001))
+            mock_bot.send_photo = AsyncMock(return_value=SimpleNamespace(message_id=9002))
+            publisher._bot = mock_bot
+            publisher._card_generator.generate_card_bytes = AsyncMock(return_value=b"fake_jpg")
+            publisher._card_generator.generate_card_file = AsyncMock()
+
+            art = _make_article(
+                title=self.LEAKED_PERSIAN_TITLE,
+                summary=self.LEAKED_PERSIAN_BODY_ZWNJ,
+                translated_title=normalize_sorani_orthography(
+                    normalize_sorani_chars(self.LEAKED_PERSIAN_TITLE)
+                ),
+                translated_summary=normalize_sorani_orthography(
+                    normalize_sorani_chars(self.LEAKED_PERSIAN_BODY_ZWNJ)
+                ),
+                source_name="Mehrnews",
+                url="https://t.me/Mehrnews/50112",
+            )
+            art.id = await db.insert_article(art)
+
+            # 1. Direct publisher gate blocks before card generation or Telegram send
+            with caplog.at_level("WARNING"):
+                pub_res = await publisher.publish_article(art)
+            assert pub_res is None
+            publisher._card_generator.generate_card_bytes.assert_not_called()
+            publisher._card_generator.generate_card_file.assert_not_called()
+            mock_bot.send_photo.assert_not_called()
+            mock_bot.send_message.assert_not_called()
+            assert "SKIPPED [Untranslated Non-Sorani Output]" in caplog.text
+
+            # 2. Pipeline _publish_immediately blocks before publisher is ever invoked
+            caplog.clear()
+            pipeline = ArticlePipeline(
+                db=db,
+                publisher=publisher,
+                health=HealthMonitor(),
+                metrics=Metrics(),
+            )
+            with patch.object(publisher, "publish_article", new_callable=AsyncMock) as mock_pub:
+                with caplog.at_level("WARNING"):
+                    ok = await pipeline._publish_immediately(art)
+            assert ok is False
+            mock_pub.assert_not_called()
+            assert "SKIPPED [Untranslated Non-Sorani Output]" in caplog.text
+        finally:
+            await db.close()
 

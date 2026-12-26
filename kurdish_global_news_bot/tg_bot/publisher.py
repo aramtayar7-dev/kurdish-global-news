@@ -52,7 +52,7 @@ from processing.image_processor import (
     stamp_kgn_logo_on_photo_async,
 )
 from processing.sorani_linter import lint_sorani_article
-from processing.translator import is_valid_kurdish_sorani, trim_at_sentence_boundary
+from processing.translator import check_valid_sorani_output, is_valid_kurdish_sorani, trim_at_sentence_boundary
 from processing.video_processor import (
     WatermarkRejectedError,
     _WATERMARK_POLICY_CTX,
@@ -266,16 +266,19 @@ class TelegramPublisher:
         if article.translated_summary:
             article.translated_summary = sanitize_neutral_sorani_text(article.translated_summary)
 
-        # Strict Sorani Kurdish publish gate: never generate cards or publish untranslated/Arabic text
-        if not is_valid_kurdish_sorani(article.translated_title or ""):
+        # Strict Sorani Kurdish publish gate: never generate cards or publish untranslated/Persian/Arabic text
+        pub_sorani_ok, pub_sorani_reason = check_valid_sorani_output(
+            article.translated_title or "",
+            article.translated_summary or "",
+            article.original_title or "",
+            article.original_summary or "",
+            source_name=article.source_name,
+            source_url=article.original_url,
+        )
+        if not pub_sorani_ok:
             logger.warning(
-                "Publish ABORTED (Sorani gate): non-Sorani or empty translated headline for '%s'",
-                (article.original_title or "")[:80],
-            )
-            return None
-        if (article.translated_summary or "").strip() and not is_valid_kurdish_sorani(article.translated_summary):
-            logger.warning(
-                "Publish ABORTED (Sorani gate): non-Sorani translated summary for '%s'",
+                "SKIPPED [Untranslated Non-Sorani Output] Publish ABORTED before card/Telegram (%s) for '%s'",
+                pub_sorani_reason,
                 (article.original_title or "")[:80],
             )
             return None

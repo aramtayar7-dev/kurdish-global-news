@@ -11,11 +11,13 @@ Single-Pass Gemini Primary Pipeline:
 from __future__ import annotations
 
 import asyncio
+import difflib
 import logging
 import re
 from abc import ABC, abstractmethod
 from pathlib import Path
 from typing import Any, Optional
+from urllib.parse import urlparse
 
 import aiohttp
 
@@ -481,13 +483,145 @@ def strip_news_dateline(text: str) -> str:
 
 _SORANI_DISTINCT_RE = re.compile(r"[پچژڤگڵڕێۆە]")
 _SORANI_EXCLUSIVE_RE = re.compile(r"[ڵڕێۆە]")
+_SORANI_TRUE_EXCLUSIVE_RE = re.compile(r"[ڵڕێۆ]")
+_SORANI_ORTHO_MARKERS_RE = re.compile(r"[ەێۆڵڕکگپچژڤ]")
 _ARABIC_ONLY_LETTERS_RE = re.compile(r"[أإآىًٌٍ]")
 _PERSIAN_ONLY_CHAR_RE = re.compile(r"[آۀ]")
+_WORD_BOUNDARY_L = r"(?<![A-Za-z0-9_\u0621-\u064A\u0660-\u0669\u0671-\u06D5\u06F0-\u06F9\u200C])"
+_WORD_BOUNDARY_R = r"(?![A-Za-z0-9_\u0621-\u064A\u0660-\u0669\u0671-\u06D5\u06F0-\u06F9\u200C])"
+
+_KNOWN_NON_KURDISH_SOURCE_TOKENS: frozenset[str] = frozenset({
+    # Persian Telegram channels & agencies
+    "mehrnews",
+    "mehr news",
+    "mehrnews.com",
+    "farsna",
+    "farsnews",
+    "fars news",
+    "farsnews.ir",
+    "irna",
+    "irna_1313",
+    "irna.ir",
+    "khabarfouri",
+    "khabar fouri",
+    "khabar_fouri",
+    "iranintltv",
+    "iranintl",
+    "iran international",
+    "tasnim",
+    "tasnimnews",
+    "tasnimnews.com",
+    "isna",
+    "isna.ir",
+    "presstv",
+    "tabnak",
+    "entekhab",
+    "jamaran",
+    "mashregh",
+    "akharinkhabar",
+    # Arabic Telegram channels & outlets
+    "ajanews",
+    "al jazeera",
+    "aljazeera",
+    "alhadath",
+    "alarabiya",
+    "sabrennewss",
+    "sabren_news1",
+    "sabereen",
+    "rudawarabic",
+    "shafaaqnews",
+    "almanar",
+    "almayadeen",
+    "qudsnen",
+    "skynewsarabia",
+    # English wires / OSINT channels
+    "reuters",
+    "clashreport",
+    "osintdefender",
+    "middleeasteye",
+    "middleeasteye_tg",
+    "middle_east_spectator",
+    "intelslava",
+    "ddgeopolitics",
+    "geopwatch",
+    "rnintel",
+    "liveuamap",
+    "bellumactanews",
+    "disclosetv",
+    "trtworld",
+})
+
+# Strong whole-word Persian-only journalistic markers/phrases (never false-flag valid Sorani)
+_STRONG_PERSIAN_OUTPUT_MARKER_RE = re.compile(
+    rf"{_WORD_BOUNDARY_L}("
+    r"خبر\s+داد(?:ند)?|"
+    r"گزارش\s+داد(?:ند)?|"
+    r"اعلام\s+کرد(?:ند)?|"
+    r"رسان[هە][\u200c\s]+ها(?:ی|یی)?|"
+    r"وابست[هە]\s+ب[هە]|"
+    r"ادام[هە]\s+حملات|"
+    r"پایتخت|"
+    r"عربستان|"
+    r"می[\u200c\s]+(?:شود|شوند|کند|کنند|گوید|گویند|باشد|دهد|دهند|تواند|توانند)|"
+    r"هستند|"
+    r"است|"
+    r"نیروهای|"
+    r"در\s+حال|"
+    r"اظهار\s+داشت(?:ند)?|"
+    r"بر\s+اساس"
+    rf"){_WORD_BOUNDARY_R}"
+)
+
+# Strong whole-word Arabic-only journalistic markers (never false-flag valid Sorani)
+_STRONG_ARABIC_OUTPUT_MARKER_RE = re.compile(
+    rf"{_WORD_BOUNDARY_L}("
+    r"أفادت?|افادت?|"
+    r"أعلن(?:ت|وا)?|"
+    r"عاجل|"
+    r"مراسل(?:ة|ون)?|"
+    r"تواصل|"
+    r"قوات\s+الاحتلال|"
+    r"بحسب|"
+    r"خلال|"
+    r"بشأن"
+    rf"){_WORD_BOUNDARY_R}"
+)
+
+_CORE_SORANI_WORDS_RE = re.compile(
+    rf"{_WORD_BOUNDARY_L}(?:"
+    r"لە|بۆ|کە|دەکات|کرد|ڕایگەیاند|رایگەیاند|بوو|بوون|دەبێت|دەڵێت|هێزەکانی|ئەمڕۆ"
+    rf"){_WORD_BOUNDARY_R}"
+)
+
+_PERSIAN_ARABIC_FORM_RE = re.compile(
+    rf"{_WORD_BOUNDARY_L}(?:"
+    r"از|در|به|می[\u200c\s]+[\u0621-\u064A\u0671-\u06D5]{2,}|"
+    r"ال(?!ل[هە](?=$|[^A-Za-z0-9_\u0621-\u064A\u0671-\u06D5]))[\u0621-\u064A\u0671-\u06D5]{3,}"
+    rf"){_WORD_BOUNDARY_R}"
+)
+
+_SIMILARITY_FOLD_TABLE = str.maketrans({
+    "ە": "ه",
+    "ة": "ه",
+    "ۀ": "ه",
+    "ي": "ی",
+    "ى": "ی",
+    "ێ": "ی",
+    "ك": "ک",
+    "ڕ": "ر",
+    "ڵ": "ل",
+    "ۆ": "و",
+    "أ": "ا",
+    "إ": "ا",
+    "آ": "ا",
+    "\u200c": " ",
+})
+
 _PERSIAN_STOPWORDS_RE = re.compile(
     r"(?:^|[\s،.؟!:\-\(\)])"
-    r"(?:در|از|است|هست|نیست|شد|شود|شده|خواهد|خواهند|برای|درباره|"
-    r"این|آن|های|نیز|گفت|کردند|گزارش|فوری|امروز|گذشته|کشور|دولت|"
-    r"سپاه|ارتش|نیروهای|مسلح|موشکی|حمله|منطقه|ایران|تهران|تاکید|افزود|می[\u200c\s](?:شود|کند|گوید|باشد))"
+    r"(?:در|از|است|هست|هستند|نیست|شد|شود|شده|خواهد|خواهند|برای|درباره|"
+    r"این|آن|های|نیز|گفت|کردند|دادند|گزارش|فوری|امروز|گذشته|کشور|دولت|"
+    r"پایتخت|عربستان|سپاه|ارتش|نیروهای|مسلح|موشکی|حمله|منطقه|ایران|تهران|تاکید|افزود|می[\u200c\s](?:شود|کند|گوید|باشد))"
     r"(?=$|[\s،.؟!:\-\(\)])"
 )
 _ARABIC_STOPWORDS_RE = re.compile(
@@ -505,6 +639,56 @@ _SORANI_STOPWORDS_RE = re.compile(
     r"پوختە|هەواڵ|سەردێر)"
     r"(?=$|[\s،.؟!:\-\(\)])"
 )
+
+
+def is_known_non_kurdish_source(source_name: str = "", source_url: str = "") -> bool:
+    """
+    Return True if `source_name` or `source_url` identifies a known Persian, Arabic,
+    or English source (e.g., Mehrnews, farsna, IRNA_1313, KhabarFouri, IranintlTV)
+    so it can NEVER be mistakenly classified as already-Kurdish Sorani.
+    """
+    src = (source_name or "").strip().lower().lstrip("@")
+    if src:
+        if src in _KNOWN_NON_KURDISH_SOURCE_TOKENS:
+            return True
+        if any(tok in src for tok in _KNOWN_NON_KURDISH_SOURCE_TOKENS if len(tok) >= 4):
+            return True
+
+    raw_url = (source_url or "").strip().lower()
+    if raw_url:
+        try:
+            parsed = urlparse(raw_url)
+            host = (parsed.hostname or "").removeprefix("www.")
+            path_parts = [p for p in (parsed.path or "").split("/") if p]
+            if host and any(host == tok or host.endswith(f".{tok}") for tok in _KNOWN_NON_KURDISH_SOURCE_TOKENS if "." in tok):
+                return True
+            for seg in path_parts[:2]:
+                clean_seg = seg.lstrip("@")
+                if clean_seg == "s":
+                    continue
+                if clean_seg in _KNOWN_NON_KURDISH_SOURCE_TOKENS:
+                    return True
+        except Exception:
+            pass
+    return False
+
+
+def _fold_for_similarity(text: str) -> str:
+    """Fold Sorani/Persian/Arabic script variants so raw-text copies score ~1.0 similarity."""
+    cleaned = strip_pre_translation_prefixes(text or "")
+    cleaned = re.sub(r"https?://\S+", " ", cleaned)
+    cleaned = re.sub(r"<[^>]+>", " ", cleaned)
+    cleaned = cleaned.translate(_SIMILARITY_FOLD_TABLE).lower()
+    cleaned = re.sub(r"[^\w\u0600-\u06FF]+", " ", cleaned)
+    return re.sub(r"\s+", " ", cleaned).strip()
+
+
+def _folded_similarity(text_a: str, text_b: str) -> float:
+    fa = _fold_for_similarity(text_a)
+    fb = _fold_for_similarity(text_b)
+    if not fa or not fb:
+        return 0.0
+    return difflib.SequenceMatcher(None, fa, fb).ratio()
 
 
 def is_valid_kurdish_sorani(text: str) -> bool:
@@ -533,6 +717,10 @@ def is_valid_kurdish_sorani(text: str) -> bool:
 
     # Arabic teh marbuta ('ة') and Persian madda/heh-yeh never occur in standard Sorani
     if "\u0629" in cleaned or _PERSIAN_ONLY_CHAR_RE.search(cleaned):
+        return False
+
+    # Block strong Persian-only and Arabic-only journalistic markers immediately
+    if _STRONG_PERSIAN_OUTPUT_MARKER_RE.search(cleaned) or _STRONG_ARABIC_OUTPUT_MARKER_RE.search(cleaned):
         return False
 
     # Genuine Sorani contains exclusively Sorani letters (ڵ, ڕ, ێ, ۆ, ە), not just Persian-shared پ/چ/ژ/گ
@@ -569,28 +757,157 @@ def is_kurdish_sorani(text: str) -> bool:
     return is_valid_kurdish_sorani(text)
 
 
-def is_native_sorani_article(title: str, summary: str = "") -> bool:
+def is_native_sorani_article(
+    title: str,
+    summary: str = "",
+    *,
+    source_name: str = "",
+    source_url: str = "",
+) -> bool:
     """
     Return True ONLY when an incoming article is ALREADY written in genuine
     Central Kurdish (Sorani) — e.g. from Rudaw, Kurdistan24, NRT, or any native Sorani feed —
     while returning False for Arabic, Persian, or English dispatches.
+
+    IMPORTANT: Never runs `ه` -> `ە` orthography conversion before classification,
+    so raw Persian text (e.g. `ادامه ... به ... رسانه های`) can NEVER be fabricated
+    into fake Sorani `ە`/`بە` and bypass LLM translation.
     """
+    if is_known_non_kurdish_source(source_name, source_url):
+        return False
+
     raw_title = (title or "").strip()
     if not raw_title:
         return False
-    norm_title = normalize_sorani_orthography(normalize_sorani_chars(raw_title))
-    if not is_valid_kurdish_sorani(norm_title):
+
+    # Check raw script BEFORE any `ه` -> `ە` conversion (only fold Arabic `ك`/`ي`)
+    char_norm_title = normalize_sorani_chars(raw_title)
+    if _STRONG_PERSIAN_OUTPUT_MARKER_RE.search(char_norm_title) or _STRONG_ARABIC_OUTPUT_MARKER_RE.search(char_norm_title):
+        return False
+    if not is_valid_kurdish_sorani(char_norm_title):
         return False
 
     raw_summary = (summary or "").strip()
     if raw_summary:
-        norm_summary = normalize_sorani_orthography(
-            strip_news_dateline(normalize_sorani_chars(raw_summary))
-        )
-        if norm_summary and not is_valid_kurdish_sorani(norm_summary):
-            return False
+        char_norm_summary = strip_news_dateline(normalize_sorani_chars(raw_summary))
+        if char_norm_summary:
+            if _STRONG_PERSIAN_OUTPUT_MARKER_RE.search(char_norm_summary) or _STRONG_ARABIC_OUTPUT_MARKER_RE.search(char_norm_summary):
+                return False
+            if not is_valid_kurdish_sorani(char_norm_summary):
+                return False
 
     return True
+
+
+def check_valid_sorani_output(
+    translated_title: str,
+    translated_body: str = "",
+    source_title: str = "",
+    source_body: str = "",
+    *,
+    source_name: str = "",
+    source_url: str = "",
+) -> tuple[bool, str]:
+    """
+    Mandatory strict Sorani output verification gate run before card generation
+    and Telegram publishing. Returns `(True, "ok")` or `(False, reason)`.
+
+    Blocks immediately if ANY of these trigger:
+      a) Translated title or body contains strong Persian-only or Arabic-only
+         journalistic markers/phrases (whole-word regex matching) or fails
+         `is_valid_kurdish_sorani`.
+      b) Source text is non-Kurdish (Persian/Arabic/English) and the output title
+         (or long body) is nearly identical to the raw source (folded similarity >= 0.78).
+      c) Output text (> 25 chars) lacks Sorani Kurdish orthographic markers while
+         containing Persian/Arabic forms (`ی` + `از`/`در`/`به`/`می`/`الـ`).
+    """
+    clean_title = re.sub(r"<[^>]+>", " ", re.sub(r"https?://\S+", " ", translated_title or "")).strip()
+    clean_body = re.sub(r"<[^>]+>", " ", re.sub(r"https?://\S+", " ", translated_body or "")).strip()
+
+    if not clean_title:
+        return False, "empty_translated_title"
+
+    from processing.sorani_linter import detect_untranslated_persian_arabic
+
+    # (a) Strong Persian-only or Arabic-only whole-word journalistic markers
+    for field_name, txt in (("title", clean_title), ("body", clean_body)):
+        if not txt:
+            continue
+        m_fa = _STRONG_PERSIAN_OUTPUT_MARKER_RE.search(txt)
+        if m_fa:
+            return False, f"persian_marker_in_{field_name}:{m_fa.group(1)}"
+        m_ar = _STRONG_ARABIC_OUTPUT_MARKER_RE.search(txt)
+        if m_ar:
+            return False, f"arabic_marker_in_{field_name}:{m_ar.group(1)}"
+        has_leak, leak_markers = detect_untranslated_persian_arabic(txt)
+        if has_leak:
+            return False, f"untranslated_leak_in_{field_name}:{','.join(leak_markers[:4])}"
+
+    # (c) Output (> 25 chars) lacks Sorani orthographic markers while containing Persian/Arabic forms
+    for field_name, txt in (("title", clean_title), ("body", clean_body)):
+        if len(txt) <= 25:
+            continue
+        has_ya = ("ی" in txt) or ("ي" in txt)
+        has_fa_ar_form = has_ya and bool(_PERSIAN_ARABIC_FORM_RE.search(txt))
+        if has_fa_ar_form:
+            has_ortho = bool(_SORANI_ORTHO_MARKERS_RE.search(txt))
+            has_core_word = bool(_CORE_SORANI_WORDS_RE.search(txt))
+            has_true_sorani_char = bool(_SORANI_TRUE_EXCLUSIVE_RE.search(txt))
+            if not (has_ortho or has_core_word):
+                return False, f"missing_sorani_markers_in_{field_name}"
+            if not has_core_word and not has_true_sorani_char:
+                return False, f"persian_arabic_forms_without_core_sorani_in_{field_name}"
+
+    # Strict Central Kurdish validation on title & body
+    if not is_valid_kurdish_sorani(clean_title):
+        return False, "title_failed_sorani_script_gate"
+    if clean_body and not is_valid_kurdish_sorani(clean_body):
+        return False, "body_failed_sorani_script_gate"
+
+    # (b) Verbatim / near-identical output from non-Kurdish source (normalized similarity >= 0.78)
+    raw_src_title = (source_title or "").strip()
+    raw_src_body = (source_body or "").strip()
+    if raw_src_title:
+        source_is_non_kurdish = (
+            is_known_non_kurdish_source(source_name, source_url)
+            or not is_native_sorani_article(
+                raw_src_title,
+                raw_src_body,
+                source_name=source_name,
+                source_url=source_url,
+            )
+        )
+        if source_is_non_kurdish:
+            title_sim = _folded_similarity(raw_src_title, clean_title)
+            if title_sim >= 0.78:
+                return False, f"verbatim_non_kurdish_title_copy(sim={title_sim:.2f})"
+            if len(raw_src_body) > 25 and len(clean_body) > 25:
+                body_sim = _folded_similarity(raw_src_body, clean_body)
+                if body_sim >= 0.78:
+                    return False, f"verbatim_non_kurdish_body_copy(sim={body_sim:.2f})"
+
+    return True, "ok"
+
+
+def is_valid_sorani_output(
+    translated_title: str,
+    translated_body: str = "",
+    source_title: str = "",
+    source_body: str = "",
+    *,
+    source_name: str = "",
+    source_url: str = "",
+) -> bool:
+    """Return True ONLY if translated output passes the strict Sorani Kurdish publish gate."""
+    ok, _ = check_valid_sorani_output(
+        translated_title,
+        translated_body,
+        source_title,
+        source_body,
+        source_name=source_name,
+        source_url=source_url,
+    )
+    return ok
 
 
 _NUMBER_SAFE_SENTENCE_END_RE = re.compile(
@@ -2394,6 +2711,8 @@ class TranslationEngine:
         summary: str = "",
         target_lang: str = "ckb",
         importance_score: float = 0.0,
+        source_name: str = "",
+        source_url: str = "",
     ) -> tuple[str, str]:
         """
         Translate an article in Arabic, Persian, or English through:
@@ -2418,7 +2737,12 @@ class TranslationEngine:
         clean_source_title = strip_pre_translation_prefixes(title or "")
         clean_source_summary = strip_pre_translation_prefixes(summary or "")
 
-        if is_native_sorani_article(clean_source_title or title, clean_source_summary):
+        if is_native_sorani_article(
+            clean_source_title or title,
+            clean_source_summary,
+            source_name=source_name,
+            source_url=source_url,
+        ):
             clean_title = sanitize_neutral_sorani_text(
                 self._glossary.enforce(
                     normalize_sorani_orthography(normalize_sorani_chars(clean_source_title or title)),
@@ -2447,9 +2771,15 @@ class TranslationEngine:
                 enable_number_guard=False,
             )
             clean_title, clean_summary = native_lint.title, native_lint.summary
-            if is_valid_kurdish_sorani(clean_title) and (
-                not has_source_summary or not clean_summary or is_valid_kurdish_sorani(clean_summary)
-            ):
+            native_ok, _ = check_valid_sorani_output(
+                clean_title,
+                clean_summary,
+                title,
+                summary,
+                source_name=source_name,
+                source_url=source_url,
+            )
+            if native_ok:
                 self.last_provider_used = "NativeSorani"
                 logger.info(
                     "Native Sorani detected — skipping Gemini/OpenRouter/Google Translate for headline '%s'",
@@ -2466,7 +2796,15 @@ class TranslationEngine:
                 cached_val = _validate_article_pair(
                     cached.title, cached.summary, source_title=title, source_summary=summary
                 )
-                if cached_val.is_valid:
+                cached_sorani_ok, _ = check_valid_sorani_output(
+                    cached.title,
+                    cached.summary,
+                    title,
+                    summary,
+                    source_name=source_name,
+                    source_url=source_url,
+                )
+                if cached_val.is_valid and cached_sorani_ok:
                     self.last_event_metadata = {
                         "event_key": cached.event_key,
                         "event_entities": list(cached.event_entities),
@@ -2536,8 +2874,23 @@ class TranslationEngine:
                 val = _validate_article_pair(
                     final_title, final_summary, source_title=title, source_summary=summary
                 )
-                if not val.is_valid or post_lint.has_untranslated_leakage or post_lint.has_partisan_leakage:
-                    if not val.is_valid:
+                sorani_out_ok, sorani_out_reason = check_valid_sorani_output(
+                    final_title,
+                    final_summary,
+                    title,
+                    summary,
+                    source_name=source_name,
+                    source_url=source_url,
+                )
+                if (
+                    not val.is_valid
+                    or not sorani_out_ok
+                    or post_lint.has_untranslated_leakage
+                    or post_lint.has_partisan_leakage
+                ):
+                    if not sorani_out_ok:
+                        reasons = sorani_out_reason
+                    elif not val.is_valid:
                         reasons = val.summary
                     elif post_lint.has_partisan_leakage:
                         reasons = f"unattributed_partisan_terms:{','.join(post_lint.partisan_terms)}"
@@ -2744,14 +3097,30 @@ class TranslationEngine:
             val = _validate_article_pair(
                 final_title, final_summary, source_title=title, source_summary=summary
             )
-            if not val.is_valid or sp_lint.has_untranslated_leakage or sp_lint.has_partisan_leakage:
+            sp_out_ok, sp_out_reason = check_valid_sorani_output(
+                final_title,
+                final_summary,
+                title,
+                summary,
+                source_name=source_name,
+            )
+            if (
+                not val.is_valid
+                or not sp_out_ok
+                or sp_lint.has_untranslated_leakage
+                or sp_lint.has_partisan_leakage
+            ):
                 reasons = (
-                    val.summary
-                    if not val.is_valid
+                    sp_out_reason
+                    if not sp_out_ok
                     else (
-                        f"unattributed_partisan_terms:{','.join(sp_lint.partisan_terms)}"
-                        if sp_lint.has_partisan_leakage
-                        else "untranslated_persian_or_arabic_leakage"
+                        val.summary
+                        if not val.is_valid
+                        else (
+                            f"unattributed_partisan_terms:{','.join(sp_lint.partisan_terms)}"
+                            if sp_lint.has_partisan_leakage
+                            else "untranslated_persian_or_arabic_leakage"
+                        )
                     )
                 )
                 raise TranslationError(
