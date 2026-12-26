@@ -74,6 +74,23 @@ class TestVideoProcessor:
         assert logo.exists()
         assert logo.name == "logo.png"
 
+    def test_assets_logo_is_square_rgba_png_with_transparent_corners(self):
+        """Verify assets/logo.png is lossless RGBA PNG, square (w == h), and alpha == 0 at all 4 corners."""
+        from PIL import Image
+
+        logo = resolve_logo_path()
+        assert logo is not None and logo.exists()
+        with Image.open(logo) as im:
+            assert im.format == "PNG"
+            assert im.mode == "RGBA"
+            w, h = im.size
+            assert w == h and w >= 256
+            assert im.getpixel((0, 0))[3] == 0
+            assert im.getpixel((w - 1, 0))[3] == 0
+            assert im.getpixel((0, h - 1))[3] == 0
+            assert im.getpixel((w - 1, h - 1))[3] == 0
+            assert im.getpixel((w // 2, h // 2))[3] == 255
+
     def test_build_ffmpeg_watermark_command_positions_logo_top_right_and_telegram_safe(self):
         cmd = build_ffmpeg_watermark_command(
             input_path="/tmp/in.mp4",

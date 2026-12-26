@@ -484,11 +484,11 @@ def _build_proportional_logo_filter_clause(ffmpeg_bin: str) -> str:
         return (
             "[base_sq]split[base][base_ref];"
             f"[logo_sq][base_ref]scale=w='min({hi},max({lo},trunc(min(rw,rh)*{ratio}/2)*2))':h='ow':flags=lanczos,"
-            "setsar=1[logo];"
+            "setsar=1,format=rgba[logo];"
         )
     return (
         f"[logo_sq][base_sq]scale2ref=w='min({hi},max({lo},trunc(min(main_w,main_h)*{ratio}/2)*2))':h='ow'[logo_scaled][base];"
-        "[logo_scaled]setsar=1[logo];"
+        "[logo_scaled]setsar=1,format=rgba[logo];"
     )
 
 
@@ -648,7 +648,7 @@ def build_ffmpeg_watermark_command(
         filter_complex = (
             f"{base_norm}"
             f"{logo_square_fit}"
-            f"[logo_sq]scale={sq}:{sq}:flags=lanczos,setsar=1[logo];"
+            f"[logo_sq]scale={sq}:{sq}:flags=lanczos,setsar=1,format=rgba[logo];"
             f"[base_sq][logo]overlay=x={overlay_coords}:format=auto,"
             "scale=trunc(iw/2)*2:trunc(ih/2)*2,setsar=1[vout]"
         )
@@ -738,7 +738,7 @@ def build_subtle_watermark_command(
             sq = max(WATERMARK_LOGO_MIN_PX, sq - (sq % 2))
             filter_complex = (
                 f"{base_norm}{logo_square_fit}"
-                f"[logo_sq]scale={sq}:{sq}:flags=lanczos,setsar=1[logo];"
+                f"[logo_sq]scale={sq}:{sq}:flags=lanczos,setsar=1,format=rgba[logo];"
                 f"[base_sq][logo]overlay=x={overlay_coords}:format=auto,"
                 "scale=trunc(iw/2)*2:trunc(ih/2)*2,setsar=1[vout]"
             )
