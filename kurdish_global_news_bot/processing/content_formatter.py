@@ -2624,11 +2624,13 @@ class ContentFormatter:
         Escape the headline from strict Sorani translation only (never raw source text).
         Strips any source breaking prefixes first so `🔴 بەپەلە | ` appears AT MOST ONCE.
         """
+        from processing.sorani_linter import normalize_numerals_to_ascii
+
         clean_title, _ = reconcile_headline_and_summary(
             article.translated_title or "",
             article.translated_summary or "",
         )
-        return self._format_headline_from_clean(clean_title, article)
+        return self._format_headline_from_clean(normalize_numerals_to_ascii(clean_title), article)
 
     def format_telegram_message(
         self,
@@ -2651,10 +2653,12 @@ class ContentFormatter:
             article.translated_title or "",
             article.translated_summary or "",
         )
+        from processing.sorani_linter import normalize_numerals_to_ascii, strip_hallucinated_headline_countries
+
+        clean_title = normalize_numerals_to_ascii(clean_title)
+        summary = normalize_numerals_to_ascii(summary)
         orig_blob = f"{article.original_title or ''} {article.original_summary or ''}".strip()
         if clean_title and orig_blob:
-            from processing.sorani_linter import strip_hallucinated_headline_countries
-
             clean_title, _ = strip_hallucinated_headline_countries(
                 clean_title,
                 source_text=orig_blob,
@@ -2717,9 +2721,10 @@ class ContentFormatter:
         score = float(getattr(article, "importance_score", 0.0) or 0.0)
         if score < min_score:
             return ""
+        from processing.sorani_linter import normalize_numerals_to_ascii
         from processing.translator import sanitize_why_it_matters
 
-        clean_why = sanitize_why_it_matters(raw_why)
+        clean_why = normalize_numerals_to_ascii(sanitize_why_it_matters(raw_why))
         if not clean_why:
             return ""
         return f"📌 بۆچی گرنگە: {self._escape_html(clean_why)}"
@@ -2748,10 +2753,12 @@ class ContentFormatter:
             article.translated_title or "",
             article.translated_summary or "",
         )
+        from processing.sorani_linter import normalize_numerals_to_ascii, strip_hallucinated_headline_countries
+
+        clean_title = normalize_numerals_to_ascii(clean_title)
+        summary = normalize_numerals_to_ascii(summary)
         orig_blob = f"{article.original_title or ''} {article.original_summary or ''}".strip()
         if clean_title and orig_blob:
-            from processing.sorani_linter import strip_hallucinated_headline_countries
-
             clean_title, _ = strip_hallucinated_headline_countries(
                 clean_title,
                 source_text=orig_blob,

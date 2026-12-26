@@ -38,6 +38,7 @@ from processing.sorani_linter import (
     has_dangling_headline_preposition,
     lint_sorani_article,
     lint_sorani_text,
+    normalize_numerals_to_ascii,
 )
 from processing.translation_validator import validate_sorani_translation
 from processing.translator import (
@@ -1016,4 +1017,112 @@ class TestStrictSoraniOutputGateAndPersianLeakFix:
             assert "SKIPPED [Untranslated Non-Sorani Output]" in caplog.text
         finally:
             await db.close()
+
+
+class TestSoraniBroadcastVocabularyPolish:
+    """Verify Arabic/Persian news loanwords normalize cleanly to pure broadcast-grade Sorani."""
+
+    @pytest.mark.parametrize(
+        "raw,expected",
+        [
+            ("هێرش کرایە سەر تاسیساتە ئەتۆمییەکانمان", "هێرش کرایە سەر دامەزراوە ئەتۆمییەکانمان"),
+            ("تأسیساتە ئەتۆمییەکان پارێزراون", "دامەزراوە ئەتۆمییەکان پارێزراون"),
+            ("تاسیساتی ئەتۆمی لە نەتەنز", "دامەزراوەی ئەتۆمی لە نەتەنز"),
+            ("تأسیساتی نەوتی ناوچەکە", "دامەزراوەی نەوتی ناوچەکە"),
+            ("ئەم تاسیسات لەژێر چاودێریدایە", "ئەم دامەزراوە لەژێر چاودێریدایە"),
+            ("پێشێلکردنی مؤسساتی دەوڵەت", "پێشێلکردنی دامودەزگاکانی دەوڵەت"),
+            ("موئەسەساتی حکوومەت کار دەکەن", "دامودەزگاکانی حکوومەت کار دەکەن"),
+            ("چەند مؤسسات و مؤسسە ڕاگەیەندراویان هەبوو", "چەند دامودەزگا و دامودەزگا ڕاگەیەندراویان هەبوو"),
+            ("وزارەتی دەرەوە بەیاننامەی بڵاوکردەوە", "وەزارەتی دەرەوە بەیاننامەی بڵاوکردەوە"),
+            ("وزارة دەرەوە کۆبوونەوەی کرد", "وەزارەتی دەرەوە کۆبوونەوەی کرد"),
+            ("تصریحات و تەسریحات نوێ بڵاوکرانەوە", "لێدوانەکان و لێدوانەکان نوێ بڵاوکرانەوە"),
+            ("سەرکردەکان لە اجتماع و ئجتیماع بەشداربوون", "سەرکردەکان لە کۆبوونەوە و کۆبوونەوە بەشداربوون"),
+            ("تحقیقات لەسەر ڕووداوەکە بەردەوامە", "لێکۆڵینەوەکان لەسەر ڕووداوەکە بەردەوامە"),
+            ("سوپا عملیات سەربازیی دەستپێکرد", "سوپا ئۆپەراسیۆن سەربازیی دەستپێکرد"),
+        ],
+    )
+    def test_linter_and_glossary_replace_raw_loanwords_preserving_suffixes(self, raw: str, expected: str):
+        fixed, _ = lint_sorani_text(raw)
+        assert fixed == expected
+
+        glossary = SoraniGlossary()
+        enforced = glossary.enforce(raw)
+        assert enforced == expected
+
+    def test_normal_pure_sorani_text_untouched_without_false_positives(self):
+        normal_sentences = [
+            "وەزارەتی بەرگریی عێراق ڕایگەیاند کۆبوونەوەیەکی بەپەلە لەسەر دامەزراوە ئەتۆمییەکان و دامودەزگاکانی دەوڵەت ئەنجامدرا.",
+            "لێدوانەکان و لێکۆڵینەوەکان لەبارەی ئۆپەراسیۆنە سەربازییەکان بەردەوامن.",
+            "ڕێپێوانی لایەنگرانی حزب اللە لە ضاحیەی باشووری بەیروت بەڕێوەچوو.",
+            "کۆمەڵایەتی و عەمەلیاتی سەربازی لە هەولێر و بەغدا تاوتوێ کران.",
+        ]
+        glossary = SoraniGlossary()
+        for sentence in normal_sentences:
+            fixed, _ = lint_sorani_text(sentence)
+            assert fixed == sentence
+            assert glossary.enforce(sentence) == sentence
+
+    def test_llm_prompts_reinforce_pure_journalistic_sorani_vocabulary(self):
+        for prompt in (
+            GEMINI_TRANSLATION_SYSTEM_PROMPT,
+            GEMINI_KURDISH_REWRITE_SYSTEM_PROMPT,
+            GEMINI_SINGLE_PASS_EVAL_AND_TRANSLATE_PROMPT,
+        ):
+            for term in ("دامەزراوە", "دامودەزگا", "کۆبوونەوە", "لێدوان", "لێکۆڵینەوە"):
+                assert term in prompt
+
+
+class TestWesternAsciiNumeralNormalization:
+    """Verify Persian (۰-۹) and Arabic-Indic (٠-٩) numerals normalize to Western ASCII (0-9) everywhere."""
+
+    def test_exact_mixed_persian_arabic_indic_numeral_normalization(self):
+        raw = "تۆمارکردنی نزیکەی ۲۰۰ هێرش لە ماوەی ۲٤ کاتژمێردا (۱۹۷ هێرش)"
+        expected = "تۆمارکردنی نزیکەی 200 هێرش لە ماوەی 24 کاتژمێردا (197 هێرش)"
+
+        assert normalize_numerals_to_ascii(raw) == expected
+
+        linted, fixes = lint_sorani_text(raw)
+        assert linted == expected
+        assert "numerals_normalized_to_ascii" in fixes
+
+        res = lint_sorani_article(raw, f"{raw}.")
+        assert res.title == expected
+        assert res.summary == f"{expected}."
+
+    def test_formatter_and_card_headline_normalize_all_numerals_to_western_ascii(self):
+        raw_title = "تۆمارکردنی نزیکەی ۲۰۰ هێرش لە ماوەی ۲٤ کاتژمێردا (۱۹۷ هێرش)"
+        expected_title = "تۆمارکردنی نزیکەی 200 هێرش لە ماوەی 24 کاتژمێردا (197 هێرش)"
+        raw_summary = "بەپێی ڕاپۆرتەکان ۱۵ بنکە و ٨٣ درۆن لە ماوەی ٤٨ کاتژمێردا تۆمار کراون."
+        expected_summary = "بەپێی ڕاپۆرتەکان 15 بنکە و 83 درۆن لە ماوەی 48 کاتژمێردا تۆمار کراون."
+
+        art = _make_article(
+            title="Nearly 200 attacks recorded in 24 hours (197 strikes)",
+            summary="Reports indicate 15 bases and 83 drones over 48 hours.",
+            translated_title=raw_title,
+            translated_summary=raw_summary,
+        )
+
+        fmt = ContentFormatter()
+        msg = fmt.format_telegram_message(art)
+        cap = fmt.format_caption(art)
+        for rendered in (msg, cap):
+            assert expected_title in rendered
+            assert expected_summary in rendered
+            assert not any(ch in rendered for ch in "٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹")
+
+        card_headline = NewsCardGenerator._resolve_card_headline_text(art)
+        assert card_headline == expected_title
+        assert not any(ch in card_headline for ch in "٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹")
+
+    def test_llm_prompts_require_western_ascii_digits(self):
+        for prompt in (
+            GEMINI_TRANSLATION_SYSTEM_PROMPT,
+            GEMINI_KURDISH_REWRITE_SYSTEM_PROMPT,
+            GEMINI_SINGLE_PASS_EVAL_AND_TRANSLATE_PROMPT,
+        ):
+            assert "0-9" in prompt
+            assert "۰-۹" in prompt
+            assert "٠-٩" in prompt
+
+
 

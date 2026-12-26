@@ -214,6 +214,127 @@ _LITERAL_AI_SLIPS: tuple[tuple[str, re.Pattern[str], str], ...] = (
         re.compile(rf"{_BOUNDARY_LEFT}کوشتاری\s+لێکەوتووەتەوە{_BOUNDARY_RIGHT}"),
         "کوژراوی لێکەوتووەتەوە",
     ),
+    # Pure Sorani broadcast-journalism vocabulary polish (raw Arabic/Persian loanwords -> Sorani)
+    (
+        "loanword_tasisat_plural_suffix_to_damezrawa",
+        re.compile(
+            rf"{_BOUNDARY_LEFT}ت[اأئ]س[یي]سات[ەه](?P<suf>کان(?:[یي]|مان|تان|یان|دا|ەوە|یش|ش)?|کە(?:[یي]|ش|دا)?){_BOUNDARY_RIGHT}"
+        ),
+        r"دامەزراوە\g<suf>",
+    ),
+    (
+        "loanword_tasisata_to_damezrawa",
+        re.compile(rf"{_BOUNDARY_LEFT}ت[اأئ]س[یي]سات[ەه]{_BOUNDARY_RIGHT}"),
+        "دامەزراوە",
+    ),
+    (
+        "loanword_tasisati_to_damezraway",
+        re.compile(rf"{_BOUNDARY_LEFT}ت[اأئ]س[یي]سات[یي](?P<suf>دا|ش|){_BOUNDARY_RIGHT}"),
+        r"دامەزراوەی\g<suf>",
+    ),
+    (
+        "loanword_tasisat_to_damezrawa",
+        re.compile(rf"{_BOUNDARY_LEFT}ت[اأئ]س[یي]سات(?P<suf>دا|ش|){_BOUNDARY_RIGHT}"),
+        r"دامەزراوە\g<suf>",
+    ),
+    (
+        "loanword_muassasat_plural_suffix_to_damudezga",
+        re.compile(
+            rf"{_BOUNDARY_LEFT}(?:م[ؤو]سس?ات|موئەسس?ەسات)[ەه]?(?P<suf>کان(?:[یي]|مان|تان|یان|دا|ش)?){_BOUNDARY_RIGHT}"
+        ),
+        r"دامودەزگا\g<suf>",
+    ),
+    (
+        "loanword_muassasati_to_damudezgakani",
+        re.compile(rf"{_BOUNDARY_LEFT}(?:م[ؤو]سس?ات|موئەسس?ەسات)[یي]{_BOUNDARY_RIGHT}"),
+        "دامودەزگاکانی",
+    ),
+    (
+        "loanword_muassasat_to_damudezga",
+        re.compile(rf"{_BOUNDARY_LEFT}(?:م[ؤو]سس?ات|موئەسس?ەسات)[ەه]?(?P<suf>دا|ش|){_BOUNDARY_RIGHT}"),
+        r"دامودەزگا\g<suf>",
+    ),
+    (
+        "loanword_muassasa_izafe_to_damudezgay",
+        re.compile(rf"{_BOUNDARY_LEFT}(?:م[ؤو]سس?|موئەسس?ەس)[ەةه][یي]{_BOUNDARY_RIGHT}"),
+        "دامودەزگای",
+    ),
+    (
+        "loanword_muassasa_to_damudezga",
+        re.compile(rf"{_BOUNDARY_LEFT}(?:م[ؤو]سس?|موئەسس?ەس)[ەةه]{_BOUNDARY_RIGHT}"),
+        "دامودەزگا",
+    ),
+    (
+        "loanword_wizaret_to_wezaret",
+        re.compile(rf"{_BOUNDARY_LEFT}وزارەت(?P<suf>[یي]|ەکە[یي]?|ەکان[یي]?|دا|ش|){_BOUNDARY_RIGHT}"),
+        r"وەزارەت\g<suf>",
+    ),
+    (
+        "loanword_wizara_to_wezareti",
+        re.compile(rf"{_BOUNDARY_LEFT}وزار[ةهە]{_BOUNDARY_RIGHT}"),
+        "وەزارەتی",
+    ),
+    (
+        "loanword_tasrihat_plural_to_ledwanakan",
+        re.compile(
+            rf"{_BOUNDARY_LEFT}(?:تصریحات|تصريحات|تەسریحات)ەکان(?P<suf>[یي]|مان|تان|یان|دا|ش|){_BOUNDARY_RIGHT}"
+        ),
+        r"لێدوانەکان\g<suf>",
+    ),
+    (
+        "loanword_tasrihati_to_ledwanakani",
+        re.compile(rf"{_BOUNDARY_LEFT}(?:تصریحات|تصريحات|تەسریحات)[یي]{_BOUNDARY_RIGHT}"),
+        "لێدوانەکانی",
+    ),
+    (
+        "loanword_tasrihat_to_ledwanakan",
+        re.compile(rf"{_BOUNDARY_LEFT}(?:تصریحات|تصريحات|تەسریحات)(?P<suf>دا|ش|){_BOUNDARY_RIGHT}"),
+        r"لێدوانەکان\g<suf>",
+    ),
+    (
+        "loanword_ijtima_suffix_to_kobunawa",
+        re.compile(
+            rf"{_BOUNDARY_LEFT}(?:اجتماع|ئجتیماع|ئیجتیماع)ە(?P<suf>کان(?:[یي]|مان|تان|یان|دا|ش)?|کە(?:[یي]|ش|دا)?){_BOUNDARY_RIGHT}"
+        ),
+        r"کۆبوونەوە\g<suf>",
+    ),
+    (
+        "loanword_ijtima_indef_to_kobunawayek",
+        re.compile(rf"{_BOUNDARY_LEFT}(?:اجتماع|ئجتیماع|ئیجتیماع)ێک(?P<suf>[یي]|دا|ەوە|){_BOUNDARY_RIGHT}"),
+        r"کۆبوونەوەیەک\g<suf>",
+    ),
+    (
+        "loanword_ijtima_izafe_to_kobunaway",
+        re.compile(rf"{_BOUNDARY_LEFT}(?:اجتماع|ئجتیماع|ئیجتیماع)[یي]{_BOUNDARY_RIGHT}"),
+        "کۆبوونەوەی",
+    ),
+    (
+        "loanword_ijtima_to_kobunawa",
+        re.compile(rf"{_BOUNDARY_LEFT}(?:اجتماع|ئجتیماع|ئیجتیماع)(?P<suf>دا|ش|){_BOUNDARY_RIGHT}"),
+        r"کۆبوونەوە\g<suf>",
+    ),
+    (
+        "loanword_tahqiqat_plural_to_lekolinawakan",
+        re.compile(
+            rf"{_BOUNDARY_LEFT}تحق[یي]قاتەکان(?P<suf>[یي]|مان|تان|یان|دا|ش|){_BOUNDARY_RIGHT}"
+        ),
+        r"لێکۆڵینەوەکان\g<suf>",
+    ),
+    (
+        "loanword_tahqiqati_to_lekolinawakani",
+        re.compile(rf"{_BOUNDARY_LEFT}تحق[یي]قات[یي]{_BOUNDARY_RIGHT}"),
+        "لێکۆڵینەوەکانی",
+    ),
+    (
+        "loanword_tahqiqat_to_lekolinawakan",
+        re.compile(rf"{_BOUNDARY_LEFT}تحق[یي]قات(?P<suf>دا|ش|){_BOUNDARY_RIGHT}"),
+        r"لێکۆڵینەوەکان\g<suf>",
+    ),
+    (
+        "loanword_amaliyat_to_operasyon",
+        re.compile(rf"{_BOUNDARY_LEFT}عمل[یي]ات{_BOUNDARY_RIGHT}"),
+        "ئۆپەراسیۆن",
+    ),
 )
 
 # Category patterns for Number Guard semantic matching
@@ -850,12 +971,20 @@ def _format_like_existing_digit_script(num_ascii: str, reference_match: str) -> 
     return num_ascii
 
 
+def normalize_numerals_to_ascii(text: str) -> str:
+    """Fast str.translate pass converting all Persian (`۰-۹`) and Arabic-Indic (`٠-٩`) numerals to ASCII (`0-9`)."""
+    if not text:
+        return ""
+    return text.translate(_TO_ASCII_DIGITS)
+
+
 def normalize_stray_arabic_chars(text: str) -> tuple[str, list[str]]:
     """
-    Normalize stray Arabic letters in Sorani copy while preserving URLs:
+    Normalize stray Arabic letters and Persian/Arabic-Indic numerals in Sorani copy while preserving URLs:
       - `ي` / `ى` -> `ی`
       - `ك` -> `ک`
       - `ة` -> `ە`
+      - `۰-۹` / `٠-٩` -> `0-9`
       - Trailing Arabic `ه` (U+0647) on known Sorani nouns/countries -> `ە` (U+06D5)
     """
     if not text:
@@ -863,6 +992,11 @@ def normalize_stray_arabic_chars(text: str) -> tuple[str, list[str]]:
     fixes: list[str] = []
     protected, urls = _protect_urls(text)
     out = protected
+
+    ascii_digits_out = normalize_numerals_to_ascii(out)
+    if ascii_digits_out != out:
+        out = ascii_digits_out
+        fixes.append("numerals_normalized_to_ascii")
 
     if "ي" in out or "ى" in out:
         out = out.replace("ي", "ی").replace("ى", "ی")
@@ -1231,6 +1365,11 @@ def lint_sorani_article(
 
     if all_fixes:
         logger.debug("Sorani linter applied fixes: %s", ",".join(all_fixes))
+
+        if clean_title:
+            clean_title = normalize_numerals_to_ascii(clean_title)
+        if clean_summary:
+            clean_summary = normalize_numerals_to_ascii(clean_summary)
 
     return SoraniLintResult(
         title=clean_title,

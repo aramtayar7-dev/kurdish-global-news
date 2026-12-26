@@ -782,6 +782,7 @@ class NewsCardGenerator:
             _split_sentences_number_safe,
             strip_leading_breaking_prefix,
         )
+        from processing.sorani_linter import normalize_numerals_to_ascii
 
         raw_head = (article.translated_title or article.original_title or "").strip()
         cleaned_head = strip_leading_breaking_prefix(raw_head) if (effective_breaking or raw_head) else raw_head
@@ -799,9 +800,9 @@ class NewsCardGenerator:
                     and len(first_sent) > len(cleaned_head)
                     and len(first_sent) <= 260
                 ):
-                    return first_sent
+                    return normalize_numerals_to_ascii(first_sent)
 
-        return cleaned_head
+        return normalize_numerals_to_ascii(cleaned_head)
 
     def render_card_sync(
         self,

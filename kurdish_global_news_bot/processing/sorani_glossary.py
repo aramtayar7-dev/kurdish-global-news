@@ -144,6 +144,22 @@ _FOREIGN_VARIANT_TO_SORANI: dict[str, str] = {
     "خۆفرۆشەکان": "هاوکاران",
     "الضفة الغربية": "کەناری ڕۆژئاوا",
     "الضفة الغربیة": "کەناری ڕۆژئاوا",
+    "تأسيسات": "دامەزراوە",
+    "تأسیسات": "دامەزراوە",
+    "تاسیسات": "دامەزراوە",
+    "مؤسسات": "دامودەزگا",
+    "مؤسسة": "دامودەزگا",
+    "مؤسسە": "دامودەزگا",
+    "وزارة": "وەزارەتی",
+    "تصريحات": "لێدوانەکان",
+    "تصریحات": "لێدوانەکان",
+    "تەسریحات": "لێدوانەکان",
+    "اجتماع": "کۆبوونەوە",
+    "ئجتیماع": "کۆبوونەوە",
+    "تحقيقات": "لێکۆڵینەوەکان",
+    "تحقیقات": "لێکۆڵینەوەکان",
+    "عمليات": "ئۆپەراسیۆن",
+    "عملیات": "ئۆپەراسیۆن",
 }
 
 _URL_RE = re.compile(r"https?://[^\s<>\"']+", re.IGNORECASE)
@@ -171,6 +187,25 @@ _LITERAL_CALQUE_REPAIRS: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(rf"{_BOUNDARY_LEFT}للضف[ةهە](?:\s+الغرب[يی][ةهە])?{_WEST_BANK_NON_REGION_LOOKAHEAD}{_BOUNDARY_RIGHT}"), "بۆ کەناری ڕۆژئاوا"),
     (re.compile(rf"{_BOUNDARY_LEFT}والضف[ةهە](?:\s+الغرب[يی][ةهە])?{_WEST_BANK_NON_REGION_LOOKAHEAD}{_BOUNDARY_RIGHT}"), "و کەناری ڕۆژئاوا"),
     (re.compile(rf"{_BOUNDARY_LEFT}الضف[ةهە]{_WEST_BANK_NON_REGION_LOOKAHEAD}{_BOUNDARY_RIGHT}"), "کەناری ڕۆژئاوا"),
+    # Pure Sorani broadcast-journalism vocabulary polish
+    (re.compile(rf"{_BOUNDARY_LEFT}ت[اأئ]س[یي]سات[ەه](?P<suf>کان(?:[یي]|مان|تان|یان|دا|ەوە|یش|ش)?|کە(?:[یي]|ش|دا)?){_BOUNDARY_RIGHT}"), r"دامەزراوە\g<suf>"),
+    (re.compile(rf"{_BOUNDARY_LEFT}ت[اأئ]س[یي]سات[ەه]{_BOUNDARY_RIGHT}"), "دامەزراوە"),
+    (re.compile(rf"{_BOUNDARY_LEFT}ت[اأئ]س[یي]سات[یي](?P<suf>دا|ش|){_BOUNDARY_RIGHT}"), r"دامەزراوەی\g<suf>"),
+    (re.compile(rf"{_BOUNDARY_LEFT}ت[اأئ]س[یي]سات(?P<suf>دا|ش|){_BOUNDARY_RIGHT}"), r"دامەزراوە\g<suf>"),
+    (re.compile(rf"{_BOUNDARY_LEFT}(?:م[ؤو]سس?ات|موئەسس?ەسات)[ەه]?(?P<suf>کان(?:[یي]|مان|تان|یان|دا|ش)?){_BOUNDARY_RIGHT}"), r"دامودەزگا\g<suf>"),
+    (re.compile(rf"{_BOUNDARY_LEFT}(?:م[ؤو]سس?ات|موئەسس?ەسات)[یي]{_BOUNDARY_RIGHT}"), "دامودەزگاکانی"),
+    (re.compile(rf"{_BOUNDARY_LEFT}(?:م[ؤو]سس?ات|موئەسس?ەسات)[ەه]?(?P<suf>دا|ش|){_BOUNDARY_RIGHT}"), r"دامودەزگا\g<suf>"),
+    (re.compile(rf"{_BOUNDARY_LEFT}(?:م[ؤو]سس?|موئەسس?ەس)[ەةه][یي]{_BOUNDARY_RIGHT}"), "دامودەزگای"),
+    (re.compile(rf"{_BOUNDARY_LEFT}(?:م[ؤو]سس?|موئەسس?ەس)[ەةه]{_BOUNDARY_RIGHT}"), "دامودەزگا"),
+    (re.compile(rf"{_BOUNDARY_LEFT}وزارەت(?P<suf>[یي]|ەکە[یي]?|ەکان[یي]?|دا|ش|){_BOUNDARY_RIGHT}"), r"وەزارەت\g<suf>"),
+    (re.compile(rf"{_BOUNDARY_LEFT}وزار[ةهە]{_BOUNDARY_RIGHT}"), "وەزارەتی"),
+    (re.compile(rf"{_BOUNDARY_LEFT}(?:تصریحات|تصريحات|تەسریحات)[یي]{_BOUNDARY_RIGHT}"), "لێدوانەکانی"),
+    (re.compile(rf"{_BOUNDARY_LEFT}(?:تصریحات|تصريحات|تەسریحات)(?P<suf>دا|ش|){_BOUNDARY_RIGHT}"), r"لێدوانەکان\g<suf>"),
+    (re.compile(rf"{_BOUNDARY_LEFT}(?:اجتماع|ئجتیماع|ئیجتیماع)[یي]{_BOUNDARY_RIGHT}"), "کۆبوونەوەی"),
+    (re.compile(rf"{_BOUNDARY_LEFT}(?:اجتماع|ئجتیماع|ئیجتیماع)(?P<suf>دا|ش|){_BOUNDARY_RIGHT}"), r"کۆبوونەوە\g<suf>"),
+    (re.compile(rf"{_BOUNDARY_LEFT}تحق[یي]قات[یي]{_BOUNDARY_RIGHT}"), "لێکۆڵینەوەکانی"),
+    (re.compile(rf"{_BOUNDARY_LEFT}تحق[یي]قات(?P<suf>دا|ش|){_BOUNDARY_RIGHT}"), r"لێکۆڵینەوەکان\g<suf>"),
+    (re.compile(rf"{_BOUNDARY_LEFT}عمل[یي]ات{_BOUNDARY_RIGHT}"), "ئۆپەراسیۆن"),
 )
 
 _RTL_QUESTION_RE = re.compile(rf"({_KURDISH_CHAR})\s*\?")
